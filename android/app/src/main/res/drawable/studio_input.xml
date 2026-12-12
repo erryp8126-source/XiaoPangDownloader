@@ -1,0 +1,4 @@
+<shape xmlns:android="http://schemas.android.com/apk/res/android">
+    <solid android:color="@color/studio_result_background" />
+    <corners android:radius="@dimen/studio_corner" />
+</shape>

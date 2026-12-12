@@ -1,0 +1,123 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/media_preview"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:layout_marginHorizontal="16dp"
+    android:layout_marginTop="16dp"
+    android:orientation="vertical">
+
+    <TextView
+        android:id="@+id/preview_source"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:textColor="@color/studio_result_accent"
+        android:textSize="@dimen/studio_type_caption"
+        android:textStyle="bold" />
+
+    <TextView
+        android:id="@+id/preview_title"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:maxLines="2"
+        android:ellipsize="end"
+        android:textColor="@color/studio_result_ink"
+        android:textSize="@dimen/studio_type_heading"
+        android:textStyle="bold" />
+
+    <TextView
+        android:id="@+id/preview_details"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:textColor="@color/studio_result_muted"
+        android:textSize="@dimen/studio_type_caption" />
+
+    <TextView
+        android:id="@+id/preview_caption"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:ellipsize="end"
+        android:textColor="@color/studio_result_ink"
+        android:textSize="@dimen/studio_type_body" />
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal">
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/caption_toggle"
+            style="@style/Widget.Material3.Button.TextButton"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:minHeight="48dp"
+            android:text="@string/studio_show_caption" />
+    <com.google.android.material.button.MaterialButton
+        android:id="@+id/preview_copy"
+        style="@style/Widget.Material3.Button.TextButton"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:minHeight="48dp"
+        android:text="@string/studio_copy_caption"
+        android:textColor="@color/studio_result_accent"
+        app:icon="@drawable/ic_copy"
+        app:iconSize="16dp"
+        app:iconTint="@color/studio_result_accent" />
+    </LinearLayout>
+
+    <FrameLayout
+        android:layout_width="match_parent"
+        android:layout_height="@dimen/studio_preview_height"
+        android:background="@drawable/studio_player_surface"
+        android:clipToOutline="true">
+
+        <ImageView
+            android:id="@+id/preview_cover"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:scaleType="centerCrop"
+            android:importantForAccessibility="no" />
+
+        <androidx.media3.ui.PlayerView
+            android:id="@+id/preview_player"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:visibility="gone"
+            app:surface_type="texture_view"
+            app:show_buffering="when_playing" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/preview_play"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center"
+            android:minHeight="48dp"
+            android:text="@string/studio_play_preview"
+            android:textAllCaps="false"
+            android:textColor="@color/studio_result_on_accent"
+            app:icon="@drawable/ic_lyrics_play"
+            app:iconTint="@color/studio_result_on_accent"
+            app:backgroundTint="@color/studio_result_accent" />
+
+        <ProgressBar
+            android:id="@+id/preview_loading"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
+            android:layout_gravity="center"
+            android:contentDescription="@string/fetching_data"
+            android:indeterminateTint="@color/studio_result_accent"
+            android:visibility="gone" />
+    </FrameLayout>
+    <TextView
+        android:id="@+id/preview_notice"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:paddingHorizontal="16dp"
+        android:paddingBottom="16dp"
+        android:accessibilityLiveRegion="polite"
+        android:textColor="@color/studio_result_muted"
+        android:text="@string/studio_preview_error"
+        android:visibility="gone" />
+</LinearLayout>

@@ -1,0 +1,5 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="74dp" android:height="60dp" android:viewportWidth="74" android:viewportHeight="60">
+    <path android:fillColor="@color/studio_result_outline" android:pathData="M7,8 L25,8 L25,19 L34,19 L16,37 L0,19 L7,19 Z"/>
+    <path android:fillColor="@color/studio_result_hero_muted" android:pathData="M26,11 L45,11 L45,26 L55,26 L35,46 L16,26 L26,26 Z"/>
+    <path android:fillColor="@color/studio_result_on_hero" android:pathData="M48,15 L66,15 L66,33 L74,33 L57,52 L39,33 L48,33 Z"/>
+</vector>

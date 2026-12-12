@@ -1,0 +1,130 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/adjust"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:clipChildren="false"
+    android:orientation="vertical">
+
+    <TextView
+        android:id="@+id/studio_adjust_heading"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:paddingBottom="8dp"
+        android:text="@string/adjust_video"
+        android:textColor="@color/studio_result_muted"
+        android:textSize="@dimen/studio_type_caption" />
+
+    <com.google.android.material.chip.ChipGroup
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:clipChildren="false"
+        app:chipSpacingHorizontal="8dp"
+        app:chipSpacingVertical="0dp">
+
+        <com.google.android.material.chip.Chip
+            android:id="@+id/thumbnail"
+            style="@style/StudioProcessingChip"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="@string/thumbnail"
+            app:chipIcon="@drawable/ic_image" />
+
+        <com.google.android.material.chip.Chip
+            android:id="@+id/metadata_chip"
+            style="@style/StudioProcessingChip"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="@string/metadata"
+            app:chipIcon="@drawable/ic_label" />
+
+        <com.google.android.material.chip.Chip
+            android:id="@+id/chapters"
+            style="@style/StudioProcessingChip"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="@string/chapters"
+            app:chipIcon="@drawable/ic_chapters" />
+
+        <com.google.android.material.chip.Chip
+            android:id="@+id/adjust_subtitles"
+            style="@style/StudioProcessingChip"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="@string/subtitles"
+            app:chipIcon="@drawable/ic_subtitles" />
+
+        <com.google.android.material.chip.Chip
+            android:id="@+id/remove_audio"
+            style="@style/StudioProcessingFilter"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="@string/remove_audio"
+            android:visibility="gone" />
+
+        <com.google.android.material.chip.Chip
+            android:id="@+id/adjust_audio"
+            style="@style/StudioProcessingChip"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="@string/audio"
+            app:chipIcon="@drawable/ic_music" />
+
+        <com.google.android.material.chip.Chip
+            android:id="@+id/recode_video"
+            style="@style/StudioProcessingChip"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="@string/recode_video"
+            app:chipIcon="@drawable/baseline_video_metadata" />
+
+        <com.google.android.material.chip.Chip
+            android:id="@+id/sponsorblock_filters"
+            style="@style/StudioProcessingChip"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="@string/sponsorblock"
+            app:chipIcon="@drawable/ic_money" />
+
+        <com.google.android.material.chip.Chip
+            android:id="@+id/filename_template"
+            style="@style/StudioProcessingChip"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="@string/file_name_template"
+            app:chipIcon="@drawable/ic_edit" />
+
+        <com.google.android.material.chip.Chip
+            android:id="@+id/adjust_live_stream"
+            style="@style/StudioProcessingChip"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="@string/live_stream"
+            app:chipIcon="@drawable/baseline_live_tv_24" />
+
+        <com.google.android.material.chip.Chip
+            android:id="@+id/cut"
+            style="@style/StudioProcessingChip"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="@string/cut"
+            app:chipIcon="@drawable/ic_cut" />
+
+        <com.google.android.material.chip.Chip
+            android:id="@+id/crop"
+            style="@style/StudioProcessingChip"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="@string/crop"
+            app:chipIcon="@drawable/ic_crop" />
+
+        <com.google.android.material.chip.Chip
+            android:id="@+id/extra_commands"
+            style="@style/StudioProcessingChip"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="@string/use_extra_commands"
+            app:chipIcon="@drawable/ic_terminal" />
+    </com.google.android.material.chip.ChipGroup>
+</LinearLayout>

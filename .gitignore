@@ -1,0 +1,39 @@
+# .NET / WPF (desktop/)
+desktop/**/bin/
+desktop/**/obj/
+desktop/dist/
+desktop/data/
+desktop/logs/
+desktop/tools/*.exe
+desktop/.vs/
+desktop/_accept_*/
+desktop/_p2_*/
+desktop/_p3_*/
+desktop/_reverify_*/
+desktop/_v3_*/
+*.pdb
+*.user
+*.suo
+
+# Android / Gradle (android/)
+android/**/build/
+android/.gradle/
+android/.kotlin/
+android/.idea/
+android/.cxx/
+android/captures/
+android/local.properties
+android/keystore.properties
+*.jks
+*.keystore
+*.p12
+*.pem
+*.key
+*.apk
+*.aab
+*.env
+
+# OS & Temp
+.DS_Store
+Thumbs.db
+*.tmp

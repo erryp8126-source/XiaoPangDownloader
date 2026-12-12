@@ -1,0 +1,51 @@
+<com.google.android.material.card.MaterialCardView xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/download_card_view"
+    style="@style/StudioCard"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:clickable="true"
+    android:focusable="true">
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:gravity="center_vertical"
+        android:paddingVertical="8dp">
+        <ImageView
+            android:id="@+id/downloads_image_view"
+            android:layout_width="80dp"
+            android:layout_height="56dp"
+            android:scaleType="centerInside"
+            android:importantForAccessibility="no"
+            android:src="@drawable/ic_video" />
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="8dp"
+            android:layout_weight="1"
+            android:orientation="vertical">
+            <TextView
+                android:id="@+id/title"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:maxLines="2"
+                android:ellipsize="end"
+                android:textColor="@color/studio_result_ink"
+                android:textSize="@dimen/studio_type_body" />
+            <TextView
+                android:id="@+id/studio_task_status"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:textColor="@color/studio_result_muted"
+                android:textSize="@dimen/studio_type_caption" />
+        </LinearLayout>
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/options"
+            style="@style/Widget.Material3.Button.IconButton"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:contentDescription="@string/studio_more_formats"
+            app:icon="@drawable/ic_more" />
+    </LinearLayout>
+</com.google.android.material.card.MaterialCardView>

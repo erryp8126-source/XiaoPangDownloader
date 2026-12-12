@@ -1,0 +1,30 @@
+<resources>
+    <dimen name="studio_preview_height">168dp</dimen>
+    <string name="studio_play_preview">Play preview</string>
+    <string name="studio_preview_retry">Retry preview</string>
+    <string name="studio_preview_error">This media could not be previewed. You can retry or continue to download.</string>
+    <string name="studio_media_preview">Media preview</string>
+    <string name="studio_more_options">More download settings</string>
+    <string name="studio_processing_options">Media processing</string>
+    <string name="studio_section_expanded">Expanded</string>
+    <string name="studio_section_collapsed">Collapsed</string>
+    <string name="studio_space_available">%1$s available</string>
+    <string name="studio_result_title">Result</string>
+    <string name="studio_output_format">Output format</string>
+    <string name="studio_copy_caption">Copy text</string>
+    <string name="studio_video_quality">Video quality</string>
+    <string name="studio_audio_quality">Audio quality</string>
+    <string name="studio_more_formats">More</string>
+    <string name="studio_estimate">About %1$s</string>
+    <string name="studio_auto_quality">Automatic quality</string>
+    <string name="studio_show_caption">Show caption</string>
+    <string name="studio_hide_caption">Hide caption</string>
+    <string name="studio_open_source">Open source</string>
+    <string name="studio_view_existing">View existing task</string>
+    <string name="studio_download_anyway">Download anyway</string>
+    <string name="studio_done">Completed</string>
+    <string name="studio_active">Downloading</string>
+    <string name="studio_task_queued">Queued</string>
+    <string name="studio_archive">Download archive</string>
+    <string name="studio_exists">Task already exists</string>
+</resources>

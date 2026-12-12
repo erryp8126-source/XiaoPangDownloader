@@ -1,0 +1,5 @@
+<resources>
+    <string name="studio_wallpaper_managed">壁紙の動的カラーは Studio の外観設定で管理します。</string>
+    <string name="studio_follow_palette">Studio の配色を使用</string>
+    <string name="studio_domestic_direct">YunX はプロキシを使わず直接接続します。プロキシは Studio の「My → Network → yt-dlp network → Video download proxy port」で設定します。</string>
+</resources>

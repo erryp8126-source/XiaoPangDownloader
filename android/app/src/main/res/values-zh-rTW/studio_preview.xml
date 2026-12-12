@@ -1,0 +1,29 @@
+<resources>
+    <string name="studio_play_preview">播放預覽</string>
+    <string name="studio_preview_retry">重試預覽</string>
+    <string name="studio_preview_error">暫時無法播放這項內容，您可以重試或繼續下載。</string>
+    <string name="studio_media_preview">內容預覽</string>
+    <string name="studio_more_options">更多下載設定</string>
+    <string name="studio_processing_options">處理選項</string>
+    <string name="studio_section_expanded">已展開</string>
+    <string name="studio_section_collapsed">已收合</string>
+    <string name="studio_space_available">可用空間 %1$s</string>
+    <string name="studio_result_title">解析結果</string>
+    <string name="studio_output_format">儲存格式</string>
+    <string name="studio_copy_caption">複製說明文字</string>
+    <string name="studio_video_quality">畫質</string>
+    <string name="studio_audio_quality">音質</string>
+    <string name="studio_more_formats">更多</string>
+    <string name="studio_estimate">約 %1$s</string>
+    <string name="studio_auto_quality">自動選擇畫質或音質</string>
+    <string name="studio_show_caption">展開說明文字</string>
+    <string name="studio_hide_caption">收合說明文字</string>
+    <string name="studio_open_source">查看來源</string>
+    <string name="studio_view_existing">查看現有下載工作</string>
+    <string name="studio_download_anyway">仍要下載</string>
+    <string name="studio_done">已完成</string>
+    <string name="studio_active">下載中</string>
+    <string name="studio_task_queued">在佇列中</string>
+    <string name="studio_archive">下載封存記錄</string>
+    <string name="studio_exists">下載工作已存在</string>
+</resources>

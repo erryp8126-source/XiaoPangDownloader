@@ -1,0 +1,22 @@
+pluginManagement {
+    repositories {
+        gradlePluginPortal()
+        google()
+        mavenCentral()
+        maven { url 'https://jitpack.io' }
+    }
+}
+dependencyResolutionManagement {
+    versionCatalogs { yunxLibs { from(files("gradle/yunx.versions.toml")) } }
+    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+    repositories {
+        google()
+        mavenCentral()
+        maven { url 'https://jitpack.io' }
+    }
+}
+rootProject.name = "YTDLnis"
+
+include ':common', ':app', ':library', ':ffmpeg'
+
+include ':yunx', ':link-parser'

@@ -1,0 +1,8 @@
+<resources>
+    <string name="studio_yunx_edition">Open source edition in Studio</string>
+    <string name="studio_yunx_notice">Studio includes CYQawa’s open source YunX for free. The upstream project is linked below. Be cautious of paid copies from unknown sources.</string>
+    <string name="studio_host_update">YunX is embedded. Update it with the Studio APK.</string>
+    <string name="studio_domestic_direct">YunX connects directly. To configure the proxy, open My → Network → yt-dlp network → Video download proxy port in Studio.</string>
+    <string name="studio_wallpaper_managed">Manage wallpaper colors in the Studio appearance settings.</string>
+    <string name="studio_follow_palette">Follow Studio colors</string>
+</resources>

@@ -1,0 +1,16 @@
+<resources>
+    <color name="studio_result_background">@color/studio_token_surface</color>
+    <color name="studio_result_surface">@color/studio_token_surface_container</color>
+    <color name="studio_result_ink">@color/studio_token_on_surface</color>
+    <color name="studio_result_muted">@color/studio_token_on_surface_variant</color>
+    <color name="studio_result_accent">@color/studio_token_primary</color>
+    <color name="studio_result_on_accent">@color/studio_token_on_primary</color>
+    <color name="studio_result_outline">@color/studio_token_outline</color>
+    <color name="studio_result_success">@color/studio_token_success</color>
+    <color name="studio_result_warning">@color/studio_token_warning</color>
+    <color name="studio_result_error">@color/studio_token_error</color>
+    <color name="studio_result_hero">@color/studio_token_primary_container</color>
+    <color name="studio_result_on_hero">@color/studio_token_on_primary_container</color>
+    <color name="studio_result_hero_muted">@color/studio_token_on_primary_container</color>
+    <color name="studio_result_on_hero_error">@color/studio_token_on_error_container</color>
+</resources>

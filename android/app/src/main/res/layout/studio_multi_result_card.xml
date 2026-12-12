@@ -1,0 +1,129 @@
+<?xml version="1.0" encoding="utf-8"?>
+<com.google.android.material.card.MaterialCardView xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:id="@+id/multi_card_root"
+    style="@style/StudioCard"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:layout_marginHorizontal="@dimen/studio_token_space_xs"
+    android:layout_marginVertical="@dimen/studio_token_space_xs"
+    app:cardBackgroundColor="@color/studio_result_surface"
+    app:cardCornerRadius="@dimen/studio_token_corner_card"
+    app:strokeColor="@color/studio_result_outline"
+    app:strokeWidth="@dimen/studio_token_outline">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:padding="@dimen/studio_token_space_md">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <com.google.android.material.card.MaterialCardView
+                android:id="@+id/multi_thumb_container"
+                android:layout_width="88dp"
+                android:layout_height="54dp"
+                app:cardBackgroundColor="@color/studio_result_background"
+                app:cardCornerRadius="@dimen/studio_token_corner_small"
+                app:cardElevation="0dp"
+                app:strokeWidth="0dp">
+
+                <ImageView
+                    android:id="@+id/multi_card_thumb"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:importantForAccessibility="no"
+                    android:scaleType="centerCrop" />
+
+                <TextView
+                    android:id="@+id/multi_card_duration"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_gravity="bottom|end"
+                    android:layout_margin="@dimen/studio_token_space_xs"
+                    android:background="@drawable/rounded_corner"
+                    android:backgroundTint="#99000000"
+                    android:paddingHorizontal="5dp"
+                    android:paddingVertical="1dp"
+                    android:textColor="@android:color/white"
+                    android:textSize="10sp"
+                    android:visibility="gone"
+                    tools:text="0:12"
+                    tools:visibility="visible" />
+            </com.google.android.material.card.MaterialCardView>
+
+            <TextView
+                android:id="@+id/multi_card_title"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="@dimen/studio_token_space_md"
+                android:layout_weight="1"
+                android:ellipsize="end"
+                android:lineSpacingExtra="2dp"
+                android:maxLines="2"
+                android:textColor="@color/studio_result_ink"
+                android:textSize="@dimen/studio_token_label"
+                android:textStyle="bold"
+                tools:text="Media item title up to two lines" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="@dimen/studio_token_space_sm"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/multi_card_audio_btn"
+                style="@style/StudioSecondary"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginEnd="@dimen/studio_token_space_sm"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:minHeight="40dp"
+                android:minWidth="0dp"
+                android:paddingHorizontal="@dimen/studio_token_space_md"
+                android:text="@string/audio"
+                android:textSize="@dimen/studio_token_caption"
+                android:visibility="gone"
+                tools:visibility="visible" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/multi_card_primary_btn"
+                style="@style/StudioPrimary"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:minHeight="40dp"
+                android:paddingHorizontal="@dimen/studio_token_space_md"
+                android:textSize="@dimen/studio_token_label"
+                tools:text="GIF · 直接下载" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/multi_card_options_btn"
+                style="@style/StudioSecondary"
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:layout_marginStart="@dimen/studio_token_space_xs"
+                android:contentDescription="@string/studio_multi_more_formats"
+                android:insetTop="0dp"
+                android:insetBottom="0dp"
+                android:minHeight="40dp"
+                android:minWidth="40dp"
+                android:padding="0dp"
+                app:icon="@drawable/baseline_expand_more_24"
+                app:iconGravity="textStart"
+                app:iconPadding="0dp" />
+        </LinearLayout>
+    </LinearLayout>
+</com.google.android.material.card.MaterialCardView>

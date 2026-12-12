@@ -1,0 +1,5 @@
+<resources>
+    <string name="studio_wallpaper_managed">Les couleurs du fond sont gérées dans les réglages de Studio.</string>
+    <string name="studio_follow_palette">Utiliser les couleurs de Studio</string>
+    <string name="studio_domestic_direct">YunX se connecte directement. Pour configurer le proxy, ouvrez « My → Network → yt-dlp network → Video download proxy port » dans Studio.</string>
+</resources>

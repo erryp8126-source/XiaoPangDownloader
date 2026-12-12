@@ -1,0 +1,8 @@
+<resources>
+    <string name="studio_yunx_edition">拾流内置开源版</string>
+    <string name="studio_yunx_notice">拾流免费集成了 CYQawa 的开源云析。原项目地址见下方。请留意来源不明的收费版本。</string>
+    <string name="studio_host_update">云析已内置，请通过拾流安装包更新。</string>
+    <string name="studio_domestic_direct">云析使用直连，不走代理。请在拾流「我的 → 网络 → yt-dlp 网络 → 视频下载代理端口」设置代理。</string>
+    <string name="studio_wallpaper_managed">壁纸动态取色在拾流的「外观」设置中管理。</string>
+    <string name="studio_follow_palette">跟随拾流配色</string>
+</resources>

@@ -1,0 +1,55 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <UseWPF>true</UseWPF>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>false</SelfContained>
+    <AssemblyName>XiaoPang.Desktop</AssemblyName>
+    <RootNamespace>XiaoPang.Desktop</RootNamespace>
+    <Version>0.3.0</Version>
+    <AssemblyTitle>小庞下载器</AssemblyTitle>
+    <Description>小庞下载器 Windows 桌面版</Description>
+    <Product>小庞下载器 Windows 桌面版</Product>
+    <Company>小庞下载器</Company>
+    <ApplicationIcon>Assets\xiaopang_dragon.ico</ApplicationIcon>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Resource Include="Assets\xiaopang_dragon.png" />
+    <Resource Include="Assets\xiaopang_dragon.ico" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.2903.40" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\XiaoPang.Core\XiaoPang.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup Condition="Exists('..\..\tools\yt-dlp.exe')">
+    <Content Include="..\..\tools\yt-dlp.exe">
+      <Link>tools\yt-dlp.exe</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+  </ItemGroup>
+
+  <ItemGroup Condition="Exists('..\..\tools\ffmpeg.exe')">
+    <Content Include="..\..\tools\ffmpeg.exe">
+      <Link>tools\ffmpeg.exe</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+  </ItemGroup>
+
+  <ItemGroup Condition="Exists('..\..\tools\ffprobe.exe')">
+    <Content Include="..\..\tools\ffprobe.exe">
+      <Link>tools\ffprobe.exe</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+  </ItemGroup>
+
+</Project>

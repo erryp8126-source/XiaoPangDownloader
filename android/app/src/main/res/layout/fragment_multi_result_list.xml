@@ -1,0 +1,125 @@
+<?xml version="1.0" encoding="utf-8"?>
+<androidx.constraintlayout.widget.ConstraintLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:id="@+id/multi_result_sheet_root"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:background="@color/studio_result_background"
+    android:theme="@style/StudioTheme">
+
+    <LinearLayout
+        android:id="@+id/multi_header_section"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintTop_toTopOf="parent">
+
+        <View
+            android:layout_width="36dp"
+            android:layout_height="@dimen/studio_token_space_xs"
+            android:layout_gravity="center_horizontal"
+            android:layout_marginTop="@dimen/studio_token_space_sm"
+            android:alpha="0.35"
+            android:background="@drawable/rounded_corner"
+            android:backgroundTint="@color/studio_result_muted" />
+
+        <androidx.constraintlayout.widget.ConstraintLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:paddingHorizontal="@dimen/studio_token_space_lg"
+            android:paddingTop="@dimen/studio_token_space_md"
+            android:paddingBottom="@dimen/studio_token_space_sm">
+
+            <LinearLayout
+                android:id="@+id/multi_title_container"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginEnd="@dimen/studio_token_space_md"
+                android:orientation="vertical"
+                app:layout_constraintBottom_toBottomOf="parent"
+                app:layout_constraintEnd_toStartOf="@id/multi_header_actions"
+                app:layout_constraintStart_toStartOf="parent"
+                app:layout_constraintTop_toTopOf="parent">
+
+                <TextView
+                    android:id="@+id/multi_post_title"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:ellipsize="end"
+                    android:lineSpacingExtra="2dp"
+                    android:maxLines="2"
+                    android:textColor="@color/studio_result_ink"
+                    android:textSize="@dimen/studio_token_body"
+                    android:textStyle="bold"
+                    tools:text="Post title example" />
+
+                <TextView
+                    android:id="@+id/multi_item_count"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:maxLines="1"
+                    android:textColor="@color/studio_result_muted"
+                    android:textSize="@dimen/studio_token_caption"
+                    tools:text="共 4 项" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:id="@+id/multi_header_actions"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                app:layout_constraintBottom_toBottomOf="parent"
+                app:layout_constraintEnd_toEndOf="parent"
+                app:layout_constraintTop_toTopOf="parent">
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/multi_download_all"
+                    style="@style/StudioPrimary"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:minHeight="40dp"
+                    android:minWidth="0dp"
+                    android:paddingHorizontal="@dimen/studio_token_space_md"
+                    android:text="@string/studio_multi_download_all"
+                    android:textSize="@dimen/studio_token_label" />
+
+                <ImageButton
+                    android:id="@+id/multi_overflow_menu"
+                    style="@style/StudioHomeIconButton"
+                    android:layout_width="@dimen/studio_token_touch_target"
+                    android:layout_height="@dimen/studio_token_touch_target"
+                    android:layout_marginStart="@dimen/studio_token_space_xs"
+                    android:contentDescription="@string/studio_multi_more_actions"
+                    android:src="@drawable/baseline_more_vert_24"
+                    app:tint="@color/studio_result_ink" />
+            </LinearLayout>
+        </androidx.constraintlayout.widget.ConstraintLayout>
+
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="@dimen/studio_token_outline"
+            android:alpha="0.4"
+            android:background="@color/studio_result_outline" />
+    </LinearLayout>
+
+    <androidx.recyclerview.widget.RecyclerView
+        android:id="@+id/multi_result_recycler"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:clipToPadding="false"
+        android:paddingHorizontal="@dimen/studio_token_space_md"
+        android:paddingTop="@dimen/studio_token_space_sm"
+        android:paddingBottom="@dimen/studio_token_space_lg"
+        android:scrollbars="vertical"
+        app:layout_constrainedHeight="true"
+        app:layout_constraintBottom_toBottomOf="parent"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintTop_toBottomOf="@id/multi_header_section" />
+
+</androidx.constraintlayout.widget.ConstraintLayout>

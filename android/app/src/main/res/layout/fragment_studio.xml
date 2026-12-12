@@ -1,0 +1,229 @@
+<?xml version="1.0" encoding="utf-8"?>
+<androidx.core.widget.NestedScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="?attr/colorSurface"
+    android:clipToPadding="false"
+    android:fillViewport="true">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:focusableInTouchMode="true"
+        android:orientation="vertical"
+        android:paddingHorizontal="@dimen/studio_gutter"
+        android:paddingVertical="@dimen/studio_token_space_xl">
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:accessibilityHeading="true"
+            android:text="@string/studio_title"
+            android:textColor="?attr/colorOnSurface"
+            android:textAppearance="@style/StudioPageTitle" />
+
+        <LinearLayout
+            android:id="@+id/studio_clipboard"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="@dimen/studio_token_space_md"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:visibility="gone">
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/studio_clipboard_action"
+                style="@style/StudioHomeTextButton"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:ellipsize="end"
+                android:gravity="start|center_vertical"
+                android:maxLines="2"
+                app:icon="@drawable/ic_link" />
+
+            <ImageButton
+                android:id="@+id/studio_clipboard_dismiss"
+                style="@style/StudioHomeIconButton"
+                android:layout_width="@dimen/studio_control"
+                android:layout_height="@dimen/studio_control"
+                android:contentDescription="@string/studio_dismiss_clipboard"
+                android:src="@drawable/baseline_close_24" />
+        </LinearLayout>
+
+        <com.google.android.material.card.MaterialCardView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="@dimen/studio_token_space_lg"
+            app:cardBackgroundColor="?attr/colorSurfaceContainer"
+            app:cardCornerRadius="@dimen/studio_corner"
+            app:cardElevation="0dp"
+            app:strokeWidth="0dp">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:minHeight="64dp"
+                android:orientation="horizontal"
+                android:paddingEnd="@dimen/studio_token_space_sm">
+
+                <EditText
+                    android:id="@+id/studio_url"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:background="@null"
+                    android:gravity="start|center_vertical"
+                    android:hint="@string/studio_share_hint"
+                    android:imeOptions="actionGo"
+                    android:importantForAutofill="no"
+                    android:inputType="textMultiLine|textNoSuggestions"
+                    android:maxLines="3"
+                    android:minHeight="@dimen/studio_control"
+                    android:paddingHorizontal="@dimen/studio_token_space_lg"
+                    android:textColor="?attr/colorOnSurface"
+                    android:textColorHint="?attr/colorOnSurfaceVariant"
+                    android:textSize="@dimen/studio_type_body" />
+
+                <TextView
+                    android:id="@+id/studio_link_summary"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:background="?attr/selectableItemBackground"
+                    android:ellipsize="end"
+                    android:focusable="true"
+                    android:gravity="center_vertical"
+                    android:maxLines="2"
+                    android:minHeight="@dimen/studio_control"
+                    android:paddingHorizontal="@dimen/studio_token_space_lg"
+                    android:textColor="?attr/colorOnSurface"
+                    android:textSize="@dimen/studio_type_body"
+                    android:visibility="gone" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/studio_input_action"
+                    style="@style/StudioHomeTextButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="@string/studio_paste" />
+            </LinearLayout>
+        </com.google.android.material.card.MaterialCardView>
+
+        <TextView
+            android:id="@+id/studio_error"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="@dimen/studio_token_space_sm"
+            android:accessibilityLiveRegion="polite"
+            android:textColor="?attr/colorError"
+            android:textSize="@dimen/studio_type_caption"
+            android:visibility="gone" />
+
+        <com.google.android.material.button.MaterialButtonToggleGroup
+            android:id="@+id/studio_types"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="@dimen/studio_token_space_sm"
+            android:visibility="gone"
+            app:selectionRequired="true"
+            app:singleSelection="true">
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/studio_video"
+                style="@style/StudioHomeSegment"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="@string/studio_video" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/studio_audio"
+                style="@style/StudioHomeSegment"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="@string/studio_audio" />
+        </com.google.android.material.button.MaterialButtonToggleGroup>
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/studio_submit"
+            style="@style/StudioHomePrimary"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="@dimen/studio_token_space_md"
+            android:text="@string/studio_start"
+            app:icon="@drawable/ic_down"
+            app:iconGravity="textStart" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/studio_options"
+            style="@style/StudioHomeTextButton"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/studio_continue"
+            android:visibility="gone" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/studio_counts"
+            style="@style/StudioHomeTextButton"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="@dimen/studio_token_space_md"
+            android:gravity="start|center_vertical"
+            android:visibility="invisible"
+            app:icon="@drawable/outline_arrow_forward_24"
+            app:iconGravity="end" />
+
+        <com.google.android.material.divider.MaterialDivider
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="@dimen/studio_token_space_md"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:accessibilityHeading="true"
+                android:text="@string/studio_recent"
+                android:textColor="?attr/colorOnSurface"
+                android:textAppearance="@style/StudioSectionTitle" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/studio_history"
+                style="@style/StudioHomeTextButton"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="@string/studio_see_all" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/studio_recent_items"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical" />
+
+        <TextView
+            android:id="@+id/studio_recent_empty"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:paddingVertical="@dimen/studio_token_space_md"
+            android:text="@string/studio_recent_empty"
+            android:textColor="?attr/colorOnSurfaceVariant"
+            android:textSize="@dimen/studio_type_caption"
+            android:visibility="gone" />
+
+        <LinearLayout
+            android:id="@+id/studio_shortcuts"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="@dimen/studio_token_space_md"
+            android:orientation="vertical" />
+    </LinearLayout>
+</androidx.core.widget.NestedScrollView>

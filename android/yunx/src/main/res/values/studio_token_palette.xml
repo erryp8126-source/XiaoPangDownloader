@@ -1,0 +1,37 @@
+<resources>
+    <style name="StudioTokenPalette" parent="">
+        <item name="colorPrimary">@color/studio_token_primary</item>
+        <item name="colorOnPrimary">@color/studio_token_on_primary</item>
+        <item name="colorPrimaryContainer">@color/studio_token_primary_container</item>
+        <item name="colorOnPrimaryContainer">@color/studio_token_on_primary_container</item>
+        <item name="colorSecondary">@color/studio_token_secondary</item>
+        <item name="colorOnSecondary">@color/studio_token_on_secondary</item>
+        <item name="colorSecondaryContainer">@color/studio_token_secondary_container</item>
+        <item name="colorOnSecondaryContainer">@color/studio_token_on_secondary_container</item>
+        <item name="colorTertiary">@color/studio_token_tertiary</item>
+        <item name="colorOnTertiary">@color/studio_token_on_tertiary</item>
+        <item name="colorTertiaryContainer">@color/studio_token_tertiary_container</item>
+        <item name="colorOnTertiaryContainer">@color/studio_token_on_tertiary_container</item>
+        <item name="colorError">@color/studio_token_error</item>
+        <item name="colorOnError">@color/studio_token_on_error</item>
+        <item name="colorErrorContainer">@color/studio_token_error_container</item>
+        <item name="colorOnErrorContainer">@color/studio_token_on_error_container</item>
+        <item name="android:colorBackground">@color/studio_token_background</item>
+        <item name="colorSurface">@color/studio_token_surface</item>
+        <item name="colorOnSurface">@color/studio_token_on_surface</item>
+        <item name="colorSurfaceVariant">@color/studio_token_surface_variant</item>
+        <item name="colorOnSurfaceVariant">@color/studio_token_on_surface_variant</item>
+        <item name="colorOutline">@color/studio_token_outline</item>
+        <item name="colorOutlineVariant">@color/studio_token_outline_variant</item>
+        <item name="colorSurfaceInverse">@color/studio_token_inverse_surface</item>
+        <item name="colorOnSurfaceInverse">@color/studio_token_inverse_on_surface</item>
+        <item name="colorPrimaryInverse">@color/studio_token_inverse_primary</item>
+        <item name="colorSurfaceDim">@color/studio_token_surface_dim</item>
+        <item name="colorSurfaceBright">@color/studio_token_surface_bright</item>
+        <item name="colorSurfaceContainerLowest">@color/studio_token_surface_container_lowest</item>
+        <item name="colorSurfaceContainerLow">@color/studio_token_surface_container_low</item>
+        <item name="colorSurfaceContainer">@color/studio_token_surface_container</item>
+        <item name="colorSurfaceContainerHigh">@color/studio_token_surface_container_high</item>
+        <item name="colorSurfaceContainerHighest">@color/studio_token_surface_container_highest</item>
+    </style>
+</resources>

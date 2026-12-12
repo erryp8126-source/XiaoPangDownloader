@@ -1,0 +1,8 @@
+<resources>
+    <string name="studio_yunx_edition">拾流內建開放原始碼版</string>
+    <string name="studio_yunx_notice">拾流免費內建 CYQawa 開發的開放原始碼工具雲析。原始專案的連結列於下方，請留意來源不明的付費版本。</string>
+    <string name="studio_host_update">雲析已內建於拾流，請使用拾流的安裝套件更新。</string>
+    <string name="studio_wallpaper_managed">桌布動態取色由拾流的「外觀」設定管理。</string>
+    <string name="studio_follow_palette">跟隨拾流配色</string>
+    <string name="studio_domestic_direct">雲析使用直連，不走代理。請在拾流「我的 → 網路 → yt-dlp 網路 → 影片下載代理連接埠」設定代理。</string>
+</resources>

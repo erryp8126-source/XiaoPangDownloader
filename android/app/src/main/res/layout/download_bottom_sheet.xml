@@ -1,0 +1,231 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:theme="@style/StudioTheme"
+    android:orientation="vertical"
+    android:background="@color/studio_result_background">
+
+    <androidx.core.widget.NestedScrollView
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:fillViewport="true"
+        android:scrollbars="vertical">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:paddingHorizontal="16dp"
+                android:paddingTop="16dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/result_back"
+                    style="@style/Widget.Material3.Button.IconButton"
+                    android:layout_width="48dp"
+                    android:layout_height="48dp"
+                    android:contentDescription="@string/cancel"
+                    app:icon="@drawable/ic_back"
+                    app:iconTint="@color/studio_result_ink" />
+
+                <TextView
+                    android:id="@+id/bottom_sheet_title"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="@string/studio_result_title"
+                    android:textColor="@color/studio_result_ink"
+                    android:textStyle="bold"
+                    android:textSize="@dimen/studio_type_page" />
+
+                <TextView
+                    android:id="@+id/shimmer_loading_title"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:accessibilityLiveRegion="polite"
+                    android:text="@string/fetching_data"
+                    android:textColor="@color/studio_result_ink"
+                    android:textSize="@dimen/studio_type_heading"
+                    android:visibility="gone" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:id="@+id/shimmer_loading_subtitle"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:paddingHorizontal="16dp"
+                android:orientation="horizontal"
+                android:visibility="gone">
+                <com.google.android.material.progressindicator.LinearProgressIndicator
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:indeterminate="true"
+                    app:indicatorColor="@color/studio_result_accent" />
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/studio_cancel_loading"
+                    style="@style/StudioSecondary"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="16dp"
+                    android:text="@android:string/cancel" />
+            </LinearLayout>
+
+            <include layout="@layout/studio_media_preview" />
+
+            <com.google.android.material.tabs.TabLayout
+                android:id="@+id/download_tablayout"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginHorizontal="16dp"
+                android:layout_marginTop="16dp"
+                android:backgroundTint="@color/studio_result_surface"
+                app:tabIndicatorColor="@color/studio_result_accent"
+                app:tabTextColor="@color/studio_result_muted"
+                app:tabSelectedTextColor="@color/studio_result_accent"
+                app:tabGravity="start"
+                app:tabMinWidth="0dp"
+                app:tabIndicatorFullWidth="false"
+                app:tabTextAppearance="@style/StudioTab"
+                app:tabSelectedTextAppearance="@style/StudioTabSelected"
+                app:tabMode="scrollable">
+
+                <com.google.android.material.tabs.TabItem
+                    android:layout_width="wrap_content"
+                    android:layout_height="match_parent"
+                    android:text="@string/audio" />
+
+                <com.google.android.material.tabs.TabItem
+                    android:layout_width="wrap_content"
+                    android:layout_height="match_parent"
+                    android:text="@string/video" />
+
+                <com.google.android.material.tabs.TabItem
+                    android:layout_width="wrap_content"
+                    android:layout_height="match_parent"
+                    android:text="@string/command" />
+
+
+            </com.google.android.material.tabs.TabLayout>
+
+            <androidx.viewpager2.widget.ViewPager2
+                android:id="@+id/download_viewpager"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content" />
+
+            <androidx.constraintlayout.widget.ConstraintLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content">
+
+
+
+                <!-- split-button look; each button keeps its own colors -->
+                <com.google.android.material.button.MaterialButtonGroup
+                    android:id="@+id/bottomsheet_link_group"
+                    style="@style/Widget.App.SplitButtonGroup"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_margin="8dp"
+                    android:layout_marginEnd="16dp"
+                    android:gravity="center_vertical"
+                    app:layout_constraintBottom_toBottomOf="parent"
+                    app:layout_constraintEnd_toEndOf="parent"
+                    app:layout_constraintStart_toStartOf="parent"
+                    app:layout_constraintTop_toTopOf="parent">
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/bottom_sheet_link"
+                        style="@style/StudioPlainRow"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:singleLine="true"
+                        android:text="@string/url"
+                        android:textAlignment="textStart"
+                        android:outlineProvider="none"
+                        android:stateListAnimator="@null"
+                        android:textSize="@dimen/studio_type_caption"
+                        app:icon="@drawable/ic_link" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/bottomsheet_incognito"
+                        style="@style/StudioPlainRow"
+                        android:layout_width="wrap_content"
+                        android:layout_height="match_parent"
+                        android:contentDescription="@string/incognito"
+                        android:outlineProvider="none"
+                        app:icon="@drawable/ic_incognito_backgroundless" />
+
+                </com.google.android.material.button.MaterialButtonGroup>
+
+            </androidx.constraintlayout.widget.ConstraintLayout>
+
+
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:gravity="end"
+                android:visibility="gone"
+                android:paddingBottom="8dp"
+                android:layout_marginHorizontal="16dp"
+                android:layout_height="wrap_content">
+
+                <Button
+                    android:id="@+id/update_item"
+                    style="@style/Widget.Material3Expressive.Button.ElevatedButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:autoLink="all"
+                    android:outlineProvider="none"
+                    android:text="@string/update"
+                    app:icon="@drawable/ic_update"
+                    app:layout_constraintBottom_toBottomOf="parent"
+                    app:layout_constraintEnd_toEndOf="parent"
+                    app:layout_constraintTop_toTopOf="parent" />
+
+            </LinearLayout>
+
+        </LinearLayout>
+    </androidx.core.widget.NestedScrollView>
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:paddingHorizontal="16dp"
+        android:paddingVertical="8dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/bottomsheet_schedule_button"
+            style="@style/StudioSecondary"
+            android:layout_width="wrap_content"
+            android:layout_height="48dp"
+            android:layout_marginEnd="8dp"
+            android:contentDescription="@string/schedule"
+            android:text="@string/schedule"
+            app:iconTint="@color/studio_result_accent"
+            app:icon="@drawable/ic_clock" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/bottomsheet_download_button"
+            style="@style/StudioPrimary"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:minHeight="48dp"
+            android:text="@string/download"
+            android:textColor="@color/studio_result_on_accent"
+            app:icon="@drawable/ic_down"
+            app:iconGravity="textStart"
+            app:iconTint="@color/studio_result_on_accent"
+            app:backgroundTint="@color/studio_result_accent" />
+    </LinearLayout>
+</LinearLayout>

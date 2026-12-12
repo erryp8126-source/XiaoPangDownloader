@@ -1,0 +1,23 @@
+<resources>
+    <dimen name="studio_token_corner_sheet">28dp</dimen>
+    <dimen name="studio_token_corner_card">16dp</dimen>
+    <dimen name="studio_token_corner_control">12dp</dimen>
+    <dimen name="studio_token_corner_small">8dp</dimen>
+    <dimen name="studio_token_title_page">28sp</dimen>
+    <dimen name="studio_token_title_section">22sp</dimen>
+    <dimen name="studio_token_body">16sp</dimen>
+    <dimen name="studio_token_label">14sp</dimen>
+    <dimen name="studio_token_caption">12sp</dimen>
+    <dimen name="studio_token_line_page">36sp</dimen>
+    <dimen name="studio_token_line_section">28sp</dimen>
+    <dimen name="studio_token_line_body">24sp</dimen>
+    <dimen name="studio_token_line_label">20sp</dimen>
+    <dimen name="studio_token_line_caption">16sp</dimen>
+    <dimen name="studio_token_space_xs">4dp</dimen>
+    <dimen name="studio_token_space_sm">8dp</dimen>
+    <dimen name="studio_token_space_md">12dp</dimen>
+    <dimen name="studio_token_space_lg">16dp</dimen>
+    <dimen name="studio_token_space_xl">24dp</dimen>
+    <dimen name="studio_token_outline">1dp</dimen>
+    <dimen name="studio_token_touch_target">48dp</dimen>
+</resources>

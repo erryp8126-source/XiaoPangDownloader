@@ -1,0 +1,140 @@
+<PreferenceScreen xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto">
+
+        <Preference app:key="studio_search_settings" app:title="@string/studio_search_settings" />
+
+    <PreferenceCategory app:title="@string/downloads">
+        <Preference app:key="folders" app:title="@string/studio_file_settings" />
+        <Preference app:key="downloading" app:title="@string/studio_ytdlp_download" />
+        <Preference app:key="processing" app:title="@string/studio_format_processing" />
+        <Preference app:key="format_updates" app:title="@string/studio_format_updates" />
+        <Preference app:key="yunx_download" app:title="@string/studio_yunx_download_settings" />
+    </PreferenceCategory>
+    <PreferenceCategory app:title="@string/studio_appearance_group">
+        <Preference app:key="appearance" app:title="@string/studio_appearance_group" />
+        <Preference app:key="yunx_display" app:title="@string/studio_yunx_display" />
+    </PreferenceCategory>
+    <PreferenceCategory app:title="@string/studio_network_group">
+        <Preference app:key="studio_network" app:title="@string/studio_ytdlp_network"
+            app:summary="@string/studio_proxy_scope" />
+        <Preference app:key="yunx_network" app:title="@string/studio_yunx_network" />
+    </PreferenceCategory>
+    <PreferenceCategory app:title="@string/studio_accounts_backup">
+        <Preference app:key="yunx_account" app:title="@string/studio_yunx_account" />
+        <Preference app:key="cookies" app:title="@string/studio_ytdlp_cookie" />
+        <Preference app:key="yunx_backup" app:title="@string/studio_yunx_backup" />
+
+        <Preference
+            app:icon="@drawable/baseline_save_alt_24"
+            app:key="backup"
+            app:title="@string/backup"/>
+
+        <Preference
+            app:icon="@drawable/baseline_restore_page_24"
+            app:key="restore"
+            app:title="@string/restore"/>
+
+        <SwitchPreferenceCompat
+            android:widgetLayout="@layout/preferece_material_switch"
+            app:defaultValue="true"
+            app:icon="@drawable/ic_clock"
+            app:key="automatic_backup"
+            android:summary="@string/automatic_backup_summary"
+            app:title="@string/automatic_backup" />
+
+        <Preference
+            app:icon="@drawable/baseline_folder_24"
+            android:summary=""
+            app:key="backup_path"
+            app:title="@string/backup_path" />
+
+    </PreferenceCategory>
+
+    <PreferenceCategory android:title="@string/about" >
+        <Preference app:key="updating" app:title="@string/updating" />
+        <Preference app:key="yunx_about" app:title="@string/studio_yunx_about" />
+
+        <Preference
+            app:icon="@drawable/baseline_exit_to_app_24"
+            app:key="package_name"
+            app:title="@string/package_name" />
+        <Preference
+            app:icon="@drawable/ic_discord"
+            app:key="discord"
+            app:summary="https://discord.gg/WW3KYWxAPm"
+            app:title="Discord">
+            <intent
+                android:action="android.intent.action.VIEW"
+                android:data="https://discord.gg/WW3KYWxAPm" />
+        </Preference>
+
+        <Preference
+            app:icon="@drawable/ic_telegram"
+            app:key="telegram"
+            app:summary="https://t.me/ytdlnis"
+            app:title="Telegram">
+            <intent
+                android:action="android.intent.action.VIEW"
+                android:data="https://t.me/ytdlnis" />
+        </Preference>
+
+        <Preference
+            app:icon="@drawable/ic_translate"
+            app:key="translators"
+            app:summary="@string/translators_summary"
+            app:title="@string/translators" />
+
+        <Preference
+            app:icon="@drawable/baseline_security_24"
+            app:key="security"
+            app:summary="🔐 YTDLnis - Privacy Policy"
+            app:title="@string/security">
+            <intent
+                android:action="android.intent.action.VIEW"
+                android:data="https://github.com/deniscerri/ytdlnis/blob/main/SECURITY.md" />
+        </Preference>
+
+        <Preference
+            app:icon="@drawable/ic_license"
+            app:key="license"
+            app:summary="GNU General Public License v3.0"
+            app:title="@string/license">
+            <intent
+                android:action="android.intent.action.VIEW"
+                android:data="https://github.com/deniscerri/ytdlnis/blob/main/LICENSE" />
+        </Preference>
+
+        <Preference
+            app:icon="@drawable/ic_code"
+            app:key="rreth"
+            app:summary="https://github.com/deniscerri/ytdlnis"
+            app:allowDividerBelow="true"
+            app:title="@string/source_code">
+            <intent
+                android:action="android.intent.action.VIEW"
+                android:data="https://github.com/deniscerri/ytdlnis" />
+        </Preference>
+
+
+    </PreferenceCategory>
+
+
+    <PreferenceCategory app:key="studio_advanced_group" app:title="@string/advanced"
+        app:initialExpandedChildrenCount="0">
+        <Preference app:key="advanced" app:title="@string/advanced" />
+        <Preference app:key="terminal" app:title="@string/terminal" />
+        <Preference app:key="terminal_options" app:title="@string/studio_terminal_options" />
+        <Preference app:key="command_templates" app:title="@string/command_templates" />
+        <Preference app:key="observe_sources" app:title="@string/observe_sources" />
+        <Preference app:key="logs" app:title="@string/logs" />
+        <Preference app:key="packages" app:title="@string/studio_runtime_packages" />
+        <Preference app:key="custom_ytdlp_source" app:title="@string/studio_custom_ytdlp_source" />
+        <Preference app:key="yunx_diagnostics" app:title="@string/studio_yunx_diagnostics" />
+        <SwitchPreferenceCompat
+            android:widgetLayout="@layout/preferece_material_switch"
+            app:key="ask_terminate_app"
+            app:defaultValue="true"
+            app:title="@string/studio_confirm_exit" />
+        <Preference app:key="terminate" app:title="@string/kill_app" />
+    </PreferenceCategory>
+</PreferenceScreen>

@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<menu xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto">
+
+    <item android:id="@+id/studio_queue_search" android:title="@string/search"
+        android:icon="@drawable/ic_search" app:actionViewClass="androidx.appcompat.widget.SearchView"
+        app:showAsAction="ifRoom|collapseActionView" android:visible="false" />
+    <item android:id="@+id/studio_queue_reorder" android:title="@string/studio_queue_reorder"
+        app:showAsAction="never" android:visible="false" />
+    <item android:id="@+id/studio_pause_resume_all" android:title="@string/pause_all"
+        app:showAsAction="never" android:visible="false" />
+    <item android:id="@+id/studio_scheduled_downloads" android:title="@string/scheduled" />
+    <item android:id="@+id/studio_failed_downloads" android:title="@string/errored" />
+    <item android:id="@+id/studio_cancelled_downloads" android:title="@string/cancelled" />
+    <item android:id="@+id/studio_saved_downloads" android:title="@string/saved" />
+    <item android:id="@+id/studio_download_overview" android:title="@string/studio_queue_overview" />
+    <item android:id="@+id/clear_queue" android:title="@string/studio_ytdlp_clear_queue" />
+    <item android:id="@+id/clear_all" android:title="@string/studio_ytdlp_clear_all" />
+</menu>

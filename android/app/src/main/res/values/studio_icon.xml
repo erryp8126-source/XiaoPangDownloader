@@ -1,0 +1,4 @@
+<resources xmlns:tools="http://schemas.android.com/tools">
+    <color name="studio_forest">#D6F1E2</color>
+    <item name="studio_launcher" type="mipmap" tools:ignore="ReferenceType">@drawable/studio_launcher</item>
+</resources>
