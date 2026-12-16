@@ -40,4 +40,17 @@ class VideoLinkParserHostTest {
             assertEquals(url, "https:" + url.substringAfter(':'), result.url)
         }
     }
+
+    @Test
+    fun parsesDouyinSlidesUrlAndRoutesWebViewToNotePathKeepingOriginalUrl() {
+        val slidesUrl = "https://www.douyin.com/slides/7701659885695950747?enter_from=share&is_slides=1"
+        val detected = requireNotNull(VideoLinkParser.parse(slidesUrl))
+        assertEquals(VideoPlatform.DOUYIN, detected.platform)
+        assertEquals("7701659885695950747", detected.id)
+        assertEquals(slidesUrl, detected.url)
+        assertEquals(false, detected.isShortLink)
+        assertEquals("note", DouyinImagePicker.webPathType(detected.url, detected.kind))
+
+        assertNull(VideoLinkParser.parse("https://evil-douyin.com/slides/7701659885695950747"))
+    }
 }

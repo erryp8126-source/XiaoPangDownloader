@@ -15,13 +15,29 @@
         android:paddingHorizontal="@dimen/studio_gutter"
         android:paddingVertical="@dimen/studio_token_space_xl">
 
-        <TextView
-            android:layout_width="wrap_content"
+        <LinearLayout
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:accessibilityHeading="true"
-            android:text="@string/studio_title"
-            android:textColor="?attr/colorOnSurface"
-            android:textAppearance="@style/StudioPageTitle" />
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:layout_width="0dp"
+                android:layout_weight="1"
+                android:layout_height="wrap_content"
+                android:accessibilityHeading="true"
+                android:text="@string/studio_title"
+                android:textColor="?attr/colorOnSurface"
+                android:textAppearance="@style/StudioPageTitle" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/studio_favorites"
+                style="@style/StudioHomeTextButton"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="@string/studio_fav_title"
+                app:icon="@drawable/baseline_stars_24" />
+        </LinearLayout>
 
         <LinearLayout
             android:id="@+id/studio_clipboard"

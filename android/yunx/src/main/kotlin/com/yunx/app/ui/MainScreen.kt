@@ -122,6 +122,7 @@ import com.yunx.app.data.network.LanzouApi
 import com.yunx.app.data.network.Pan115Api
 import com.yunx.app.data.network.Pan123Api
 import com.yunx.app.data.network.QuarkApi
+import com.yunx.app.data.network.SharePlatform
 import com.yunx.app.data.network.TokenCheck
 import com.yunx.app.data.network.UCApi
 import com.yunx.app.data.network.XunleiApi
@@ -289,6 +290,8 @@ fun MainScreen(
     onOpenTabConsumed: () -> Unit = {},
     /** 深链接 / 外部分享拿到的待解析文本（分享链接、中文口令、带链接的文案都行）；null = 没有 */
     incomingLink: String? = null,
+    /** 外部分享请求序号：保证连续两次分享同一条链接也能再次触发解析 */
+    incomingLinkVersion: Long = 0L,
     /** [incomingLink] 被解析页接手后回调（调用方清空，避免重组时重复解析） */
     onIncomingLinkConsumed: () -> Unit = {},
     /** 深链接拿到的直链 / 磁力：走下载页「添加下载任务」弹窗预填（磁力只有 Gopeed 引擎能下，不能走解析链路） */
@@ -792,6 +795,22 @@ fun MainScreen(
     val ilanzouAccount by ilanzouViewModel.ilanzouAccount.collectAsState()
     val lanzouAccount by lanzouViewModel.lanzouAccount.collectAsState()
 
+    // 任一网盘账号登录态变更后，实时刷新当前分享详情页的游客状态与权限提示
+    LaunchedEffect(
+        quarkAccount,
+        ucAccount,
+        xunleiAccount,
+        baiduAccount,
+        c139Account,
+        pan123Account,
+        pan115Account,
+        guangyaAccount,
+        ilanzouAccount,
+        lanzouAccount
+    ) {
+        resolveViewModel.refreshGuestStatus()
+    }
+
     // 解析页发起下载后，自动切换到「下载」Tab
     LaunchedEffect(resolveViewModel.downloadStarted) {
         if (resolveViewModel.downloadStarted) {
@@ -1275,8 +1294,24 @@ fun MainScreen(
                                     guangyaCloudViewModel,
                                     bookmarkViewModel = bookmarkViewModel,
                                     onOpenBookmarks = { showBookmarks = true },
+                                    onRequestPlatformLogin = { platform ->
+                                        when (platform) {
+                                            SharePlatform.QUARK -> showQuarkLogin = true
+                                            SharePlatform.UC -> showUCLogin = true
+                                            SharePlatform.XUNLEI -> showXunleiLogin = true
+                                            SharePlatform.BAIDU -> showBaiduLogin = true
+                                            SharePlatform.C139 -> showC139Login = true
+                                            SharePlatform.PAN123 -> showPan123Login = true
+                                            SharePlatform.PAN115 -> showPan115Login = true
+                                            SharePlatform.GUANGYA -> showGuangYaLogin = true
+                                            SharePlatform.ILANZOU -> showILanzouLogin = true
+                                            SharePlatform.LANZOU -> showLanzouLogin = true
+                                            SharePlatform.GITHUB -> Unit
+                                        }
+                                    },
                                     // 深链接 / 分享进来的链接：解析页填进输入框并自动发起解析
                                     incomingLink = incomingLink,
+                                    incomingLinkVersion = incomingLinkVersion,
                                     onIncomingLinkConsumed = onIncomingLinkConsumed
                                 )
                                 MainTab.Drive -> DriveScreen(

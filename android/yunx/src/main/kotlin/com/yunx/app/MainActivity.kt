@@ -57,6 +57,7 @@ class MainActivity : ComponentActivity() {
 
     /** 深链接 / 分享 / 选中文本拿到的待解析文本（分享链接、中文口令、带链接的文案都行） */
     private val pendingLink = mutableStateOf<String?>(null)
+    private val pendingLinkVersion = mutableStateOf(0L)
 
     /** 直链 / 磁力：交给下载页「添加下载任务」预填（磁力只有 Gopeed 引擎能下） */
     private val pendingAddUrl = mutableStateOf<String?>(null)
@@ -110,6 +111,7 @@ class MainActivity : ComponentActivity() {
         } else {
             pendingTab.value = MainTab.entries.firstOrNull { it.name == savedInstanceState.getString(STATE_TAB) }
             pendingLink.value = savedInstanceState.getString(STATE_LINK)
+            pendingLinkVersion.value = savedInstanceState.getLong(STATE_LINK_VERSION, 0L)
             pendingAddUrl.value = savedInstanceState.getString(STATE_URL)
         }
         if (intent.action == Intent.ACTION_MAIN && intent.hasCategory(Intent.CATEGORY_LAUNCHER)) {
@@ -154,6 +156,7 @@ class MainActivity : ComponentActivity() {
                     openTab = pendingTab.value,
                     onOpenTabConsumed = { pendingTab.value = null },
                     incomingLink = pendingLink.value,
+                    incomingLinkVersion = pendingLinkVersion.value,
                     onIncomingLinkConsumed = { pendingLink.value = null },
                     incomingAddUrl = pendingAddUrl.value,
                     onIncomingAddUrlConsumed = { pendingAddUrl.value = null }
@@ -181,6 +184,7 @@ class MainActivity : ComponentActivity() {
         outState.putBoolean(STATE_SECTION_ONLY, sectionState.sectionOnly)
         outState.putString(STATE_TAB, pendingTab.value?.name)
         outState.putString(STATE_LINK, pendingLink.value)
+        outState.putLong(STATE_LINK_VERSION, pendingLinkVersion.value)
         outState.putString(STATE_URL, pendingAddUrl.value)
     }
 
@@ -210,6 +214,7 @@ class MainActivity : ComponentActivity() {
             pendingAddUrl.value = text
             pendingTab.value = MainTab.Download
         } else {
+            pendingLinkVersion.value += 1L
             pendingLink.value = text
             pendingTab.value = MainTab.Resolve
         }
@@ -243,6 +248,7 @@ class MainActivity : ComponentActivity() {
         private const val STATE_SECTION_ONLY = "studio_section_only"
         private const val STATE_TAB = "studio_pending_tab"
         private const val STATE_LINK = "studio_pending_link"
+        private const val STATE_LINK_VERSION = "studio_pending_link_version"
         private const val STATE_URL = "studio_pending_download_url"
         private const val ACTION_STUDIO_SETTINGS = "com.yunx.app.action.STUDIO_SETTINGS"
         private const val EXTRA_SECTION = "com.yunx.app.extra.STUDIO_SETTINGS_SECTION"

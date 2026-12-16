@@ -822,7 +822,7 @@ private fun DownloadSubTaskRow(
                         )
                     }
                     DownloadTaskEntity.STATUS_COMPLETED -> IconButton(
-                        onClick = { openSavedFile(context, task.savePath) },
+                        onClick = { openSavedFile(context, task.savePath, task.fileName) },
                         modifier = Modifier.size(48.dp)
                     ) {
                         Icon(
@@ -1017,7 +1017,7 @@ private fun DownloadTaskCard(
                             }
                         }
                         IconButton(onClick = {
-                            openSavedFile(context, task.savePath)
+                            openSavedFile(context, task.savePath, task.fileName)
                         }) {
                             Icon(Icons.Outlined.OpenInNew, contentDescription = stringResource(R.string.dl_open), tint = MaterialTheme.colorScheme.primary)
                         }
@@ -1265,8 +1265,8 @@ internal fun formatRemain(millis: Long): String {
     }
 }
 
-private fun openSavedFile(context: android.content.Context, savePath: String) {
-    val intent = savedFileViewIntent(context, savePath)
+private fun openSavedFile(context: android.content.Context, savePath: String, fileName: String = "") {
+    val intent = savedFileViewIntent(context, savePath, fileName)
     if (intent == null) {
         SnackbarController.show(AppStrings.get(R.string.dl_snack_cannot_open_file))
         return

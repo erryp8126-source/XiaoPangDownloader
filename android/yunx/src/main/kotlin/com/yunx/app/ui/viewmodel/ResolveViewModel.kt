@@ -38,6 +38,8 @@ import com.yunx.app.data.network.C139KoulingParser
 import com.yunx.app.data.network.GuangYaConstants
 import com.yunx.app.data.network.ILanzouConstants
 import com.yunx.app.data.network.LanzouConstants
+import com.yunx.app.data.network.LanzouErrorKind
+import com.yunx.app.data.network.LanzouShareException
 import com.yunx.app.data.network.GitHubApi
 import com.yunx.app.data.network.GitHubCommitDateCache
 import com.yunx.app.data.network.GitHubResponseCache
@@ -92,7 +94,10 @@ import com.yunx.app.ui.preview.PreviewKind
 import com.yunx.app.ui.preview.PreviewLauncher
 import com.yunx.app.ui.preview.PreviewMedia
 import com.yunx.app.ui.preview.PreviewTypes
+import com.yunx.app.ui.resolve.GuestDownloadPermission
+import com.yunx.app.ui.resolve.GuestPermissionLogic
 import com.yunx.app.util.AppStrings
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
@@ -110,6 +115,14 @@ sealed interface ResolveUiState {
     /** 视频解析结果（抖音/小红书/快手/微博/AcFun/B站/Pixiv，与网盘流程互不干扰） */
     data class Video(val result: VideoParseResult) : ResolveUiState
 }
+
+enum class SubItemPasscodeIntent { DOWNLOAD, PREVIEW }
+
+data class SubItemPasscodePrompt(
+    val file: ShareFile,
+    val intent: SubItemPasscodeIntent,
+    val errorMessage: String? = null
+)
 
 /**
  * 解析页 ViewModel：分享解析状态机 + 目录导航 + 下载直链。
@@ -180,6 +193,10 @@ class ResolveViewModel(
     var isGuest by mutableStateOf(false)
         private set
 
+    /** 当前分享在游客态下的下载权限状态（未知时不提前承诺可下载，按服务端实际取链结果更新） */
+    var guestDownloadPermission by mutableStateOf(GuestDownloadPermission.UNKNOWN)
+        private set
+
     var downloadLink by mutableStateOf<DownloadLink?>(null)
         private set
 
@@ -195,6 +212,10 @@ class ResolveViewModel(
 
     /** 获取下载直链中（UI 显示加载弹窗） */
     var isFetchingDownloadLink by mutableStateOf(false)
+        private set
+
+    /** 蓝奏云文件夹内单个子文件需要独立提取码时的弹窗状态 */
+    var pendingSubItemPasscode by mutableStateOf<SubItemPasscodePrompt?>(null)
         private set
 
     /** 待转存文件（转存弹窗）；null 表示未在转存流程 */
@@ -437,9 +458,9 @@ class ResolveViewModel(
     /** 批量处理中断请求（UI 点「中断」后置 true，批量循环中检查并跳出） */
     private var batchCancelRequested = false
 
-    /** 中断当前批量处理（批量下载/批量转存） */
+    /** 中断当前批量处理（批量下载/批量转存）；保留已经入队的有效下载任务 */
     fun cancelBatch() {
-        batchCancelRequested = true
+        batchCoordinator.interruptCurrent()
     }
 
     fun enterMultiSelect(file: ShareFile) {
@@ -469,73 +490,45 @@ class ResolveViewModel(
     fun batchSaveToCloud() {
         val files = _selected.toList()
         val s = session ?: return
-        viewModelScope.launch {
-            isBatchWorking = true
-            batchCancelRequested = false
-            try {
-                val credential = currentCredential()
-                if (credential.isNullOrBlank()) {
-                    // 游客模式只开放列目录：转存需要登录
-                    downloadError = AppStrings.get(R.string.rs_login_required_save, platformName())
-                    return@launch
-                }
-                var okCount = 0
-                var interrupted = false
-                for (file in files) {
-                    // 用户点击「中断」：停止剩余项，已转存的不回滚
-                    if (batchCancelRequested) {
-                        interrupted = true
-                        downloadError = AppStrings.get(R.string.rs_transfer_interrupted)
-                        break
-                    }
-                    runCatching {
-                        when (currentPlatform) {
-                            SharePlatform.XUNLEI -> {
-                                // 迅雷批量转存到根目录（parent_id 为空）
-                                xunleiResolveRepository.transferFile(s, file, "", credential)
-                            }
-                            SharePlatform.BAIDU -> {
-                                // 百度批量转存到根目录（绝对路径 "/"）
-                                baiduResolveRepository.transferFile(s, file, "/", credential)
-                            }
-                            SharePlatform.C139 -> {
-                                // 139 批量转存到根目录（fileId "/"）
-                                c139ResolveRepository.transferFile(s, file, "/", credential)
-                            }
-                            SharePlatform.UC -> {
-                                // UC 批量转存到根目录（pdir_fid "0"）
-                                ucResolveRepository.transferFile(s, file, UCConstants.DEFAULT_PDIR_FID, credential)
-                            }
-                            SharePlatform.PAN123 -> {
-                                // 123 批量转存到根目录（fileId "0"）
-                                pan123ResolveRepository.transferFile(s, file, "0", credential)
-                            }
-                            SharePlatform.PAN115 -> {
-                                // 115 批量转存到根目录（cid "0"）
-                                pan115ResolveRepository.transferFile(s, file, Pan115Constants.ROOT_CID, credential)
-                            }
-                            SharePlatform.GUANGYA -> {
-                                // 光鸭批量转存到根目录（parentId ""）
-                                guangyaResolveRepository.transferFile(s, file, "", credential)
-                            }
-                            SharePlatform.ILANZOU -> {
-                                // 蓝奏优享批量转存到根目录（folderId "0"）
-                                ilanzouResolveRepository.transferFile(s, file, "0", credential)
-                            }
-                            else -> {
-                                resolveRepository.saveToCloud(s, file, QuarkConstants.DEFAULT_PDIR_FID, credential)
-                            }
-                        }
-                    }.onSuccess { okCount++ }
-                }
-                if (!interrupted) {
-                    downloadError = if (okCount > 0) AppStrings.get(R.string.rs_transferred_count, okCount, platformName()) else AppStrings.get(R.string.rs_transfer_failed)
-                }
-                exitMultiSelect()
-            } finally {
-                isBatchWorking = false
-                batchCancelRequested = false
+        val platform = currentPlatform
+        batchCoordinator.launchBatch(
+            sessionTokenProvider = { session },
+            initialProgress = null,
+            interruptedMessage = { AppStrings.get(R.string.rs_transfer_interrupted) },
+            defaultErrorMessage = { AppStrings.get(R.string.rs_transfer_failed) }
+        ) { _, isValidContext ->
+            val credential = currentCredential(platform)
+            if (!isValidContext()) return@launchBatch
+            if (credential.isNullOrBlank()) {
+                // 游客模式只开放列目录：转存需要登录
+                downloadError = AppStrings.get(R.string.rs_login_required_save, platformName(platform))
+                return@launchBatch
             }
+            var okCount = 0
+            for (file in files) {
+                if (batchCancelRequested || !isValidContext()) {
+                    return@launchBatch
+                }
+                val res = runCatching {
+                    when (platform) {
+                        SharePlatform.XUNLEI -> xunleiResolveRepository.transferFile(s, file, "", credential)
+                        SharePlatform.BAIDU -> baiduResolveRepository.transferFile(s, file, "/", credential)
+                        SharePlatform.C139 -> c139ResolveRepository.transferFile(s, file, "/", credential)
+                        SharePlatform.UC -> ucResolveRepository.transferFile(s, file, UCConstants.DEFAULT_PDIR_FID, credential)
+                        SharePlatform.PAN123 -> pan123ResolveRepository.transferFile(s, file, "0", credential)
+                        SharePlatform.PAN115 -> pan115ResolveRepository.transferFile(s, file, Pan115Constants.ROOT_CID, credential)
+                        SharePlatform.GUANGYA -> guangyaResolveRepository.transferFile(s, file, "", credential)
+                        SharePlatform.ILANZOU -> ilanzouResolveRepository.transferFile(s, file, "0", credential)
+                        else -> resolveRepository.saveToCloud(s, file, QuarkConstants.DEFAULT_PDIR_FID, credential)
+                    }
+                }
+                res.exceptionOrNull()?.let { if (it is kotlinx.coroutines.CancellationException) throw it }
+                if (!isValidContext()) return@launchBatch
+                if (res.isSuccess) okCount++
+            }
+            if (!isValidContext()) return@launchBatch
+            downloadError = if (okCount > 0) AppStrings.get(R.string.rs_transferred_count, okCount, platformName(platform)) else AppStrings.get(R.string.rs_transfer_failed)
+            exitMultiSelect()
         }
     }
 
@@ -557,118 +550,125 @@ class ResolveViewModel(
             return
         }
         val s = session ?: return
-        viewModelScope.launch {
-            isBatchWorking = true
-            batchProgress = AppStrings.get(R.string.rs_collecting_files)
-            batchCancelRequested = false
-            try {
-                // 游客模式：夸克/UC 的小文件直链不要求登录（走游客取链），其余平台必须登录
-                val credential = currentCredential().orEmpty()
-                if (credential.isBlank() && !supportsGuestDownload()) {
-                    downloadError = AppStrings.get(R.string.rs_login_required_download, platformName())
-                    return@launch
-                }
-                // 夸克/UC 共用 __puus：取链与下载必须用同一份已刷新 Cookie（直链签名绑定取链时刻的 __puus）
-                val quarkCred = if (credential.isBlank()) {
-                    ""
-                } else {
-                    when (currentPlatform) {
-                        SharePlatform.QUARK -> accountRepository.getFreshCookie() ?: credential
-                        SharePlatform.UC -> ucAccountRepository.getFreshCookie() ?: credential
-                        else -> credential
-                    }
-                }
-                // 展开待下载项：文件直接加入，文件夹递归收集（相对路径 = 文件夹名/子/...）
-                val tasks = mutableListOf<Pair<ShareFile, String>>()
-                for (file in files) {
-                    if (file.isdir) {
-                        collectShareFolder(s, file.fid, file.fname, quarkCred, tasks, 0)
-                    } else {
-                        tasks.add(file to "")
-                    }
-                }
-                if (tasks.isEmpty()) {
-                    downloadError = AppStrings.get(R.string.rs_folder_empty)
-                    exitMultiSelect()
-                    return@launch
-                }
-                var okCount = 0
-                var failCount = 0
-                var firstFailReason: String? = null
-                var interrupted = false
-                for ((index, task) in tasks.withIndex()) {
-                    // 用户点击「中断」：停止剩余项，已入队的任务保留下载
-                    if (batchCancelRequested) {
-                        interrupted = true
-                        downloadError = AppStrings.get(R.string.rs_download_interrupted)
-                        break
-                    }
-                    val (file, relPath) = task
-                    batchProgress = "${index + 1}/${tasks.size}"
-                    runCatching {
-                        // 游客态（凭据为空）走游客取链：夸克/UC 分享直链不要求账号，带游客 __pugs 即可下载；
-                        // 登录态优先免转存，夸克失败时自动回退到转存取链
-                        val linkResult = if (credential.isBlank()) {
-                            currentRepo().getGuestShareDownloadLink(s, file)
-                        } else {
-                            resolveShareLink(currentRepo(), s, file, quarkCred)
-                        }
-                        // ★ 取链失败必须抛出（而不是 getOrNull() 后什么都不做）：批量下载里静默跳过会
-                        //   表现为「整个文件夹只加入了几个文件，其余像没发生一样」，用户只会看到下载目录里
-                        //   少文件 / 混着上一次的残留，根本不知道是失败了
-                        val link = linkResult.getOrNull()
-                            ?: throw IllegalStateException(linkResult.exceptionOrNull()?.message ?: AppStrings.get(R.string.rs_no_direct_link))
-                        // 文件夹内文件用相对路径（保持目录结构）；根目录文件用取链返回的文件名
-                        enqueueDownload(link, quarkCred, if (relPath.isBlank()) link.filename else relPath)
-                        okCount++
-                    }.onFailure { e ->
-                        // 协程取消不是「失败」：原样抛出去，否则会被记成一条假的失败原因
-                        if (e is kotlinx.coroutines.CancellationException) throw e
-                        failCount++
-                        val reason = e.message ?: e.javaClass.simpleName
-                        if (firstFailReason == null) firstFailReason = reason
-                        android.util.Log.w("YunX-Resolve", "批量下载跳过 ${file.fname}：$reason")
-                    }
-                }
-                if (!interrupted) {
-                    downloadError = when {
-                        failCount == 0 -> if (okCount > 0) AppStrings.get(R.string.rs_added_downloads, okCount) else AppStrings.get(R.string.rs_download_link_failed)
-                        else -> AppStrings.get(R.string.rs_added_and_failed, okCount, failCount) +
-                            (firstFailReason?.let { AppStrings.get(R.string.rs_failure_reason, it) } ?: "")
-                    }
-                    // 全部获取完再一次性切到下载页
-                    if (okCount > 0) downloadStarted = true
-                }
-                exitMultiSelect()
-            } finally {
-                isBatchWorking = false
-                batchProgress = null
-                batchCancelRequested = false
+        val platform = currentPlatform
+        val repo = currentRepo(platform)
+        batchCoordinator.launchBatch(
+            sessionTokenProvider = { session },
+            initialProgress = AppStrings.get(R.string.rs_collecting_files),
+            interruptedMessage = { AppStrings.get(R.string.rs_download_interrupted) },
+            defaultErrorMessage = { AppStrings.get(R.string.rs_download_link_failed) }
+        ) { _, isValidContext ->
+            // 游客模式：夸克/UC 的小文件直链不要求登录（走游客取链），其余平台必须登录
+            val credential = currentCredential(platform).orEmpty()
+            if (!isValidContext()) return@launchBatch
+            if (credential.isBlank() && !supportsGuestDownload(platform)) {
+                downloadError = AppStrings.get(R.string.rs_login_required_download, platformName(platform))
+                return@launchBatch
             }
+            // 夸克/UC 共用 __puus：取链与下载必须用同一份已刷新 Cookie（直链签名绑定取链时刻的 __puus）
+            val quarkCred = if (credential.isBlank()) {
+                ""
+            } else {
+                when (platform) {
+                    SharePlatform.QUARK -> accountRepository.getFreshCookie() ?: credential
+                    SharePlatform.UC -> ucAccountRepository.getFreshCookie() ?: credential
+                    else -> credential
+                }
+            }
+            if (!isValidContext()) return@launchBatch
+            // 展开待下载项：文件直接加入，文件夹递归收集（相对路径 = 文件夹名/子/...）
+            val tasks = mutableListOf<Pair<ShareFile, String>>()
+            for (file in files) {
+                if (batchCancelRequested || !isValidContext()) return@launchBatch
+                if (file.isdir) {
+                    collectShareFolder(s, file.fid, file.fname, quarkCred, repo, tasks, 0)
+                } else {
+                    tasks.add(file to "")
+                }
+            }
+            if (!isValidContext()) return@launchBatch
+            if (tasks.isEmpty()) {
+                downloadError = AppStrings.get(R.string.rs_folder_empty)
+                exitMultiSelect()
+                return@launchBatch
+            }
+            var okCount = 0
+            var failCount = 0
+            var firstFailReason: String? = null
+            for ((index, task) in tasks.withIndex()) {
+                if (batchCancelRequested || !isValidContext()) {
+                    return@launchBatch
+                }
+                val (file, relPath) = task
+                batchProgress = "${index + 1}/${tasks.size}"
+                runCatching {
+                    val linkResult = if (credential.isBlank()) {
+                        repo.getGuestShareDownloadLink(s, file).also { res ->
+                            res.exceptionOrNull()?.let { if (it is kotlinx.coroutines.CancellationException) throw it }
+                            if (isValidContext()) {
+                                guestDownloadPermission = GuestPermissionLogic.updateAfterGuestAttempt(
+                                    current = guestDownloadPermission,
+                                    platform = platform,
+                                    attemptResult = res
+                                )
+                            }
+                        }
+                    } else {
+                        resolveShareLink(repo, s, file, quarkCred, platform)
+                    }
+                    linkResult.exceptionOrNull()?.let { if (it is kotlinx.coroutines.CancellationException) throw it }
+                    if (!isValidContext() || batchCancelRequested) {
+                        throw kotlinx.coroutines.CancellationException("Batch cancelled or superseded")
+                    }
+                    val link = linkResult.getOrNull()
+                        ?: throw IllegalStateException(
+                            linkResult.exceptionOrNull()?.message ?: AppStrings.get(R.string.rs_no_direct_link),
+                            linkResult.exceptionOrNull()
+                        )
+                    // 仅在真正准备入队时用 NonCancellable 完成本地队列写入，保证已取链的有效任务完整保留
+                    withContext(NonCancellable) {
+                        enqueueDownload(link, quarkCred, if (relPath.isBlank()) link.filename else relPath, platform = platform)
+                    }
+                    okCount++
+                }.onFailure { e ->
+                    if (e is kotlinx.coroutines.CancellationException) throw e
+                    if (!isValidContext()) return@launchBatch
+                    failCount++
+                    val reason = e.message ?: e.javaClass.simpleName
+                    if (firstFailReason == null) firstFailReason = reason
+                    android.util.Log.w("YunX-Resolve", "批量下载跳过 ${file.fname}：$reason")
+                }
+            }
+            if (!isValidContext()) return@launchBatch
+            downloadError = when {
+                failCount == 0 -> if (okCount > 0) AppStrings.get(R.string.rs_added_downloads, okCount) else AppStrings.get(R.string.rs_download_link_failed)
+                else -> AppStrings.get(R.string.rs_added_and_failed, okCount, failCount) +
+                    (firstFailReason?.let { AppStrings.get(R.string.rs_failure_reason, it) } ?: "")
+            }
+            if (okCount > 0) downloadStarted = true
+            exitMultiSelect()
         }
     }
 
     /**
      * 递归收集分享文件夹内所有文件（保持目录结构）。
-     * @param dirFid 分享内目录 fid
-     * @param prefix 相对路径前缀（如 "文件夹A/子目录"）
-     * @param result 输出：文件 + 相对路径（"文件夹A/子目录/文件.mp4"）
      */
     private suspend fun collectShareFolder(
         s: ShareSession,
         dirFid: String,
         prefix: String,
         credential: String,
+        repo: ShareResolveRepository,
         result: MutableList<Pair<ShareFile, String>>,
         depth: Int
     ) {
-        if (depth > 12) return
-        val files = runCatching {
-            currentRepo().listFiles(s, dirFid, credential).getOrNull() ?: emptyList()
-        }.getOrDefault(emptyList())
+        if (depth > 12 || batchCancelRequested) return
+        val listed = repo.listFiles(s, dirFid, credential)
+        listed.exceptionOrNull()?.let { if (it is kotlinx.coroutines.CancellationException) throw it }
+        val files = listed.getOrDefault(emptyList())
         files.filter { !it.isdir }.forEach { result.add(it to "$prefix/${it.fname}") }
         files.filter { it.isdir }.forEach {
-            collectShareFolder(s, it.fid, "$prefix/${it.fname}", credential, result, depth + 1)
+            collectShareFolder(s, it.fid, "$prefix/${it.fname}", credential, repo, result, depth + 1)
         }
     }
 
@@ -677,73 +677,62 @@ class ResolveViewModel(
      * Releases 文件夹展开为资产；其余（repo 根/账号列表）跳过。全部直链先经镜像前缀转换。
      */
     private fun batchGitHubDownload(files: List<ShareFile>) {
-        viewModelScope.launch {
-            isBatchWorking = true
-            batchProgress = AppStrings.get(R.string.rs_collecting_files)
-            batchCancelRequested = false
-            try {
-                val prefix = mirrorPrefixProvider()
-                val tasks = mutableListOf<Triple<String, String, Long>>() // url, fileName, size
-                // 收集文件
-                for (file in files) {
-                    if (batchCancelRequested) break
-                    when {
-                        // 叶子文件：直接构造 URL
-                        file.fid == "github:zip" || file.fid.startsWith("github:file:") ||
-                            file.fid.startsWith("github:asset:") || file.fid == "github:direct" -> {
-                            githubUrlForFid(file.fid)?.let { url ->
-                                tasks.add(Triple(url, file.fname, file.fsize))
-                            }
+        batchCoordinator.launchBatch(
+            sessionTokenProvider = { session },
+            initialProgress = AppStrings.get(R.string.rs_collecting_files),
+            interruptedMessage = { AppStrings.get(R.string.rs_download_interrupted) },
+            defaultErrorMessage = { AppStrings.get(R.string.rs_download_failed) }
+        ) { _, isValidContext ->
+            val prefix = mirrorPrefixProvider()
+            val tasks = mutableListOf<Triple<String, String, Long>>()
+            for (file in files) {
+                if (batchCancelRequested || !isValidContext()) return@launchBatch
+                when {
+                    file.fid == "github:zip" || file.fid.startsWith("github:file:") ||
+                        file.fid.startsWith("github:asset:") || file.fid == "github:direct" -> {
+                        githubUrlForFid(file.fid)?.let { url ->
+                            tasks.add(Triple(url, file.fname, file.fsize))
                         }
-                        // 代码文件夹：递归收集 blob（不 recursive，逐层 getTree）
-                        file.fid.startsWith("github:code:") -> {
-                            collectGitHubBlobs(file.fid.removePrefix("github:code:"), "", tasks, 0)
-                        }
-                        // Release 文件夹：展开为资产
-                        file.fid.startsWith("github:release:") -> {
-                            val tag = file.fid.removePrefix("github:release:")
-                            currentGitHubReleases.firstOrNull { it.tagName == tag }?.assets?.forEach { a ->
-                                tasks.add(Triple(a.downloadUrl, a.name, a.size))
-                            }
-                        }
-                        // 其余文件夹（repo 根/账号列表/加载更多）：跳过
-                        else -> {}
                     }
-                }
-                if (tasks.isEmpty()) {
-                    downloadError = AppStrings.get(R.string.rs_no_downloadable)
-                    exitMultiSelect()
-                    return@launch
-                }
-                var okCount = 0
-                for ((index, t) in tasks.withIndex()) {
-                    if (batchCancelRequested) {
-                        downloadError = AppStrings.get(R.string.rs_download_interrupted)
-                        break
+                    file.fid.startsWith("github:code:") -> {
+                        collectGitHubBlobs(file.fid.removePrefix("github:code:"), "", tasks, 0)
                     }
-                    batchProgress = "${index + 1}/${tasks.size}"
-                    runCatching {
+                    file.fid.startsWith("github:release:") -> {
+                        val tag = file.fid.removePrefix("github:release:")
+                        currentGitHubReleases.firstOrNull { it.tagName == tag }?.assets?.forEach { a ->
+                            tasks.add(Triple(a.downloadUrl, a.name, a.size))
+                        }
+                    }
+                    else -> {}
+                }
+            }
+            if (!isValidContext()) return@launchBatch
+            if (tasks.isEmpty()) {
+                downloadError = AppStrings.get(R.string.rs_no_downloadable)
+                exitMultiSelect()
+                return@launchBatch
+            }
+            var okCount = 0
+            for ((index, t) in tasks.withIndex()) {
+                if (batchCancelRequested || !isValidContext()) return@launchBatch
+                batchProgress = "${index + 1}/${tasks.size}"
+                runCatching {
+                    withContext(NonCancellable) {
                         downloadManager.enqueue(
                             url = UpdateChecker.mirrorUrl(t.first, prefix),
                             fileName = t.second,
                             size = t.third,
                             platform = DownloadPlatform.GITHUB,
-                            // 镜像挂掉时回退原始直连（t.first 为未镜像的 GitHub 直链）
                             fallbackUrl = t.first
                         )
-                        okCount++
                     }
-                }
-                if (!batchCancelRequested) {
-                    downloadError = if (okCount > 0) AppStrings.get(R.string.rs_added_downloads, okCount) else AppStrings.get(R.string.rs_download_failed)
-                    if (okCount > 0) downloadStarted = true
-                }
-                exitMultiSelect()
-            } finally {
-                isBatchWorking = false
-                batchProgress = null
-                batchCancelRequested = false
+                    okCount++
+                }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
             }
+            if (!isValidContext()) return@launchBatch
+            downloadError = if (okCount > 0) AppStrings.get(R.string.rs_added_downloads, okCount) else AppStrings.get(R.string.rs_download_failed)
+            if (okCount > 0) downloadStarted = true
+            exitMultiSelect()
         }
     }
 
@@ -854,6 +843,89 @@ class ResolveViewModel(
     var githubRefreshing by mutableStateOf(false)
         private set
 
+    /** 单飞解析/目录切换守卫：防止慢请求超时或晚到响应覆盖后续新解析 */
+    private val resolveGuard = ResolveRequestGuard { viewModelScope }
+
+    /** 单飞取链弹窗守卫：切页或连续点击时避免旧取链回调与 finally 污染新状态 */
+    private val fetchLinkGuard = ResolveRequestGuard { viewModelScope }
+
+    /** 单飞批量操作守卫：切页或新解析时作废旧批量协程，并保留已入队的有效下载任务 */
+    private val batchGuard = ResolveRequestGuard { viewModelScope }
+
+    private val previewAndFetchCoordinator by lazy {
+        PreviewAndFetchCoordinator(
+            fetchGuard = fetchLinkGuard,
+            onSetLoading = { isFetchingDownloadLink = it },
+            onSetError = { downloadError = it }
+        )
+    }
+
+    private val directoryNavCoordinator by lazy {
+        DirectoryNavigationCoordinator(
+            resolveGuard = resolveGuard,
+            captureSnapshot = {
+                DirectoryNavSnapshot(
+                    dirStack = dirStack.toList(),
+                    pathNames = pathNames,
+                    currentDirFid = currentDirFid,
+                    uiState = uiState
+                )
+            },
+            applyNavigation = { },
+            restoreSnapshot = { snap ->
+                dirStack.clear()
+                snap.dirStack.forEach { dirStack.addLast(it) }
+                pathNames = snap.pathNames
+                currentDirFid = snap.currentDirFid
+            },
+            onUiState = { uiState = it },
+            onNoticeError = { downloadError = it },
+            defaultErrorMessage = { AppStrings.get(R.string.rs_file_list_failed) }
+        )
+    }
+
+    private val batchCoordinator by lazy {
+        BatchExecutionCoordinator(
+            batchGuard = batchGuard,
+            onSetWorking = { isBatchWorking = it },
+            onSetProgress = { batchProgress = it },
+            onSetMessage = { downloadError = it },
+            onInterruptedFlagChanged = { batchCancelRequested = it }
+        )
+    }
+
+    private fun cancelPendingFetchLink() {
+        fetchLinkGuard.invalidate()
+        isFetchingDownloadLink = false
+        downloadLink = null
+        pendingAltLinks = emptyList()
+        pendingSubItemPasscode = null
+    }
+
+    private fun cancelPendingBatchWork() {
+        batchCoordinator.invalidateForSessionChange()
+    }
+
+    private fun prepareForNewTopLevelResolve() {
+        cancelPendingFetchLink()
+        cancelPendingBatchWork()
+        exitMultiSelect()
+        dismissSave()
+        session = null
+        dirStack.clear()
+        pathNames = emptyList()
+        currentGitHubRepo = null
+        currentGitHubOwner = null
+        currentGitHubOwnerType = null
+        currentGitHubReleases.clear()
+        currentGitHubRepos.clear()
+        githubReadme = null
+        githubParentFullName = null
+        githubBadges = emptyMap()
+        githubDirToken++
+        githubRefreshing = false
+    }
+
     /**
      * 下拉刷新当前 GitHub 节点：先按前缀清空统一缓存（用户主动刷新要看最新），
      * 再走 loadGitHubDir 重新请求。代码目录→getTree(+README 仅根目录)、
@@ -862,13 +934,14 @@ class ResolveViewModel(
     fun refreshGitHubCurrentNode() {
         if (!isGitHubPlatform || githubRefreshing) return
         invalidateCurrentGitHubCache()
-        viewModelScope.launch {
-            githubRefreshing = true
-            try {
-                loadGitHubDir(currentDirFid)
-            } finally {
-                githubRefreshing = false
+        val dirFid = currentDirFid
+        resolveGuard.launchRequest(
+            onStart = { githubRefreshing = true },
+            onFinally = { _, stillActive ->
+                if (stillActive) githubRefreshing = false
             }
+        ) { token ->
+            loadGitHubDir(dirFid, token)
         }
     }
 
@@ -910,7 +983,7 @@ class ResolveViewModel(
     val githubDefaultBranch: String? get() = currentGitHubRepo?.defaultBranch
 
     /** 当前平台凭证（夸克/UC/百度/139/115 用 cookie，迅雷/123 用 access_token；GitHub 无需凭证） */
-    private suspend fun currentCredential(): String? = when (currentPlatform) {
+    private suspend fun currentCredential(platform: SharePlatform = currentPlatform): String? = when (platform) {
         SharePlatform.UC -> ucAccountRepository.getAccount()?.cookie
         SharePlatform.XUNLEI -> xunleiAccountRepository.getAccount()?.accessToken
         SharePlatform.BAIDU -> baiduAccountRepository.getAccount()?.cookie
@@ -934,9 +1007,12 @@ class ResolveViewModel(
      *
      * 关闭开关、平台只有一个账号、或游客链路时返回原来那一条。
      */
-    private suspend fun credentialRotation(fallback: String): List<String> {
+    private suspend fun credentialRotation(
+        fallback: String,
+        platform: SharePlatform = currentPlatform
+    ): List<String> {
         if (!multiAccountDownloadProvider()) return listOf(fallback)
-        val credentials = when (currentPlatform) {
+        val credentials = when (platform) {
             SharePlatform.QUARK -> accountRepository.allCredentials()
             SharePlatform.UC -> ucAccountRepository.allCredentials()
             SharePlatform.XUNLEI -> xunleiAccountRepository.allCredentials()
@@ -970,20 +1046,22 @@ class ResolveViewModel(
      */
     private suspend fun fetchAltLinks(
         file: ShareFile,
-        primaryCredential: String
+        primaryCredential: String,
+        sessionSnapshot: ShareSession? = session,
+        platform: SharePlatform = currentPlatform
     ): List<Pair<DownloadLink, String>> {
-        if (!multiSourceDownloadProvider() || currentPlatform !in multiSourcePlatforms) return emptyList()
-        val s = session ?: return emptyList()
-        return credentialRotation(primaryCredential)
+        if (!multiSourceDownloadProvider() || platform !in multiSourcePlatforms) return emptyList()
+        val s = sessionSnapshot ?: return emptyList()
+        return credentialRotation(primaryCredential, platform)
             .filter { it != primaryCredential }
             .mapNotNull { credential ->
-                runCatching { resolveShareLink(currentRepo(), s, file, credential).getOrNull() }
+                runCatching { resolveShareLink(currentRepo(platform), s, file, credential, platform).getOrNull() }
                     .getOrNull()
                     ?.let { link -> link to credential }
             }
     }
 
-    private fun currentRepo(): ShareResolveRepository = when (currentPlatform) {
+    private fun currentRepo(platform: SharePlatform = currentPlatform): ShareResolveRepository = when (platform) {
         SharePlatform.UC -> ucResolveRepository
         SharePlatform.XUNLEI -> xunleiResolveRepository
         SharePlatform.BAIDU -> baiduResolveRepository
@@ -996,7 +1074,7 @@ class ResolveViewModel(
         else -> resolveRepository
     }
 
-    private fun currentDefaultDirFid(): String = when (currentPlatform) {
+    private fun currentDefaultDirFid(platform: SharePlatform = currentPlatform): String = when (platform) {
         SharePlatform.UC -> UCConstants.DEFAULT_PDIR_FID
         SharePlatform.XUNLEI -> "0"
         SharePlatform.BAIDU -> ""
@@ -1010,7 +1088,7 @@ class ResolveViewModel(
         else -> QuarkConstants.DEFAULT_PDIR_FID
     }
 
-    private fun platformName(): String = when (currentPlatform) {
+    private fun platformName(platform: SharePlatform = currentPlatform): String = when (platform) {
         SharePlatform.UC -> AppStrings.get(R.string.rs_platform_uc)
         SharePlatform.XUNLEI -> AppStrings.get(R.string.rs_platform_xunlei)
         SharePlatform.BAIDU -> AppStrings.get(R.string.rs_platform_baidu)
@@ -1024,6 +1102,93 @@ class ResolveViewModel(
         else -> AppStrings.get(R.string.rs_platform_quark)
     }
 
+    private suspend fun resolveShareCommands(rawLink: String, rawPwd: String?): ResolvedShareInput {
+        var effectiveLink = rawLink
+        var effectivePwd = rawPwd
+        var commandError: String? = null
+        val c139Command = C139KoulingParser.parse(rawLink)
+        if (c139Command != null) {
+            if (effectivePwd.isNullOrBlank()) {
+                effectivePwd = c139Command.password.ifBlank { null }
+            }
+            val c139Account = c139AccountRepository.getAccount()
+            c139ResolveRepository.resolveKouling(
+                command = c139Command,
+                cookie = c139Account?.cookie.orEmpty(),
+                authorization = c139Account?.authorization
+            )
+                .onSuccess { effectiveLink = it }
+                .onFailure {
+                    if (it is kotlinx.coroutines.CancellationException) throw it
+                    commandError = it.message
+                }
+        } else {
+            if (XunleiKouling.looksLikeKouling(rawLink)) {
+                xunleiResolveRepository.resolveKouling(XunleiKouling.normalize(rawLink))
+                    .onSuccess { effectiveLink = it }
+                    .onFailure {
+                        if (it is kotlinx.coroutines.CancellationException) throw it
+                        commandError = it.message
+                    }
+            }
+            if (ShareLinkParser.parse(effectiveLink) == null && StarSeaApi.looksLikeCommand(rawLink)) {
+                StarSeaApi.resolveToShareLink(rawLink)
+                    .onSuccess { effectiveLink = it }
+                    .onFailure {
+                        if (it is kotlinx.coroutines.CancellationException) throw it
+                        commandError = it.message
+                    }
+            }
+        }
+        return ResolvedShareInput(effectiveLink, effectivePwd, commandError)
+    }
+
+    private val resolveDriver by lazy {
+        ResolveExecutionDriver(
+            guard = resolveGuard,
+            onUiState = { uiState = it },
+            onPrepareNewRequest = ::prepareForNewTopLevelResolve,
+            onNotice = { SnackbarController.show(it) },
+            parseVideo = videoParseRepository?.let { repo -> { link -> repo.parse(link) } },
+            parseGitHub = GitHubLinkParser::parse,
+            onStartGitHub = ::startGitHubResolve,
+            resolveShareCommand = ::resolveShareCommands,
+            credentialFor = { platform -> currentCredential(platform).orEmpty() },
+            repoFor = ::currentRepo,
+            defaultDirFidFor = ::currentDefaultDirFid,
+            onCommitShareSuccess = { payload ->
+                currentLink = payload.effectiveLink
+                currentPwd = payload.effectivePwd
+                currentPlatform = payload.platform
+                isGuest = payload.isGuest
+                guestDownloadPermission = GuestPermissionLogic.initialPermission(payload.platform, payload.isGuest)
+                session = payload.session
+                currentDirFid = currentDefaultDirFid(payload.platform)
+                dirStack.clear()
+                pathNames = emptyList()
+            },
+            formatVideoError = { err ->
+                when (err) {
+                    is VideoParseException -> err.userMessage()
+                    else -> AppStrings.get(R.string.rs_parse_failed_retry)
+                }
+            },
+            formatShareCreateError = { platform, guest, err ->
+                val msg = err.message ?: AppStrings.get(R.string.rs_parse_failed)
+                // 蓝奏云分享为纯匿名解析，登录个人盘不影响分享连通性，不追加误导的登录引导
+                if (guest && platform != SharePlatform.LANZOU) {
+                    AppStrings.get(R.string.rs_guest_retry_hint, msg, platformName(platform))
+                } else {
+                    msg
+                }
+            },
+            formatListFilesError = { err ->
+                err.message ?: AppStrings.get(R.string.rs_file_list_failed)
+            },
+            unrecognizedLinkMessage = { AppStrings.get(R.string.rs_unrecognized_link) }
+        )
+    }
+
     // ---------- 视频解析（抖音/小红书/快手/微博/AcFun/B站/Pixiv） ----------
 
     /**
@@ -1033,28 +1198,9 @@ class ResolveViewModel(
      * @param pwd 网盘分享的提取码：仅在回退到网盘流程时透传，视频流程不使用。
      */
     fun startVideoResolve(text: String, pwd: String? = null) {
-        val link = VideoLinkParser.parse(text)
-        val repo = videoParseRepository
-        // 识别不到视频链接 / 未注入视频仓库：退回原有网盘解析（startResolve 内部会先试 GitHub再试网盘）
-        if (link == null || repo == null) {
-            startResolve(text, pwd)
-            return
-        }
-        // 视频结果不涉及网盘会话与凭证，因此**不设置** currentPlatform（那是网盘枚举）。
-        // 需要展示「当前平台」文案时，UI 直接用 result.platform.displayName。
-        viewModelScope.launch {
-            uiState = ResolveUiState.Loading
-            try {
-                val result = repo.parse(link)
-                // 解析成功但内容有降级（如小红书去水印原图不可用、已回退到平台地址）：弹一次非致命提示
-                result.notice.takeIf { it.isNotBlank() }?.let { SnackbarController.show(it) }
-                uiState = ResolveUiState.Video(result)
-            } catch (e: VideoParseException) {
-                uiState = ResolveUiState.Error(e.userMessage())
-            } catch (e: Exception) {
-                uiState = ResolveUiState.Error(AppStrings.get(R.string.rs_parse_failed_retry))
-            }
-        }
+        currentLink = text
+        currentPwd = pwd
+        resolveDriver.startVideoOrShareResolve(text, pwd)
     }
 
     /** 主动切到「下载」Tab（供解析结果页「已加入 N 项 · 查看」的「查看」入口调用） */
@@ -1128,22 +1274,22 @@ class ResolveViewModel(
         medias: List<VideoMedia>,
         navigateToDownloads: Boolean = true,
         showAddedMessage: Boolean = true,
-        onQueuedCount: ((Int) -> Unit)? = null
+        onQueued: ((Set<String>) -> Unit)? = null
     ) {
         val result = (uiState as? ResolveUiState.Video)?.result ?: run {
-            onQueuedCount?.invoke(0)
+            onQueued?.invoke(emptySet())
             return
         }
         if (medias.isEmpty()) {
-            onQueuedCount?.invoke(0)
+            onQueued?.invoke(emptySet())
             return
         }
         val folder = if (medias.size > 1) DownloadPathPolicy.sanitizeName(result.title).take(40) else ""
         viewModelScope.launch {
-            var okCount = 0
+            val queued = linkedSetOf<String>()
             var failReason: String? = null
-            try {
-                medias.forEachIndexed { i, media ->
+            medias.forEachIndexed { i, media ->
+                try {
                     // 序号只用于文件名兜底：优先用解析器给好的 fileName
                     val index = result.medias.indexOf(media).takeIf { it >= 0 }?.plus(1) ?: (i + 1)
                     val name = media.fileName.ifBlank {
@@ -1162,25 +1308,25 @@ class ResolveViewModel(
                         // 动图同理：不带动图资源就会下成一张不会动的静图
                         motionUrl = media.motionUrl
                     )
-                    okCount++
+                    queued += media.url
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (failReason == null) failReason = e.message
                 }
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                failReason = e.message
             }
-            if (okCount > 0) {
-                if (showAddedMessage) {
-                    downloadError = AppStrings.get(R.string.rs_added_downloads, okCount)
-                }
-                if (navigateToDownloads) {
-                    downloadStarted = true
-                }
+            val failed = medias.count { it.url !in queued }
+            if (failed > 0) {
+                val reason = failReason?.takeIf { it.isNotBlank() }
+                    ?: AppStrings.get(R.string.rs_add_download_failed)
+                downloadError = AppStrings.get(R.string.rs_batch_failed, queued.size, failed, reason)
             } else {
-                // 一个都没入队：把原因写出来，不要静默失败
-                downloadError = failReason?.takeIf { it.isNotBlank() } ?: AppStrings.get(R.string.rs_add_download_failed)
+                if (showAddedMessage) {
+                    downloadError = AppStrings.get(R.string.rs_added_downloads, queued.size)
+                }
+                if (navigateToDownloads) downloadStarted = true
             }
-            onQueuedCount?.invoke(okCount)
+            onQueued?.invoke(queued)
         }
     }
 
@@ -1275,83 +1421,7 @@ class ResolveViewModel(
     fun startResolve(link: String, pwd: String?) {
         currentLink = link
         currentPwd = pwd
-        // GitHub 链接统一识别：仓库 / 账号 / 文件直链 → GitHub 解析流程。
-        // 放在网盘解析之前，使「收藏打开 / 剪贴板 / 解析页 / 后续系统分享」等所有
-        // 走 startResolve 的入口都能解析 GitHub 链接，无需在 UI 层各处重复判断。
-        val github = GitHubLinkParser.parse(link)
-        if (github != null) {
-            startGitHubResolve(github)
-            return
-        }
-        viewModelScope.launch {
-            uiState = ResolveUiState.Loading
-            // 口令兜底（既不是分享链接、也不是 GitHub 链接）：
-            // ① 139 云盘口令：先换成官方分享链接，后续完全复用普通 139 分享链路；
-            // ② 迅雷口令（如「张三丰资源」）：口令是「分享链接 + 提取码」的打包形式，打 shoulei 跳转接口换链接；
-            // ③ 星海（夸克/UC 中文口令）：换回 pwd_id，再合成分享链接，后续提取码/登录/列表/取链全走既有链路。
-            // 各服务都用同一段原文，成功即止；都失败时把原因带出去（而不是只丢一句「无法识别」）。
-            var effectiveLink = link
-            var effectivePwd = pwd
-            var commandError: String? = null
-            if (ShareLinkParser.parse(link) == null) {
-                val c139Command = C139KoulingParser.parse(link)
-                if (c139Command != null) {
-                    if (effectivePwd.isNullOrBlank()) {
-                        effectivePwd = c139Command.password.ifBlank { null }
-                    }
-                    val c139Account = c139AccountRepository.getAccount()
-                    c139ResolveRepository.resolveKouling(
-                        command = c139Command,
-                        cookie = c139Account?.cookie.orEmpty(),
-                        authorization = c139Account?.authorization
-                    )
-                        .onSuccess { effectiveLink = it }
-                        .onFailure { commandError = it.message }
-                } else {
-                    if (XunleiKouling.looksLikeKouling(link)) {
-                        xunleiResolveRepository.resolveKouling(XunleiKouling.normalize(link))
-                            .onSuccess { effectiveLink = it }
-                            .onFailure { commandError = it.message }
-                    }
-                    if (ShareLinkParser.parse(effectiveLink) == null && StarSeaApi.looksLikeCommand(link)) {
-                        StarSeaApi.resolveToShareLink(link)
-                            .onSuccess { effectiveLink = it }
-                            .onFailure { commandError = it.message }
-                    }
-                }
-            }
-            val parsed = ShareLinkParser.parse(effectiveLink)
-            if (parsed == null) {
-                // 口令服务给不出结果时，把最近一次服务的具体原因带出去，而不是只报“无法识别”。
-                uiState = ResolveUiState.Error(commandError ?: AppStrings.get(R.string.rs_unrecognized_link))
-                return@launch
-            }
-            // 口令已换成真实分享链接：收藏 / 复制 / 重新解析都用它，而不是原始口令
-            currentLink = effectiveLink
-            currentPwd = effectivePwd
-            currentPlatform = parsed.platform
-            isGuest = false
-            // 游客模式：列目录不要求登录（7 个网盘的分享列表接口都允许匿名，详见 Agent.md §3.19）。
-            // 凭据为空时传空串，是否放行由服务端决定；下载/转存仍在各自入口要求登录。
-            val credential = currentCredential().orEmpty()
-            isGuest = credential.isBlank()
-            val repo = currentRepo()
-            repo.createSession(effectiveLink, effectivePwd, credential)
-                .onSuccess { s ->
-                    session = s
-                    currentDirFid = currentDefaultDirFid()
-                    dirStack.clear()
-                    pathNames = emptyList()
-                    loadFiles(s, currentDirFid, credential, repo)
-                }
-                .onFailure { e ->
-                    val msg = e.message ?: AppStrings.get(R.string.rs_parse_failed)
-                    // 游客模式失败时补一句可执行的引导，而不是只抛服务端原文
-                    uiState = ResolveUiState.Error(
-                        if (isGuest) AppStrings.get(R.string.rs_guest_retry_hint, msg, platformName()) else msg
-                    )
-                }
-        }
+        resolveDriver.startShareOrGitHubResolve(link, pwd)
     }
 
     fun startUpdateDownload(link: String) {
@@ -1389,7 +1459,7 @@ class ResolveViewModel(
                 return@launch
             }
             val collected = mutableListOf<Pair<ShareFile, String>>()
-            collectShareFolder(s, currentDefaultDirFid(), "", credential, collected, 0)
+            collectShareFolder(s, currentDefaultDirFid(), "", credential, repo, collected, 0)
             val apk = collected
                 .filter { it.first.fname.endsWith(".apk", ignoreCase = true) }
                 .maxByOrNull { it.first.fsize }
@@ -1438,43 +1508,41 @@ class ResolveViewModel(
      * 复用 ShareDetailScreen 框架（搜索/多选/批量/确认弹窗/收藏/面包屑），canSave=false（无转存）。
      */
     fun startGitHubResolve(linkType: GitHubLinkType) {
-        currentPlatform = SharePlatform.GITHUB
-        // GitHub 不需要登录，也不属于「游客模式」提示的适用范围
-        isGuest = false
-        currentPwd = null
-        // 重置 GitHub 状态
-        currentGitHubRepo = null
-        currentGitHubOwner = null
-        currentGitHubReleases.clear()
-        currentGitHubRepos.clear()
-        githubReadme = null
-        githubParentFullName = null
-        githubBadges = emptyMap()
-        dirStack.clear()
-        pathNames = emptyList()
-        viewModelScope.launch {
-            uiState = ResolveUiState.Loading
+        resolveGuard.launchRequest(
+            onStart = {
+                prepareForNewTopLevelResolve()
+                currentPlatform = SharePlatform.GITHUB
+                isGuest = false
+                currentPwd = null
+                uiState = ResolveUiState.Loading
+            },
+            onError = { _, e ->
+                uiState = ResolveUiState.Error(e.message ?: AppStrings.get(R.string.rs_parse_failed))
+            }
+        ) { token ->
             when (linkType) {
                 is GitHubLinkType.Repository -> {
                     currentLink = "https://github.com/${linkType.owner}/${linkType.repo}"
                     val repo = githubApi?.getRepo(linkType.owner, linkType.repo)
+                    if (!resolveGuard.isActive(token)) return@launchRequest
                     if (repo == null) {
                         uiState = ResolveUiState.Error(AppStrings.get(R.string.rs_repo_info_failed, linkType.owner, linkType.repo))
-                        return@launch
+                        return@launchRequest
                     }
                     session = ShareSession(shareId = "github:${repo.fullName}", stoken = "", title = repo.fullName)
                     currentGitHubRepo = repo
                     currentDirFid = "github:root"
-                    loadGitHubRoot()
+                    loadGitHubRoot(token)
                 }
                 is GitHubLinkType.Account -> {
                     currentLink = "https://github.com/${linkType.owner}"
                     session = ShareSession(shareId = "github:user:${linkType.owner}", stoken = "", title = linkType.owner)
                     currentGitHubOwner = linkType.owner
                     currentDirFid = "github:account_root"
-                    loadGitHubAccountRepos(firstPage = true)
+                    loadGitHubAccountRepos(firstPage = true, token = token)
                 }
                 is GitHubLinkType.DirectFile -> {
+                    if (!resolveGuard.isActive(token)) return@launchRequest
                     currentLink = linkType.url
                     session = ShareSession(shareId = "github:direct", stoken = "", title = linkType.fileName)
                     // 直链：直接构造 DownloadLink 弹确认弹窗（不进入文件列表）
@@ -1495,31 +1563,42 @@ class ResolveViewModel(
         val parent = githubParentFullName ?: return
         val owner = parent.substringBefore('/')
         val repoName = parent.substringAfter('/')
-        viewModelScope.launch {
-            uiState = ResolveUiState.Loading
-            // 从父仓库进入：重置当前仓库上下文，回到顶层仓库根
-            dirStack.clear()
-            pathNames = emptyList()
+        resolveGuard.launchRequest(
+            onStart = {
+                uiState = ResolveUiState.Loading
+                dirStack.clear()
+                pathNames = emptyList()
+            },
+            onError = { _, e ->
+                uiState = ResolveUiState.Error(e.message ?: AppStrings.get(R.string.rs_parent_repo_failed, parent))
+            }
+        ) { token ->
             val repo = githubApi?.getRepo(owner, repoName)
+            if (!resolveGuard.isActive(token)) return@launchRequest
             if (repo == null) {
                 uiState = ResolveUiState.Error(AppStrings.get(R.string.rs_parent_repo_failed, parent))
-                return@launch
+                return@launchRequest
             }
             session = ShareSession(shareId = "github:${repo.fullName}", stoken = "", title = repo.fullName)
             currentGitHubRepo = repo
             currentDirFid = "github:root"
-            loadGitHubRoot()
+            loadGitHubRoot(token)
         }
     }
 
     /** 根目录：代码 + Releases 两个文件夹；并行加载 README 与 forked-from 标记 */
-    private suspend fun loadGitHubRoot() {
+    private suspend fun loadGitHubRoot(token: Long = resolveGuard.activeToken) {
+        if (!resolveGuard.isActive(token)) return
         val repo = currentGitHubRepo ?: return
+        val s = session ?: return
         githubParentFullName = if (repo.fork) repo.parentFullName else null
         githubBadges = emptyMap()
         // README 并行加载，不阻塞根目录列表
         viewModelScope.launch {
-            githubReadme = githubApi?.getReadme(repo.owner, repo.name, repo.defaultBranch)
+            val readme = githubApi?.getReadme(repo.owner, repo.name, repo.defaultBranch)
+            if (resolveGuard.isActive(token) && currentGitHubRepo == repo) {
+                githubReadme = readme
+            }
         }
         val files = listOf(
             ShareFile(
@@ -1540,15 +1619,21 @@ class ResolveViewModel(
                 fidToken = ""
             )
         )
-        uiState = ResolveUiState.Detail(session!!, files)
+        uiState = ResolveUiState.Detail(s, files)
     }
 
     /** 代码目录：tree（不 recursive）映射为文件夹/文件；根代码目录首项加源码 ZIP */
-    private suspend fun loadGitHubCodeDir(sha: String) {
+    private suspend fun loadGitHubCodeDir(
+        sha: String,
+        token: Long = resolveGuard.activeToken,
+        onError: (String) -> Unit = { uiState = ResolveUiState.Error(it) }
+    ) {
         val repo = currentGitHubRepo ?: return
         val entries = githubApi?.getTree(repo.owner, repo.name, sha)
+        if (!resolveGuard.isActive(token)) return
+        val s = session ?: return
         if (entries == null) {
-            uiState = ResolveUiState.Error(AppStrings.get(R.string.rs_github_load_dir_failed))
+            onError(AppStrings.get(R.string.rs_github_load_dir_failed))
             return
         }
         // 目录令牌：每次加载自增；异步时间请求回来时比对，防止切换目录后旧结果串层
@@ -1595,7 +1680,7 @@ class ResolveViewModel(
             }
         }
         // 先渲染列表（含大小），再并行补时间
-        uiState = ResolveUiState.Detail(session!!, files)
+        uiState = ResolveUiState.Detail(s, files)
         // 并行请求每个条目最后提交时间（Semaphore 限流保护匿名 60/h）；失败静默留空
         viewModelScope.launch {
             val semaphore = Semaphore(8)
@@ -1614,8 +1699,9 @@ class ResolveViewModel(
                     }
                 }
             }
-            // 目录已切换则丢弃旧结果
-            if (dirToken != githubDirToken) return@launch
+            // 目录已切换或已切走新解析请求则丢弃旧结果
+            if (dirToken != githubDirToken || !resolveGuard.isActive(token)) return@launch
+            val latestSession = session ?: return@launch
             if (timeMap.isEmpty()) return@launch
             val updated = files.map { f ->
                 val path = when {
@@ -1626,19 +1712,26 @@ class ResolveViewModel(
                 }
                 if (path != null && timeMap[path] != null) f.copy(modifyTime = timeMap[path]!!) else f
             }
-            uiState = ResolveUiState.Detail(session!!, updated)
+            uiState = ResolveUiState.Detail(latestSession, updated)
         }
     }
 
     /** Releases 列表：分页累加；首个非预发布非草稿标记为「最新」；满页加「加载更多」 */
-    private suspend fun loadGitHubReleases(firstPage: Boolean, page: Int = 1) {
+    private suspend fun loadGitHubReleases(
+        firstPage: Boolean,
+        page: Int = 1,
+        token: Long = resolveGuard.activeToken,
+        onError: (String) -> Unit = { uiState = ResolveUiState.Error(it) }
+    ) {
         val repo = currentGitHubRepo ?: return
         if (firstPage) {
             currentGitHubReleases.clear()
         }
         val rels = githubApi?.getReleases(repo.owner, repo.name, page = page)
+        if (!resolveGuard.isActive(token)) return
+        val s = session ?: return
         if (rels == null && page == 1) {
-            uiState = ResolveUiState.Error(AppStrings.get(R.string.rs_github_load_releases_failed))
+            onError(AppStrings.get(R.string.rs_github_load_releases_failed))
             return
         }
         if (rels != null) {
@@ -1686,14 +1779,20 @@ class ResolveViewModel(
                 )
             )
         }
-        uiState = ResolveUiState.Detail(session!!, files)
+        uiState = ResolveUiState.Detail(s, files)
     }
 
     /** 单个 Release 的资产列表 */
-    private suspend fun loadGitHubReleaseAssets(tag: String) {
+    private suspend fun loadGitHubReleaseAssets(
+        tag: String,
+        token: Long = resolveGuard.activeToken,
+        onError: (String) -> Unit = { uiState = ResolveUiState.Error(it) }
+    ) {
+        if (!resolveGuard.isActive(token)) return
+        val s = session ?: return
         val rel = currentGitHubReleases.firstOrNull { it.tagName == tag }
         if (rel == null) {
-            uiState = ResolveUiState.Error(AppStrings.get(R.string.rs_release_not_found, tag))
+            onError(AppStrings.get(R.string.rs_release_not_found, tag))
             return
         }
         githubBadges = emptyMap()
@@ -1708,11 +1807,16 @@ class ResolveViewModel(
                 modifyTime = a.updatedAt.orEmpty()
             )
         }
-        uiState = ResolveUiState.Detail(session!!, files)
+        uiState = ResolveUiState.Detail(s, files)
     }
 
     /** 账号/组织仓库列表：先用 /users/{owner} 的 type 字段一次选对端点，避免「users 失败再 orgs」冗余请求；分页累加；满页加「加载更多」 */
-    private suspend fun loadGitHubAccountRepos(firstPage: Boolean, page: Int = 1) {
+    private suspend fun loadGitHubAccountRepos(
+        firstPage: Boolean,
+        page: Int = 1,
+        token: Long = resolveGuard.activeToken,
+        onError: (String) -> Unit = { uiState = ResolveUiState.Error(it) }
+    ) {
         val owner = currentGitHubOwner ?: return
         if (firstPage) {
             currentGitHubRepos.clear()
@@ -1720,7 +1824,9 @@ class ResolveViewModel(
         }
         // 首次加载先探测 owner 类型并缓存；type=Organization 走 orgs 端点，其余走 users
         if (currentGitHubOwnerType == null) {
-            currentGitHubOwnerType = githubApi?.getUserType(owner)
+            val userType = githubApi?.getUserType(owner)
+            if (!resolveGuard.isActive(token)) return
+            currentGitHubOwnerType = userType
         }
         var repos = if (currentGitHubOwnerType == "Organization") {
             githubApi?.getOrgRepos(owner, page = page)
@@ -1728,11 +1834,14 @@ class ResolveViewModel(
             // User 或类型探测失败：先走 users；仍失败兜底 orgs（保持对异常情况的兼容）
             githubApi?.getUserRepos(owner, page = page)
         }
+        if (!resolveGuard.isActive(token)) return
         if (repos == null && currentGitHubOwnerType != "Organization") {
             repos = githubApi?.getOrgRepos(owner, page = page)
+            if (!resolveGuard.isActive(token)) return
         }
+        val s = session ?: return
         if (repos == null && page == 1) {
-            uiState = ResolveUiState.Error(AppStrings.get(R.string.rs_owner_repos_failed, owner))
+            onError(AppStrings.get(R.string.rs_owner_repos_failed, owner))
             return
         }
         if (repos != null) {
@@ -1774,39 +1883,45 @@ class ResolveViewModel(
                 )
             )
         }
-        uiState = ResolveUiState.Detail(session!!, files)
+        uiState = ResolveUiState.Detail(s, files)
     }
 
     /** 按 fid 分发加载对应目录层 */
-    private suspend fun loadGitHubDir(fid: String) {
+    private suspend fun loadGitHubDir(
+        fid: String,
+        token: Long = resolveGuard.activeToken,
+        onError: (String) -> Unit = { uiState = ResolveUiState.Error(it) }
+    ) {
+        if (!resolveGuard.isActive(token)) return
         when {
-            fid == "github:root" -> loadGitHubRoot()
-            fid.startsWith("github:code:") -> loadGitHubCodeDir(fid.removePrefix("github:code:"))
-            fid == "github:releases" -> loadGitHubReleases(firstPage = true)
-            fid.startsWith("github:release:") -> loadGitHubReleaseAssets(fid.removePrefix("github:release:"))
-            fid == "github:account_root" -> loadGitHubAccountRepos(firstPage = true)
+            fid == "github:root" -> loadGitHubRoot(token)
+            fid.startsWith("github:code:") -> loadGitHubCodeDir(fid.removePrefix("github:code:"), token, onError)
+            fid == "github:releases" -> loadGitHubReleases(firstPage = true, token = token, onError = onError)
+            fid.startsWith("github:release:") -> loadGitHubReleaseAssets(fid.removePrefix("github:release:"), token, onError)
+            fid == "github:account_root" -> loadGitHubAccountRepos(firstPage = true, token = token, onError = onError)
             fid.startsWith("github:more_rel:") -> {
                 val p = fid.removePrefix("github:more_rel:").toIntOrNull() ?: return
-                loadGitHubReleases(firstPage = false, page = p)
+                loadGitHubReleases(firstPage = false, page = p, token = token, onError = onError)
             }
             fid.startsWith("github:more_acct:") -> {
                 val p = fid.removePrefix("github:more_acct:").toIntOrNull() ?: return
-                loadGitHubAccountRepos(firstPage = false, page = p)
+                loadGitHubAccountRepos(firstPage = false, page = p, token = token, onError = onError)
             }
             fid.startsWith("github:repo:") -> {
                 val fullName = fid.removePrefix("github:repo:")
                 val owner = fullName.substringBefore('/')
                 val repoName = fullName.substringAfter('/')
                 val repo = githubApi?.getRepo(owner, repoName)
+                if (!resolveGuard.isActive(token)) return
                 if (repo == null) {
-                    uiState = ResolveUiState.Error(AppStrings.get(R.string.rs_open_repo_failed, fullName))
+                    onError(AppStrings.get(R.string.rs_open_repo_failed, fullName))
                     return
                 }
                 currentGitHubRepo = repo
                 githubReadme = null
-                loadGitHubRoot()
+                loadGitHubRoot(token)
             }
-            else -> uiState = ResolveUiState.Error(AppStrings.get(R.string.rs_unknown_dir, fid))
+            else -> onError(AppStrings.get(R.string.rs_unknown_dir, fid))
         }
     }
 
@@ -1840,30 +1955,72 @@ class ResolveViewModel(
         if (currentPlatform == SharePlatform.GITHUB) {
             // 「加载更多」虚拟项：原地追加分页，不入目录栈
             if (file.fid.startsWith("github:more_")) {
-                viewModelScope.launch {
-                    uiState = ResolveUiState.Loading
-                    loadGitHubDir(file.fid)
+                directoryNavCoordinator.navigate(
+                    sessionTokenProvider = { session },
+                    onBeforeNavigate = { cancelPendingFetchLink(); exitMultiSelect() }
+                ) { token, rollback ->
+                    loadGitHubDir(file.fid, token, onError = rollback)
                 }
                 return
             }
-            dirStack.addLast(currentDirFid)
-            pathNames = pathNames + file.fname
-            currentDirFid = file.fid
-            viewModelScope.launch {
-                uiState = ResolveUiState.Loading
-                loadGitHubDir(file.fid)
+            val savedCoordinator = DirectoryNavigationCoordinator(
+                resolveGuard = resolveGuard,
+                captureSnapshot = {
+                    DirectoryNavSnapshot(dirStack.toList(), pathNames, currentDirFid, uiState)
+                },
+                applyNavigation = {
+                    dirStack.addLast(currentDirFid)
+                    pathNames = pathNames + file.fname
+                    currentDirFid = file.fid
+                },
+                restoreSnapshot = { snap ->
+                    dirStack.clear()
+                    snap.dirStack.forEach { dirStack.addLast(it) }
+                    pathNames = snap.pathNames
+                    currentDirFid = snap.currentDirFid
+                },
+                onUiState = { uiState = it },
+                onNoticeError = { downloadError = it },
+                defaultErrorMessage = { AppStrings.get(R.string.rs_file_list_failed) }
+            )
+            savedCoordinator.navigate(
+                sessionTokenProvider = { session },
+                onBeforeNavigate = { cancelPendingFetchLink(); exitMultiSelect() }
+            ) { token, rollback ->
+                loadGitHubDir(file.fid, token, onError = rollback)
             }
             return
         }
         val s = session ?: return
-        dirStack.addLast(currentDirFid)
-        pathNames = pathNames + file.fname
-        currentDirFid = file.fid
-        viewModelScope.launch {
-            uiState = ResolveUiState.Loading
-            val credential = currentCredential().orEmpty()
+        val platform = currentPlatform
+        val repo = currentRepo(platform)
+        DirectoryNavigationCoordinator(
+            resolveGuard = resolveGuard,
+            captureSnapshot = {
+                DirectoryNavSnapshot(dirStack.toList(), pathNames, currentDirFid, uiState)
+            },
+            applyNavigation = {
+                dirStack.addLast(currentDirFid)
+                pathNames = pathNames + file.fname
+                currentDirFid = file.fid
+            },
+            restoreSnapshot = { snap ->
+                dirStack.clear()
+                snap.dirStack.forEach { dirStack.addLast(it) }
+                pathNames = snap.pathNames
+                currentDirFid = snap.currentDirFid
+            },
+            onUiState = { uiState = it },
+            onNoticeError = { downloadError = it },
+            defaultErrorMessage = { AppStrings.get(R.string.rs_file_list_failed) }
+        ).navigate(
+            sessionTokenProvider = { session },
+            onBeforeNavigate = { cancelPendingFetchLink(); exitMultiSelect() }
+        ) { token, rollback ->
+            val credential = currentCredential(platform).orEmpty()
+            if (!resolveGuard.isActive(token) || session !== s) return@navigate
             // 游客模式：子目录同样允许匿名列出（见 Agent.md §3.19）
-            loadFiles(s, file.fid, credential, currentRepo())
+            loadFiles(s, file.fid, credential, repo, token, onErrorRollback = rollback)
         }
     }
 
@@ -1872,22 +2029,66 @@ class ResolveViewModel(
         // GitHub 分支：无需凭证，按 fid 重新加载对应层
         if (currentPlatform == SharePlatform.GITHUB) {
             if (dirStack.isEmpty()) return
-            currentDirFid = dirStack.removeLast()
-            pathNames = pathNames.dropLast(1)
-            viewModelScope.launch {
-                uiState = ResolveUiState.Loading
-                loadGitHubDir(currentDirFid)
+            var targetFid = ""
+            DirectoryNavigationCoordinator(
+                resolveGuard = resolveGuard,
+                captureSnapshot = {
+                    DirectoryNavSnapshot(dirStack.toList(), pathNames, currentDirFid, uiState)
+                },
+                applyNavigation = {
+                    targetFid = dirStack.removeLast()
+                    currentDirFid = targetFid
+                    pathNames = pathNames.dropLast(1)
+                },
+                restoreSnapshot = { snap ->
+                    dirStack.clear()
+                    snap.dirStack.forEach { dirStack.addLast(it) }
+                    pathNames = snap.pathNames
+                    currentDirFid = snap.currentDirFid
+                },
+                onUiState = { uiState = it },
+                onNoticeError = { downloadError = it },
+                defaultErrorMessage = { AppStrings.get(R.string.rs_file_list_failed) }
+            ).navigate(
+                sessionTokenProvider = { session },
+                onBeforeNavigate = { cancelPendingFetchLink(); exitMultiSelect() }
+            ) { token, rollback ->
+                loadGitHubDir(targetFid, token, onError = rollback)
             }
             return
         }
         val s = session ?: return
         if (dirStack.isEmpty()) return
-        currentDirFid = dirStack.removeLast()
-        pathNames = pathNames.dropLast(1)
-        viewModelScope.launch {
-            uiState = ResolveUiState.Loading
+        val platform = currentPlatform
+        val repo = currentRepo(platform)
+        var targetFid = ""
+        DirectoryNavigationCoordinator(
+            resolveGuard = resolveGuard,
+            captureSnapshot = {
+                DirectoryNavSnapshot(dirStack.toList(), pathNames, currentDirFid, uiState)
+            },
+            applyNavigation = {
+                targetFid = dirStack.removeLast()
+                currentDirFid = targetFid
+                pathNames = pathNames.dropLast(1)
+            },
+            restoreSnapshot = { snap ->
+                dirStack.clear()
+                snap.dirStack.forEach { dirStack.addLast(it) }
+                pathNames = snap.pathNames
+                currentDirFid = snap.currentDirFid
+            },
+            onUiState = { uiState = it },
+            onNoticeError = { downloadError = it },
+            defaultErrorMessage = { AppStrings.get(R.string.rs_file_list_failed) }
+        ).navigate(
+            sessionTokenProvider = { session },
+            onBeforeNavigate = { cancelPendingFetchLink(); exitMultiSelect() }
+        ) { token, rollback ->
+            val credential = currentCredential(platform).orEmpty()
+            if (!resolveGuard.isActive(token) || session !== s) return@navigate
             // 游客模式：空凭据照常加载（见 Agent.md §3.19）
-            loadFiles(s, currentDirFid, currentCredential().orEmpty(), currentRepo())
+            loadFiles(s, targetFid, credential, repo, token, onErrorRollback = rollback)
         }
     }
 
@@ -1902,21 +2103,28 @@ class ResolveViewModel(
 
     /** 返回输入页 */
     fun backToInput() {
-        session = null
-        downloadLink = null
+        resolveGuard.invalidate()
+        prepareForNewTopLevelResolve()
         currentLink = null
         currentPwd = null
-        pathNames = emptyList()
-        // 重置 GitHub 平台状态
-        currentGitHubRepo = null
-        currentGitHubOwner = null
-        currentGitHubReleases.clear()
-        currentGitHubRepos.clear()
-        githubReadme = null
-        githubParentFullName = null
-        githubBadges = emptyMap()
         isGuest = false
+        guestDownloadPermission = GuestDownloadPermission.UNKNOWN
         uiState = ResolveUiState.Idle
+    }
+
+    /** 账号登录态变化后同步刷新当前详情页的游客标识与权限提示（无需用户重新粘贴解析） */
+    fun refreshGuestStatus() {
+        if (session == null || currentPlatform == SharePlatform.GITHUB) return
+        val platform = currentPlatform
+        viewModelScope.launch {
+            val cred = currentCredential(platform).orEmpty()
+            if (session == null || currentPlatform != platform) return@launch
+            val guest = cred.isBlank()
+            if (isGuest != guest) {
+                isGuest = guest
+                guestDownloadPermission = GuestPermissionLogic.initialPermission(platform, guest)
+            }
+        }
     }
 
     /** 将当前分享链接收藏到指定分类（标题可自定义，为空时回退分享标题） */
@@ -1949,23 +2157,69 @@ class ResolveViewModel(
     fun navigateToLevel(level: Int) {
         if (level < 0 || level > pathNames.size) return
         if (level == pathNames.size) return
-        // 弹出目录栈直到对应层级；level=0 时回到分享根目录
-        while (dirStack.size > level) dirStack.removeLast()
-        currentDirFid = if (dirStack.isEmpty()) currentDefaultDirFid() else dirStack.last()
-        pathNames = pathNames.take(level)
         // GitHub 分支：无需凭证，按 fid 重新加载
         if (currentPlatform == SharePlatform.GITHUB) {
-            viewModelScope.launch {
-                uiState = ResolveUiState.Loading
-                loadGitHubDir(currentDirFid)
+            var targetFid = ""
+            DirectoryNavigationCoordinator(
+                resolveGuard = resolveGuard,
+                captureSnapshot = {
+                    DirectoryNavSnapshot(dirStack.toList(), pathNames, currentDirFid, uiState)
+                },
+                applyNavigation = {
+                    while (dirStack.size > level) dirStack.removeLast()
+                    targetFid = if (dirStack.isEmpty()) currentDefaultDirFid() else dirStack.last()
+                    currentDirFid = targetFid
+                    pathNames = pathNames.take(level)
+                },
+                restoreSnapshot = { snap ->
+                    dirStack.clear()
+                    snap.dirStack.forEach { dirStack.addLast(it) }
+                    pathNames = snap.pathNames
+                    currentDirFid = snap.currentDirFid
+                },
+                onUiState = { uiState = it },
+                onNoticeError = { downloadError = it },
+                defaultErrorMessage = { AppStrings.get(R.string.rs_file_list_failed) }
+            ).navigate(
+                sessionTokenProvider = { session },
+                onBeforeNavigate = { cancelPendingFetchLink(); exitMultiSelect() }
+            ) { token, rollback ->
+                loadGitHubDir(targetFid, token, onError = rollback)
             }
             return
         }
         val s = session ?: return
-        viewModelScope.launch {
+        val platform = currentPlatform
+        val repo = currentRepo(platform)
+        var targetFid = ""
+        DirectoryNavigationCoordinator(
+            resolveGuard = resolveGuard,
+            captureSnapshot = {
+                DirectoryNavSnapshot(dirStack.toList(), pathNames, currentDirFid, uiState)
+            },
+            applyNavigation = {
+                while (dirStack.size > level) dirStack.removeLast()
+                targetFid = if (dirStack.isEmpty()) currentDefaultDirFid(platform) else dirStack.last()
+                currentDirFid = targetFid
+                pathNames = pathNames.take(level)
+            },
+            restoreSnapshot = { snap ->
+                dirStack.clear()
+                snap.dirStack.forEach { dirStack.addLast(it) }
+                pathNames = snap.pathNames
+                currentDirFid = snap.currentDirFid
+            },
+            onUiState = { uiState = it },
+            onNoticeError = { downloadError = it },
+            defaultErrorMessage = { AppStrings.get(R.string.rs_file_list_failed) }
+        ).navigate(
+            sessionTokenProvider = { session },
+            onBeforeNavigate = { cancelPendingFetchLink(); exitMultiSelect() }
+        ) { token, rollback ->
             // 游客模式：面包屑回退同样允许匿名列出目录
-            val credential = currentCredential().orEmpty()
-            loadFiles(s, currentDirFid, credential, currentRepo())
+            val credential = currentCredential(platform).orEmpty()
+            if (!resolveGuard.isActive(token) || session !== s) return@navigate
+            loadFiles(s, targetFid, credential, repo, token, onErrorRollback = rollback)
         }
     }
 
@@ -1976,12 +2230,12 @@ class ResolveViewModel(
      * - 蓝奏云：分享解析与取链完全匿名。
      * 其余平台仍要求登录。
      */
-    private fun supportsGuestDownload(): Boolean =
-        currentPlatform == SharePlatform.QUARK ||
-            currentPlatform == SharePlatform.UC ||
-            currentPlatform == SharePlatform.GUANGYA ||
-            currentPlatform == SharePlatform.ILANZOU ||
-            currentPlatform == SharePlatform.LANZOU
+    private fun supportsGuestDownload(platform: SharePlatform = currentPlatform): Boolean =
+        platform == SharePlatform.QUARK ||
+            platform == SharePlatform.UC ||
+            platform == SharePlatform.GUANGYA ||
+            platform == SharePlatform.ILANZOU ||
+            platform == SharePlatform.LANZOU
 
     /**
      * 登录态取分享直链：默认优先「免转存」——把分享凭证直接交给 file/download 换直链，
@@ -1996,84 +2250,151 @@ class ResolveViewModel(
         repo: ShareResolveRepository,
         session: ShareSession,
         file: ShareFile,
-        credential: String
+        credential: String,
+        platform: SharePlatform = currentPlatform,
+        subItemPwd: String? = null
     ): Result<DownloadLink> {
+        if (!subItemPwd.isNullOrBlank()) {
+            return repo.getShareDownloadLink(session, file, credential, subItemPwd)
+        }
         if (!noSaveDownloadProvider()) return repo.getShareDownloadLink(session, file, credential)
         val noSave = repo.getShareDownloadLinkWithoutSave(session, file, credential)
-        if (noSave.isSuccess || currentPlatform != SharePlatform.QUARK) return noSave
+        if (noSave.isSuccess || platform != SharePlatform.QUARK) return noSave
         return repo.getShareDownloadLink(session, file, credential)
     }
 
+    fun dismissSubItemPasscode() {
+        pendingSubItemPasscode = null
+    }
+
+    fun submitSubItemPasscode(rawPwd: String) {
+        val prompt = pendingSubItemPasscode ?: return
+        val trimmed = rawPwd.trim()
+        if (trimmed.isEmpty()) {
+            pendingSubItemPasscode = prompt.copy(
+                errorMessage = AppStrings.get(R.string.e2_xunlei_share_enter_passcode)
+            )
+            return
+        }
+        pendingSubItemPasscode = null
+        when (prompt.intent) {
+            SubItemPasscodeIntent.DOWNLOAD -> fetchDownloadLink(prompt.file, trimmed)
+            SubItemPasscodeIntent.PREVIEW -> openPreview(prompt.file, trimmed)
+        }
+    }
+
+    private fun handleLanzouSubItemPasscodeError(
+        platform: SharePlatform,
+        error: Throwable,
+        subItemPwd: String?,
+        file: ShareFile,
+        intent: SubItemPasscodeIntent
+    ): Boolean {
+        if (platform != SharePlatform.LANZOU) return false
+        val lanzouErr = error as? LanzouShareException ?: return false
+        val needPrompt = lanzouErr.kind == LanzouErrorKind.PASSCODE_REQUIRED ||
+            (!subItemPwd.isNullOrBlank() && lanzouErr.kind == LanzouErrorKind.PASSCODE_WRONG)
+        if (!needPrompt) return false
+        pendingSubItemPasscode = SubItemPasscodePrompt(
+            file = file,
+            intent = intent,
+            errorMessage = if (!subItemPwd.isNullOrBlank()) lanzouErr.message else null
+        )
+        return true
+    }
+
     /** 获取文件下载直链（各平台实现不同：夸克免转存优先（失败回退转存）/ UC 直接取 / 迅雷转存后取详情直链；GitHub 直接构造 URL） */
-    fun fetchDownloadLink(file: ShareFile) {
+    fun fetchDownloadLink(file: ShareFile, subItemPwd: String? = null) {
+        val s = session
+        val platform = currentPlatform
+        downloadLink = null
+        pendingAltLinks = emptyList()
         // GitHub 分支：无需 API 取链，按 fid 直接构造下载 URL 弹确认弹窗
-        if (currentPlatform == SharePlatform.GITHUB) {
-            viewModelScope.launch {
-                downloadLink = null
-                downloadError = null
-                isFetchingDownloadLink = true
-                try {
-                    // 直链文件（DirectFile）在 startGitHubResolve 已设置 downloadLink；这里仅处理列表内文件
-                    val url = githubUrlForFid(file.fid)
-                    if (url == null) {
-                        downloadError = AppStrings.get(R.string.rs_cannot_get_link)
-                        return@launch
-                    }
-                    downloadLink = DownloadLink(
-                        fid = file.fid,
-                        filename = file.fname,
-                        downloadUrl = url,
-                        size = file.fsize
-                    )
-                } finally {
-                    isFetchingDownloadLink = false
+        if (platform == SharePlatform.GITHUB) {
+            previewAndFetchCoordinator.launchGuarded<DownloadLink?>(
+                sessionTokenProvider = { session },
+                onSuccess = { _, link ->
+                    if (link != null) downloadLink = link
+                },
+                defaultErrorMessage = { AppStrings.get(R.string.rs_cannot_get_link) }
+            ) { token ->
+                if (!fetchLinkGuard.isActive(token) || session !== s) return@launchGuarded null
+                // 直链文件（DirectFile）在 startGitHubResolve 已设置 downloadLink；这里仅处理列表内文件
+                val url = githubUrlForFid(file.fid)
+                if (url == null) {
+                    downloadError = AppStrings.get(R.string.rs_cannot_get_link)
+                    return@launchGuarded null
                 }
+                DownloadLink(
+                    fid = file.fid,
+                    filename = file.fname,
+                    downloadUrl = url,
+                    size = file.fsize
+                )
             }
             return
         }
-        viewModelScope.launch {
-            downloadLink = null
-            downloadError = null
-            isFetchingDownloadLink = true
-            try {
-                val s = session
-                if (s == null) {
-                    downloadError = AppStrings.get(R.string.rs_resolve_first)
-                    return@launch
+        val repo = currentRepo(platform)
+        previewAndFetchCoordinator.launchGuarded<Pair<DownloadLink, List<Pair<DownloadLink, String>>>?>(
+            sessionTokenProvider = { session },
+            onSuccess = { _, resolved ->
+                if (resolved != null) {
+                    downloadLink = resolved.first
+                    pendingAltLinks = resolved.second
                 }
-                val credential = currentCredential()
-                if (credential.isNullOrBlank()) {
-                    // 游客模式：夸克/UC 的分享直链本身不要求登录（夸克约 50MB 以内，超出报 23018；
-                    // UC 实测 4GB 文件都放行），走各自的游客取链；其余平台必须登录
-                    if (!supportsGuestDownload()) {
-                        downloadError = AppStrings.get(R.string.rs_login_required_download, platformName())
-                        return@launch
-                    }
-                    currentRepo().getGuestShareDownloadLink(s, file)
-                        .onSuccess { downloadLink = it }
-                        .onFailure { downloadError = it.message ?: AppStrings.get(R.string.rs_download_link_failed) }
-                    // 游客链路只有一个身份，不存在多源
-                    pendingAltLinks = emptyList()
-                    return@launch
-                }
-                // 夸克/UC 共用 __puus：取链前确保新鲜（直链签名绑定取链时刻的 Cookie）
-                val quarkCred = when (currentPlatform) {
-                    SharePlatform.QUARK -> accountRepository.getFreshCookie() ?: credential
-                    SharePlatform.UC -> ucAccountRepository.getFreshCookie() ?: credential
-                    else -> credential
-                }
-                // 优先免转存（不往用户网盘里转存）：夸克失败时自动回退到转存取链
-                resolveShareLink(currentRepo(), s, file, quarkCred)
-                    .onSuccess { link ->
-                        downloadLink = link
-                        // 单文件多源分片（实验性 C2）：同一时刻再用其他账号各取一条直链，
-                        // 下载时由内置分片下载器按分片轮流使用（见 DownloadManager 的「多源分片」）
-                        pendingAltLinks = fetchAltLinks(file, quarkCred)
-                    }
-                    .onFailure { downloadError = it.message ?: AppStrings.get(R.string.rs_download_link_failed) }
-            } finally {
-                isFetchingDownloadLink = false
+            },
+            defaultErrorMessage = { AppStrings.get(R.string.rs_download_link_failed) }
+        ) { token ->
+            if (s == null) {
+                downloadError = AppStrings.get(R.string.rs_resolve_first)
+                return@launchGuarded null
             }
+            val credential = currentCredential(platform)
+            if (!fetchLinkGuard.isActive(token) || session !== s) return@launchGuarded null
+            if (credential.isNullOrBlank()) {
+                // 游客模式：夸克/UC 的分享直链本身不要求登录，走各自的游客取链；其余平台必须登录
+                if (!supportsGuestDownload(platform)) {
+                    guestDownloadPermission = GuestDownloadPermission.LOGIN_REQUIRED
+                    downloadError = AppStrings.get(R.string.rs_login_required_download, platformName(platform))
+                    return@launchGuarded null
+                }
+                val guestResult = repo.getGuestShareDownloadLink(s, file, subItemPwd)
+                guestResult.exceptionOrNull()?.let { if (it is kotlinx.coroutines.CancellationException) throw it }
+                if (!fetchLinkGuard.isActive(token) || session !== s) return@launchGuarded null
+                guestDownloadPermission = GuestPermissionLogic.updateAfterGuestAttempt(
+                    current = guestDownloadPermission,
+                    platform = platform,
+                    attemptResult = guestResult
+                )
+                val link = guestResult.getOrElse { err ->
+                    if (!handleLanzouSubItemPasscodeError(platform, err, subItemPwd, file, SubItemPasscodeIntent.DOWNLOAD)) {
+                        downloadError = err.message ?: AppStrings.get(R.string.rs_download_link_failed)
+                    }
+                    return@launchGuarded null
+                }
+                // 游客链路只有一个身份，不存在多源
+                return@launchGuarded link to emptyList()
+            }
+            // 夸克/UC 共用 __puus：取链前确保新鲜（直链签名绑定取链时刻的 Cookie）
+            val quarkCred = when (platform) {
+                SharePlatform.QUARK -> accountRepository.getFreshCookie() ?: credential
+                SharePlatform.UC -> ucAccountRepository.getFreshCookie() ?: credential
+                else -> credential
+            }
+            if (!fetchLinkGuard.isActive(token) || session !== s) return@launchGuarded null
+            // 优先免转存（不往用户网盘里转存）：夸克失败时自动回退到转存取链
+            val linkResult = resolveShareLink(repo, s, file, quarkCred, platform, subItemPwd)
+            linkResult.exceptionOrNull()?.let { if (it is kotlinx.coroutines.CancellationException) throw it }
+            if (!fetchLinkGuard.isActive(token) || session !== s) return@launchGuarded null
+            val link = linkResult.getOrElse { err ->
+                if (!handleLanzouSubItemPasscodeError(platform, err, subItemPwd, file, SubItemPasscodeIntent.DOWNLOAD)) {
+                    downloadError = err.message ?: AppStrings.get(R.string.rs_download_link_failed)
+                }
+                return@launchGuarded null
+            }
+            val alts = fetchAltLinks(file, quarkCred, s, platform)
+            if (!fetchLinkGuard.isActive(token) || session !== s) return@launchGuarded null
+            link to alts
         }
     }
 
@@ -2104,93 +2425,106 @@ class ResolveViewModel(
      *
      * GitHub 的「直链」是按仓库路径构造出来的下载地址，属于仓库浏览流程，不提供在线预览。
      */
-    fun openPreview(file: ShareFile) {
-        if (currentPlatform == SharePlatform.GITHUB) return
+    fun openPreview(file: ShareFile, subItemPwd: String? = null) {
+        val platform = currentPlatform
+        if (platform == SharePlatform.GITHUB) return
         // 入口可见性已由 PreviewTypes 判断，这里再挡一次：不可预览的类型（压缩包/未知）不进取链流程
         val kind = PreviewTypes.kindOf(file.fname) ?: return
         val title = file.fname.ifBlank { AppStrings.get(R.string.rs_online_preview) }
-        viewModelScope.launch {
-            downloadError = null
-            isFetchingDownloadLink = true
-            try {
-                val s = session
-                if (s == null) {
-                    downloadError = AppStrings.get(R.string.rs_resolve_first)
-                    return@launch
+        val s = session
+        val repo = currentRepo(platform)
+        previewAndFetchCoordinator.launchGuarded<Unit>(
+            sessionTokenProvider = { session },
+            onSuccess = { _, _ -> },
+            defaultErrorMessage = { AppStrings.get(R.string.rs_download_link_failed) }
+        ) { token ->
+            if (s == null) {
+                downloadError = AppStrings.get(R.string.rs_resolve_first)
+                return@launchGuarded
+            }
+            val credential = currentCredential(platform).orEmpty()
+            if (!fetchLinkGuard.isActive(token) || session !== s) return@launchGuarded
+            val link: DownloadLink
+            val effectiveCredential: String
+            if (credential.isBlank()) {
+                // 游客态：与 fetchDownloadLink 一致，仅夸克/UC/光鸭/蓝奏支持匿名取链，其余平台必须登录
+                if (!supportsGuestDownload(platform)) {
+                    guestDownloadPermission = GuestDownloadPermission.LOGIN_REQUIRED
+                    downloadError = AppStrings.get(R.string.rs_login_required_download, platformName(platform))
+                    return@launchGuarded
                 }
-                val credential = currentCredential().orEmpty()
-                val link: DownloadLink
-                val effectiveCredential: String
-                if (credential.isBlank()) {
-                    // 游客态：与 fetchDownloadLink 一致，仅夸克/UC/光鸭/蓝奏支持匿名取链，其余平台必须登录
-                    if (!supportsGuestDownload()) {
-                        downloadError = AppStrings.get(R.string.rs_login_required_download, platformName())
-                        return@launch
-                    }
-                    link = currentRepo().getGuestShareDownloadLink(s, file).getOrElse {
-                        downloadError = it.message ?: AppStrings.get(R.string.rs_download_link_failed)
-                        return@launch
-                    }
-                    // 游客链路只有一个身份：请求头走「游客态 Cookie」分支（guestCookie 非空）
-                    effectiveCredential = ""
-                } else {
-                    // 夸克/UC 共用 __puus：取链前确保新鲜（直链签名绑定取链时刻的 Cookie），与 fetchDownloadLink 一致
-                    val quarkCred = when (currentPlatform) {
-                        SharePlatform.QUARK -> accountRepository.getFreshCookie() ?: credential
-                        SharePlatform.UC -> ucAccountRepository.getFreshCookie() ?: credential
-                        else -> credential
-                    }
-                    link = resolveShareLink(currentRepo(), s, file, quarkCred).getOrElse {
-                        downloadError = it.message ?: AppStrings.get(R.string.rs_download_link_failed)
-                        return@launch
-                    }
-                    effectiveCredential = effectiveDownloadCredential(credential)
-                }
-                // 与下载完全同一份请求头：预览页的图片加载器/播放器都要用它，否则平台 403
-                val headers = buildDownloadHeaders(
-                    platform = currentPlatform,
-                    credential = credential,
-                    effectiveCredential = effectiveCredential,
-                    link = link,
-                    guestCookie = link.guestCookie
+                val guestRes = repo.getGuestShareDownloadLink(s, file, subItemPwd)
+                guestRes.exceptionOrNull()?.let { if (it is kotlinx.coroutines.CancellationException) throw it }
+                if (!fetchLinkGuard.isActive(token) || session !== s) return@launchGuarded
+                guestDownloadPermission = GuestPermissionLogic.updateAfterGuestAttempt(
+                    current = guestDownloadPermission,
+                    platform = platform,
+                    attemptResult = guestRes
                 )
-                if (kind == PreviewKind.TEXT) {
-                    // 文本按文本读取（Markdown 是否渲染由预览页决定）；url 用直链即可
-                    PreviewLauncher.openText(
-                        url = link.downloadUrl,
-                        fileName = file.fname,
-                        headers = headers,
-                        title = title
-                    )
-                } else {
-                    PreviewLauncher.openMedia(
-                        items = listOf(
-                            PreviewMedia(
-                                url = link.downloadUrl,
-                                kind = kind,
-                                title = title,
-                                headers = headers,
-                                isHls = link.isHls
-                            )
-                        ),
-                        title = title
-                    )
+                link = guestRes.getOrElse { err ->
+                    if (!handleLanzouSubItemPasscodeError(platform, err, subItemPwd, file, SubItemPasscodeIntent.PREVIEW)) {
+                        downloadError = err.message ?: AppStrings.get(R.string.rs_download_link_failed)
+                    }
+                    return@launchGuarded
                 }
-            } finally {
-                isFetchingDownloadLink = false
+                // 游客链路只有一个身份：请求头走「游客态 Cookie」分支（guestCookie 非空）
+                effectiveCredential = ""
+            } else {
+                // 夸克/UC 共用 __puus：取链前确保新鲜（直链签名绑定取链时刻的 Cookie），与 fetchDownloadLink 一致
+                val quarkCred = when (platform) {
+                    SharePlatform.QUARK -> accountRepository.getFreshCookie() ?: credential
+                    SharePlatform.UC -> ucAccountRepository.getFreshCookie() ?: credential
+                    else -> credential
+                }
+                if (!fetchLinkGuard.isActive(token) || session !== s) return@launchGuarded
+                val linkRes = resolveShareLink(repo, s, file, quarkCred, platform, subItemPwd)
+                linkRes.exceptionOrNull()?.let { if (it is kotlinx.coroutines.CancellationException) throw it }
+                if (!fetchLinkGuard.isActive(token) || session !== s) return@launchGuarded
+                link = linkRes.getOrElse { err ->
+                    if (!handleLanzouSubItemPasscodeError(platform, err, subItemPwd, file, SubItemPasscodeIntent.PREVIEW)) {
+                        downloadError = err.message ?: AppStrings.get(R.string.rs_download_link_failed)
+                    }
+                    return@launchGuarded
+                }
+                effectiveCredential = effectiveDownloadCredential(credential, platform)
+                if (!fetchLinkGuard.isActive(token) || session !== s) return@launchGuarded
+            }
+            // 与下载完全同一份请求头：预览页的图片加载器/播放器都要用它，否则平台 403
+            val headers = buildDownloadHeaders(
+                platform = platform,
+                credential = credential,
+                effectiveCredential = effectiveCredential,
+                link = link,
+                guestCookie = link.guestCookie
+            )
+            if (kind == PreviewKind.TEXT) {
+                PreviewLauncher.openText(
+                    url = link.downloadUrl,
+                    fileName = file.fname,
+                    headers = headers,
+                    title = title
+                )
+            } else {
+                PreviewLauncher.openMedia(
+                    items = listOf(
+                        PreviewMedia(
+                            url = link.downloadUrl,
+                            kind = kind,
+                            title = title,
+                            headers = headers,
+                            isHls = link.isHls
+                        )
+                    ),
+                    title = title
+                )
             }
         }
     }
 
-    /**
-     * 取链 → 请求头这条链路上共用的「已刷新凭证」。
-     *
-     * 夸克/UC 共用 __puus：直链签名绑定取链那一刻的 Cookie，请求头里必须用刷新后的那一份，
-     * 否则 CDN 直接 412/403（AlistGo/alist#830 类缺陷）。[QuarkAccountRepository.refreshIfPrimary]
-     * 只在「传进来的就是主账号那一份」时才刷新（等价于 getFreshCookie），多账号下载轮换到非主账号时
-     * 保留它自己的 Cookie（换成主账号的会让直链与身份配成两个账号）。其余平台凭证不由 __puus 决定，原样返回。
-     */
-    private suspend fun effectiveDownloadCredential(credential: String): String = when (currentPlatform) {
+    private suspend fun effectiveDownloadCredential(
+        credential: String,
+        platform: SharePlatform = currentPlatform
+    ): String = when (platform) {
         SharePlatform.QUARK -> accountRepository.refreshIfPrimary(credential)
         SharePlatform.UC -> ucAccountRepository.refreshIfPrimary(credential)
         else -> credential
@@ -2297,20 +2631,21 @@ class ResolveViewModel(
          * 单文件多源分片（实验性 C2）的备选直链（其他账号的直链 + 该账号凭证）；空 = 单源。
          * 由 [fetchAltLinks] 预取，来自取链弹窗那一次交互，见 [pendingAltLinks]。
          */
-        altLinks: List<Pair<DownloadLink, String>> = emptyList()
+        altLinks: List<Pair<DownloadLink, String>> = emptyList(),
+        platform: SharePlatform = currentPlatform
     ) {
-        val isUC = currentPlatform == SharePlatform.UC
-        val isXunlei = currentPlatform == SharePlatform.XUNLEI
-        val isBaidu = currentPlatform == SharePlatform.BAIDU
-        val isC139 = currentPlatform == SharePlatform.C139
-        val isPan123 = currentPlatform == SharePlatform.PAN123
-        val isPan115 = currentPlatform == SharePlatform.PAN115
-        val isGuangYa = currentPlatform == SharePlatform.GUANGYA
-        val isILanzou = currentPlatform == SharePlatform.ILANZOU
-        val isLanzou = currentPlatform == SharePlatform.LANZOU
-        val isQuark = currentPlatform == SharePlatform.QUARK
+        val isUC = platform == SharePlatform.UC
+        val isXunlei = platform == SharePlatform.XUNLEI
+        val isBaidu = platform == SharePlatform.BAIDU
+        val isC139 = platform == SharePlatform.C139
+        val isPan123 = platform == SharePlatform.PAN123
+        val isPan115 = platform == SharePlatform.PAN115
+        val isGuangYa = platform == SharePlatform.GUANGYA
+        val isILanzou = platform == SharePlatform.ILANZOU
+        val isLanzou = platform == SharePlatform.LANZOU
+        val isQuark = platform == SharePlatform.QUARK
         // 下载来源平台：按平台应用下载线程数设置
-        val platform = when {
+        val dlPlatform = when {
             isXunlei -> DownloadPlatform.XUNLEI
             isUC -> DownloadPlatform.UC
             isBaidu -> DownloadPlatform.BAIDU
@@ -2323,13 +2658,13 @@ class ResolveViewModel(
             else -> DownloadPlatform.QUARK
         }
         // 【关键修复】夸克/UC 共用 __puus：取链与下载必须用同一份已刷新 Cookie（AlistGo/alist#830 类缺陷）
-        val effectiveCredential = effectiveDownloadCredential(credential)
+        val effectiveCredential = effectiveDownloadCredential(credential, platform)
         // 游客直链（夸克/UC 小文件）：只有服务端随取链响应下发的游客态 __pugs，没有登录 Cookie。
         // 夸克缺它 CDN 直接 412；UC 缺它 CDN 403（RequestDeniedByCallback: require login）
         val guestCookie = link.guestCookie
         val isGuestLink = guestCookie.isNotBlank()
         // 请求头组装见 buildDownloadHeaders：下载与在线预览共用同一份规则（避免两处漂移）
-        val headers = buildDownloadHeaders(currentPlatform, credential, effectiveCredential, link, guestCookie)
+        val headers = buildDownloadHeaders(platform, credential, effectiveCredential, link, guestCookie)
         // 夸克直链：原样使用（关闭节点改写/探测，避免消耗直链额度与节点签名 412）
         val effectiveUrl = if (isQuark) {
             QuarkCdn.fastest(link.downloadUrl, if (isGuestLink) guestCookie else effectiveCredential)
@@ -2337,7 +2672,7 @@ class ResolveViewModel(
             link.downloadUrl
         }
         // 入队前先记住「哪个平台的仓库 + 哪份凭证」：下载完成时用户可能已经切到别的分享页
-        val cleanupRepo = currentRepo()
+        val cleanupRepo = currentRepo(platform)
         val cleanupCredential = credential
         // 单文件多源分片（实验性 C2）：备选源 = 其他账号的直链 + 「主源那一套请求头、只换 Cookie」。
         // ★ 受支持的四个平台（夸克 / UC / 迅雷 / 百度）的下载请求头差异只有 Cookie 一项
@@ -2362,7 +2697,7 @@ class ResolveViewModel(
             fileName = fileName,
             headers = headers,
             size = link.size,
-            platform = platform,
+            platform = dlPlatform,
             altSources = altSources
         ) {
             // 下载完成（master 版通过 onComplete 回调）：清理网盘临时转存目录；失败/取消不触发
@@ -2410,14 +2745,24 @@ class ResolveViewModel(
         s: ShareSession,
         dirFid: String,
         credential: String,
-        repo: ShareResolveRepository
+        repo: ShareResolveRepository,
+        token: Long = resolveGuard.activeToken,
+        onErrorRollback: ((String) -> Unit)? = null
     ) {
-        repo.listFiles(s, dirFid, credential)
+        val listResult = repo.listFiles(s, dirFid, credential)
+        listResult.exceptionOrNull()?.let { if (it is kotlinx.coroutines.CancellationException) throw it }
+        if (!resolveGuard.isActive(token) || session !== s) return
+        listResult
             .onSuccess { files ->
                 uiState = ResolveUiState.Detail(s, files)
             }
             .onFailure { e ->
-                uiState = ResolveUiState.Error(e.message ?: AppStrings.get(R.string.rs_file_list_failed))
+                val msg = e.message ?: AppStrings.get(R.string.rs_file_list_failed)
+                if (onErrorRollback != null) {
+                    onErrorRollback(msg)
+                } else {
+                    uiState = ResolveUiState.Error(msg)
+                }
             }
     }
 

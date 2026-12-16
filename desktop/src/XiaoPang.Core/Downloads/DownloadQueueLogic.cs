@@ -2,6 +2,7 @@ namespace XiaoPang.Core.Downloads;
 
 public enum DownloadTaskState
 {
+    Suspended,
     Queued,
     Running,
     Succeeded,

@@ -63,7 +63,7 @@ data class ParsedShare(
  */
 object ShareLinkParser {
 
-    private val urlRegex = Regex("""https?://[^\s]+""")
+    private val urlRegex = Regex("""https?://[A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=%-]+""")
     private val quarkShareIdRegex = Regex("""pan\.quark\.cn/s/([A-Za-z0-9]+)""", RegexOption.IGNORE_CASE)
     private val ucShareIdRegex = Regex("""drive\.uc\.cn/s/([A-Za-z0-9]+)""", RegexOption.IGNORE_CASE)
     private val xunleiShareIdRegex = Regex("""pan\.xunlei\.com/s/([A-Za-z0-9_-]+)""", RegexOption.IGNORE_CASE)
@@ -100,7 +100,7 @@ object ShareLinkParser {
     //   这边管「从链接里抠 shareId」，两边漂移就会出现「认得出却判不是蓝奏」的怪事。
     private val lanzouShareIdRegex =
         Regex(
-            """(?:lanzou[a-z0-9-]*|lan[zs]o[ux]|lanzn)\.(?:com|net|org|cn)/([A-Za-z0-9]+)""",
+            """(?:lanzou[a-z0-9-]*|lan[zs]o[uxv]|lanzn)\.(?:com|net|org|cn)/([A-Za-z0-9]+)""",
             RegexOption.IGNORE_CASE
         )
     // 蓝奏云提取码参数：?pwd= / ?pass= / ?passcode= / ?password=

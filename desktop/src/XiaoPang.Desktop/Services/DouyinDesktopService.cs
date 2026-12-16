@@ -27,6 +27,7 @@ using System.Windows.Media.Imaging;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.Wpf;
 using XiaoPang.Core.Douyin;
+using XiaoPang.Core.Downloads;
 using XiaoPang.Core.Logging;
 using XiaoPang.Core.Network;
 using XiaoPang.Core.Platforms;
@@ -562,8 +563,7 @@ public sealed class DouyinDesktopService
             return filePath;
         }
 
-        var bytes = await DownloadBytesAsync(page.MotionUrl, $"动图预览 第 {page.PageIndex} 页", customHeaders, useProxy, proxyAddress, ct);
-        await File.WriteAllBytesAsync(filePath, bytes, ct);
+        await DownloadFileAsync(page.MotionUrl, filePath, $"动图预览 第 {page.PageIndex} 页", customHeaders, useProxy, proxyAddress, ct, overwriteExisting: true);
         page.LocalMotionFile = filePath;
         return filePath;
     }
@@ -574,12 +574,34 @@ public sealed class DouyinDesktopService
         string rootOutputDir,
         CancellationToken ct = default,
         Action<int, int, DouyinPageItem>? onProgress = null,
-        string? proxyAddress = null)
+        string? proxyAddress = null,
+        PendingDownload? request = null,
+        Action<PendingDownload>? checkpoint = null)
     {
+        if (request is not null) request.GalleryTitle ??= result.Title;
         var prefix = GalleryPlatformMeta.GetKey(result.Platform);
-        var safeTitle = DouyinLinkUtils.SanitizeFileName(result.Title, $"{prefix}_{result.WorkId}");
+        var safeTitle = DouyinLinkUtils.SanitizeFileName(request?.GalleryTitle ?? result.Title, $"{prefix}_{result.WorkId}");
         var postDir = Path.Combine(rootOutputDir, $"{safeTitle}_{result.WorkId}");
         Directory.CreateDirectory(postDir);
+
+        async Task<(string ActualPath, long Length)> SaveOneAsync(string key, string url, string path, string tag)
+        {
+            if (request is not null && request.CompletedAssets.TryGetValue(key, out var previous))
+            {
+                var prevPath = Path.Combine(postDir, previous.FileName);
+                if (await previous.MatchesAsync(prevPath, ct))
+                    return (prevPath, previous.Length);
+            }
+
+            var saved = await DownloadFileAsync(url, path, tag, result.MediaHeaders,
+                result.UseProxyForMedia, proxyAddress, ct);
+            if (request is not null)
+            {
+                request.CompletedAssets[key] = saved;
+                checkpoint?.Invoke(request);
+            }
+            return (Path.Combine(postDir, saved.FileName), saved.Length);
+        }
 
         var orderedPages = pagesToSave.OrderBy(p => p.PageIndex).ToList();
         var savedImages = new List<string>();
@@ -591,41 +613,28 @@ public sealed class DouyinDesktopService
             ct.ThrowIfCancellationRequested();
             onProgress?.Invoke(i + 1, orderedPages.Count, page);
 
-            byte[]? imgBytes = null;
+            long? imageSize = null;
             if (page.HasImage)
             {
                 var ext = DouyinLinkUtils.GuessImageExtension(page.ImageUrl);
                 var imgPath = Path.Combine(postDir, $"{safeTitle}_{page.PageIndex:D2}{ext}");
-                imgBytes = await DownloadBytesAsync(
-                    page.ImageUrl,
-                    $"保存静图 p{page.PageIndex}",
-                    result.MediaHeaders,
-                    result.UseProxyForMedia,
-                    proxyAddress,
-                    ct);
-                await File.WriteAllBytesAsync(imgPath, imgBytes, ct);
-                savedImages.Add(imgPath);
+                var (actualImgPath, imgLen) = await SaveOneAsync($"{page.PageIndex}:image", page.ImageUrl, imgPath, $"保存静图 p{page.PageIndex}");
+                imageSize = imgLen;
+                savedImages.Add(actualImgPath);
             }
 
             if (page.HasMotion)
             {
                 var mp4Path = Path.Combine(postDir, $"{safeTitle}_{page.PageIndex:D2}_motion.mp4");
-                var mp4Bytes = await DownloadBytesAsync(
-                    page.MotionUrl,
-                    $"保存动图 p{page.PageIndex}",
-                    result.MediaHeaders,
-                    result.UseProxyForMedia,
-                    proxyAddress,
-                    ct);
-                await File.WriteAllBytesAsync(mp4Path, mp4Bytes, ct);
-                savedVideos.Add(mp4Path);
-                page.SaveStatus = imgBytes is not null
-                    ? $"✓ 图 {imgBytes.Length / 1024.0:F1} KB + 动图 {DouyinPageItem.FormatBytes(mp4Bytes.Length)}"
-                    : $"✓ 视频 {DouyinPageItem.FormatBytes(mp4Bytes.Length)}";
+                var (actualMp4Path, motionSize) = await SaveOneAsync($"{page.PageIndex}:motion", page.MotionUrl, mp4Path, $"保存动图 p{page.PageIndex}");
+                savedVideos.Add(actualMp4Path);
+                page.SaveStatus = imageSize is not null
+                    ? $"✓ 图 {imageSize.Value / 1024.0:F1} KB + 动图 {DouyinPageItem.FormatBytes(motionSize)}"
+                    : $"✓ 视频 {DouyinPageItem.FormatBytes(motionSize)}";
             }
-            else if (imgBytes is not null)
+            else if (imageSize is not null)
             {
-                page.SaveStatus = $"✓ 已保存 {imgBytes.Length / 1024.0:F1} KB";
+                page.SaveStatus = $"✓ 已保存 {imageSize.Value / 1024.0:F1} KB";
             }
         }
 
@@ -634,13 +643,23 @@ public sealed class DouyinDesktopService
         return new DouyinSaveReport(postDir, savedImages, savedVideos);
     }
 
-    private async Task<byte[]> DownloadBytesAsync(
-        string url,
-        string tag,
-        IReadOnlyDictionary<string, string>? customHeaders,
-        bool useProxy,
-        string? proxyAddress,
-        CancellationToken ct)
+    private Task<byte[]> DownloadBytesAsync(string url, string tag,
+        IReadOnlyDictionary<string, string>? customHeaders, bool useProxy, string? proxyAddress, CancellationToken ct) =>
+        ReadAssetAsync(url, tag, customHeaders, useProxy, proxyAddress, ct,
+            (content, token) => content.ReadAsByteArrayAsync(token));
+
+    private Task<SavedAsset> DownloadFileAsync(string url, string path, string tag,
+        IReadOnlyDictionary<string, string>? customHeaders, bool useProxy, string? proxyAddress, CancellationToken ct,
+        bool overwriteExisting = false) =>
+        ReadAssetAsync(url, tag, customHeaders, useProxy, proxyAddress, ct, async (content, token) =>
+        {
+            await using var stream = await content.ReadAsStreamAsync(token);
+            return await AssetTransfer.SaveAsync(stream, path, content.Headers.ContentLength, token, overwriteExisting);
+        });
+
+    private async Task<T> ReadAssetAsync<T>(string url, string tag,
+        IReadOnlyDictionary<string, string>? customHeaders, bool useProxy, string? proxyAddress, CancellationToken ct,
+        Func<HttpContent, CancellationToken, Task<T>> read)
     {
         using var client = useProxy
             ? MultiPlatformGalleryService.CreatePixivHttpClient(true, proxyAddress)
@@ -660,13 +679,15 @@ public sealed class DouyinDesktopService
         }
 
         _logger.Info(useProxy ? "PROXY/HTTP" : "DIRECT/HTTP", $"{tag} GET {url}");
-        using var resp = await client.SendAsync(req, HttpCompletionOption.ResponseContentRead, ct);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(client.Timeout);
+        using var resp = await client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
         if (!resp.IsSuccessStatusCode)
         {
             throw new HttpRequestException($"请求失败（HTTP {(int)resp.StatusCode}）：{LogSanitizer.SanitizeUrl(url)}");
         }
 
-        return await resp.Content.ReadAsByteArrayAsync(ct);
+        return await read(resp.Content, timeout.Token);
     }
 
     private static async Task<string?> EvaluateWithTimeoutAsync(WebView2 webView, string script, int timeoutMs)

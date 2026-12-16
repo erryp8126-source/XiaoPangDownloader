@@ -223,4 +223,5 @@
     <!-- Default Lanzou share titles -->
     <string name="e2_lanzou_default_share_title">Lanzou Share</string>
     <string name="e2_lanzou_cloud_default_share_title">Lanzou Cloud Share</string>
+    <string name="e2_lanzou_network_error">Lanzou Cloud connection or TLS certificate verification failed. Please check your network and try again.</string>
 </resources>

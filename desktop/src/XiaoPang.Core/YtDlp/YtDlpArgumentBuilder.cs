@@ -2,6 +2,13 @@ namespace XiaoPang.Core.YtDlp;
 
 public static class YtDlpArgumentBuilder
 {
+    private static void AddProxy(List<string> args, string? proxyArg)
+    {
+        // ArgumentList preserves the empty argument yt-dlp uses to disable system proxies.
+        args.Add("--proxy");
+        args.Add(string.IsNullOrWhiteSpace(proxyArg) ? string.Empty : proxyArg);
+    }
+
     public static IReadOnlyList<string> BuildQueryArguments(string videoUrl, string? proxyArg)
     {
         var args = new List<string>
@@ -11,18 +18,9 @@ public static class YtDlpArgumentBuilder
             "--no-warnings",
             "--encoding",
             "utf-8",
-            string.IsNullOrWhiteSpace(proxyArg) ? "--no-proxy" : "--proxy",
         };
 
-        if (!string.IsNullOrWhiteSpace(proxyArg))
-        {
-            args.Add(proxyArg);
-        }
-        else
-        {
-            // "--no-proxy" 占位已加在前面，不需要参数值
-        }
-
+        AddProxy(args, proxyArg);
         args.Add(videoUrl);
         return args;
     }
@@ -53,15 +51,7 @@ public static class YtDlpArgumentBuilder
             args.Add(format.Extension.Equals("webm", StringComparison.OrdinalIgnoreCase) ? "webm" : "mp4");
         }
 
-        if (!string.IsNullOrWhiteSpace(proxyArg))
-        {
-            args.Add("--proxy");
-            args.Add(proxyArg);
-        }
-        else
-        {
-            args.Add("--no-proxy");
-        }
+        AddProxy(args, proxyArg);
 
         args.Add("-o");
         args.Add(outputTemplate);

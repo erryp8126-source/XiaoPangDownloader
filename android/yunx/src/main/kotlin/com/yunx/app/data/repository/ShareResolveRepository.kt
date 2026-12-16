@@ -50,6 +50,18 @@ interface ShareResolveRepository {
         cookie: String
     ): Result<DownloadLink>
 
+    /** 支持为文件夹内的独立加密子项额外传递单文件提取码 [subItemPwd]；默认沿用无子密码链路。 */
+    suspend fun getShareDownloadLink(
+        session: ShareSession,
+        file: ShareFile,
+        cookie: String,
+        subItemPwd: String?
+    ): Result<DownloadLink> = if (subItemPwd.isNullOrBlank()) {
+        getShareDownloadLink(session, file, cookie)
+    } else {
+        getGuestShareDownloadLink(session, file, subItemPwd)
+    }
+
     /**
      * 免转存取链（登录态）：不把分享文件转存到用户网盘，直接用分享凭证换下载直链 ——
      * 少一次「建目录 → 转存 → 轮询」，不在用户网盘留临时目录，也不会撞夸克的转存去重。
@@ -75,6 +87,13 @@ interface ShareResolveRepository {
     ): Result<DownloadLink> = Result.failure(
         IllegalStateException(AppStrings.get(R.string.er_guest_download_unsupported))
     )
+
+    /** 未登录（游客）取链，并可选携带当前子文件自身的独立提取码 [subItemPwd]。 */
+    suspend fun getGuestShareDownloadLink(
+        session: ShareSession,
+        file: ShareFile,
+        subItemPwd: String?
+    ): Result<DownloadLink> = getGuestShareDownloadLink(session, file)
 
     /**
      * 下载完成后清理临时转存目录（夸克实现删除 tr_* 子目录；其它平台默认空实现）。

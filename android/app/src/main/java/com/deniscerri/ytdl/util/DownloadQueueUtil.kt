@@ -48,7 +48,7 @@ class DownloadQueueUtil(private val context: Context) {
             File(FileUtil.getDownloadArchivePath(context)).useLines { it.toList() }
         }
             .getOrElse { listOf() }
-            .map { it.split(" ")[1] }
+            .mapNotNull { line -> line.trim().split(Regex("\\s+")).getOrNull(1) }
 
         val checkDuplicate = sharedPreferences.getString("prevent_duplicate_downloads", "")!!
         val activeAndQueuedDownloads = withContext(Dispatchers.IO){
@@ -76,7 +76,19 @@ class DownloadQueueUtil(private val context: Context) {
             if (checkDuplicate.isNotEmpty() && !ignoreDuplicates){
                 when(checkDuplicate){
                     "download_archive" -> {
-                        if (downloadArchive.any { d -> it.url.contains(d) }){
+                        val formatUrls = buildList {
+                            add(it.format.url)
+                            it.allFormats.forEach { f -> add(f.url) }
+                        }
+                        if (MediaDuplicateIdentity.matchesArchive(
+                                url = it.url,
+                                thumb = it.thumb,
+                                formatUrls = formatUrls,
+                                playlistIndex = it.playlistIndex,
+                                command = it.extraCommands,
+                                archiveTokens = downloadArchive
+                            )
+                        ){
                             isDuplicate = true
                             if (it.id == 0L){
                                 val id = runBlocking {
@@ -90,7 +102,9 @@ class DownloadQueueUtil(private val context: Context) {
                         }
                     }
                     "url_type" -> {
-                        val existingDownload = activeAndQueuedDownloads.firstOrNull { a -> a.type == it.type && a.url == it.url  }
+                        val existingDownload = activeAndQueuedDownloads.firstOrNull { a ->
+                            MediaDuplicateIdentity.matchesDownloads(it, a)
+                        }
                         if (existingDownload != null){
                             isDuplicate = true
                             if (it.id == 0L){
@@ -104,12 +118,15 @@ class DownloadQueueUtil(private val context: Context) {
                             existingItemIDs.add(AlreadyExistsIDs(it.id,null))
                         }else{
                             //check if downloaded and file exists
+                            val queryUrls = MediaDuplicateIdentity.equivalentHistoryQueryUrls(it.url)
                             val history = withContext(Dispatchers.IO){
-                                historyRepository.getAllByURL(it.url).filter { item -> item.downloadPath.any { path -> FileUtil.exists(path) } }
+                                queryUrls.flatMap { qUrl -> historyRepository.getAllByURL(qUrl) }
+                                    .distinctBy { h -> h.id }
+                                    .filter { item -> item.downloadPath.any { path -> FileUtil.exists(path) } }
                             }
 
-                            val existingHistoryItem = history.firstOrNull {
-                                    h -> h.type == it.type
+                            val existingHistoryItem = history.firstOrNull { h ->
+                                MediaDuplicateIdentity.matchesDownloadAndHistory(it, h)
                             }
 
                             if (existingHistoryItem != null){
@@ -130,6 +147,7 @@ class DownloadQueueUtil(private val context: Context) {
                         val currentCommand = ytdlpUtil.buildYTDLRequest(it)
                         val parsedCurrentCommand = ytdlpUtil.parseYTDLRequestString(currentCommand)
                         val existingDownload = activeAndQueuedDownloads.firstOrNull{d ->
+                            if (!MediaDuplicateIdentity.matchesDownloads(it, d)) return@firstOrNull false
                             val normalized = d.copy(
                                 id = 0,
                                 logID = null,
@@ -152,12 +170,16 @@ class DownloadQueueUtil(private val context: Context) {
                             existingItemIDs.add(AlreadyExistsIDs(it.id, null))
                         }else{
                             //check if downloaded and file exists
+                            val queryUrls = MediaDuplicateIdentity.equivalentHistoryQueryUrls(it.url)
                             val history = withContext(Dispatchers.IO){
-                                historyRepository.getAllByURL(it.url).filter { item -> item.downloadPath.any { path -> FileUtil.exists(path) } }
+                                queryUrls.flatMap { qUrl -> historyRepository.getAllByURL(qUrl) }
+                                    .distinctBy { h -> h.id }
+                                    .filter { item -> item.downloadPath.any { path -> FileUtil.exists(path) } }
                             }
 
-                            val existingHistoryItem = history.firstOrNull {
-                                    h -> MetadataTag.normalizeForComparison(h.command).replace("(-P \"(.*?)\")|(--trim-filenames \"(.*?)\")".toRegex(), "") == MetadataTag.normalizeForComparison(parsedCurrentCommand).replace("(-P \"(.*?)\")|(--trim-filenames \"(.*?)\")".toRegex(), "")
+                            val existingHistoryItem = history.firstOrNull { h ->
+                                MediaDuplicateIdentity.matchesDownloadAndHistory(it, h) &&
+                                    MetadataTag.normalizeForComparison(h.command).replace("(-P \"(.*?)\")|(--trim-filenames \"(.*?)\")".toRegex(), "") == MetadataTag.normalizeForComparison(parsedCurrentCommand).replace("(-P \"(.*?)\")|(--trim-filenames \"(.*?)\")".toRegex(), "")
                             }
 
                             if (existingHistoryItem != null){

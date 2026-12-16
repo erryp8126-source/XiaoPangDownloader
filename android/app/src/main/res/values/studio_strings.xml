@@ -16,7 +16,7 @@
     <string name="studio_video">Video</string>
     <string name="studio_audio">Audio only</string>
     <string name="studio_start">Start download</string>
-    <string name="studio_continue">Preview and download options</string>
+    <string name="studio_continue">Preview</string>
     <string name="studio_queued">Added to your download queue</string>
     <string name="studio_queue_error">Could not add this download. Please try again.</string>
     <string name="studio_invalid">Paste a complete link or cloud share code.</string>
@@ -31,8 +31,8 @@
     <string name="studio_advanced">Search and batch tools</string>
     <string name="studio_clear_link">Clear</string>
     <string name="studio_link_fallback">Media link</string>
-    <string name="studio_parse_yunx_video">Parse video with YunX</string>
-    <string name="studio_parse_yunx_disk">Parse cloud share with YunX</string>
+    <string name="studio_parse_yunx_video">View video</string>
+    <string name="studio_parse_yunx_disk">View files</string>
     <string name="studio_prefer_yunx_video">Prefer YunX for supported video platforms</string>
     <string name="studio_prefer_yunx_video_summary">YunX connects directly. Turn this off to send these video links to yt-dlp, which uses the proxy you configure. Cloud shares still use YunX.</string>
     <string name="studio_wallpaper_colors">Wallpaper colors</string>
@@ -40,7 +40,7 @@
     <string name="studio_paste_and_parse">Paste and parse · %1$s</string>
     <string name="studio_cloud_clip">Cloud share code</string>
     <string name="studio_magnet_clip">Magnet link</string>
-    <string name="studio_download_magnet_yunx">Download magnet with YunX</string>
+    <string name="studio_download_magnet_yunx">Open magnet link</string>
     <string name="studio_yunx">YunX</string>
     <string name="studio_yunx_description">Cloud drives, domestic video, accounts and YunX settings</string>
     <string name="studio_dismiss_clipboard">Dismiss clipboard suggestion</string>
@@ -168,4 +168,19 @@
     <string name="studio_multi_all_queued_skipped">Queued %1$d items, skipped %2$d existing</string>
     <string name="studio_multi_all_skipped">All %1$d items are already queued or downloaded</string>
     <string name="studio_multi_all_partial_failed">Queued %1$d, skipped %2$d, failed %3$d</string>
+    <string name="studio_fav_title">Favorites</string>
+    <string name="studio_fav_search">Search by name or site</string>
+    <string name="studio_fav_add">Save current link</string>
+    <string name="studio_fav_saved">Saved · Edit</string>
+    <string name="studio_fav_name">Optional name</string>
+    <string name="studio_fav_edit">Edit favorite</string>
+    <string name="studio_fav_save">Save</string>
+    <string name="studio_fav_remove">Remove</string>
+    <string name="studio_fav_confirm">Remove from favorites?</string>
+    <string name="studio_fav_empty">Paste a link on the home screen to save it here. Favorites are encrypted on this device.</string>
+    <string name="studio_fav_no_match">No matching favorites</string>
+    <string name="studio_fav_error">Could not access favorites. Please try again.</string>
+    <string name="studio_parse_network_error">Could not connect</string>
+    <string name="studio_parse_proxy_failed">Cannot reach the local proxy on port %1$d. Start your proxy app or check its HTTP or mixed port.</string>
+    <string name="studio_sponsorblock_skipped_notice">Could not reach SponsorBlock API; downloaded without applying SponsorBlock segments.</string>
 </resources>

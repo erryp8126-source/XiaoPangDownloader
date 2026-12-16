@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+ * YunX (云析) - A network drive share-link parser and high-speed downloader for Android.
+ * Copyright (C) 2026 CYQawa
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU Affero General Public License for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ -->
+<resources>
+    <string name="yunx_integrity_a_asset_decl" translatable="false" formatted="false">声明.txt</string>
+    <string name="yunx_integrity_a_asset_decl_md5" translatable="false" formatted="false">a6cbdf1e8f7b255b9ef092530adff7c6</string>
+    <string name="yunx_integrity_a_asset_decl_text" translatable="false" formatted="false">禁止将此APP用于违法用途</string>
+    <string name="yunx_integrity_p_cloudinject" translatable="false" formatted="false">com.cloudinject</string>
+    <string name="yunx_integrity_p_sadfxg" translatable="false" formatted="false">com.sadfxg</string>
+    <string name="yunx_integrity_p_px" translatable="false" formatted="false">com.px</string>
+    <string name="yunx_integrity_p_helper" translatable="false" formatted="false">model.tools.test.helper</string>
+    <string name="yunx_integrity_p_fasfg" translatable="false" formatted="false">fasfg</string>
+    <string name="yunx_integrity_p_mgcsq" translatable="false" formatted="false">mgCSQ</string>
+    <string name="yunx_integrity_p_nativelib" translatable="false" formatted="false">libtoolChecker</string>
+    <string name="yunx_integrity_p_spoof" translatable="false" formatted="false">SignatureSpoof</string>
+    <string name="yunx_integrity_p_killpm" translatable="false" formatted="false">killPM</string>
+    <string name="yunx_integrity_p_killpath" translatable="false" formatted="false">killPath</string>
+    <string name="yunx_integrity_p_yunxapp" translatable="false" formatted="false">com.yunx.app.YunXApp</string>
+    <string name="yunx_integrity_p_mainact" translatable="false" formatted="false">com.yunx.app.MainActivity</string>
+    <string name="yunx_integrity_p_mainact2" translatable="false" formatted="false">MainActivityIcon2</string>
+    <string name="yunx_integrity_p_kami" translatable="false" formatted="false">卡密</string>
+    <string name="yunx_integrity_p_activate" translatable="false" formatted="false">激活</string>
+    <string name="yunx_integrity_p_larkap" translatable="false" formatted="false">larkap.apk</string>
+    <string name="yunx_integrity_p_plugin" translatable="false" formatted="false">plugin.apk</string>
+    <string name="yunx_integrity_p_larkinject" translatable="false" formatted="false">com.lark.injector</string>
+    <string name="yunx_integrity_p_larkshadow" translatable="false" formatted="false">com.lark.shadow</string>
+    <string name="yunx_integrity_p_larkdevcode" translatable="false" formatted="false">lark_device_code</string>
+    <string name="yunx_integrity_p_larkshadowauth" translatable="false" formatted="false">larkshadow</string>
+    <string name="yunx_integrity_p_larkinject_path" translatable="false" formatted="false">com/lark/injector</string>
+    <string name="yunx_integrity_p_larkshadow_path" translatable="false" formatted="false">com/lark/shadow</string>
+    <string name="yunx_integrity_p_boot_flag" translatable="false" formatted="false">ys_boot</string>
+    <string name="yunx_integrity_p_notice_flag" translatable="false" formatted="false">ys_notice_ack</string>
+    <string name="yunx_integrity_d_title" translatable="false" formatted="false">安全提示</string>
+    <string name="yunx_integrity_d_body" translatable="false" formatted="false">本应用完全免费，开源地址：https://github.com/CYQawa/YunX。若您从非官方渠道获取并被要求付费，说明您下载了被篡改的版本，请立即卸载。</string>
+    <string name="yunx_integrity_d_btn" translatable="false" formatted="false">我知道了</string>
+    <string name="yunx_integrity_d_verifying" translatable="false" formatted="false">正在验证应用完整性…</string>
+    <string name="yunx_integrity_d_countdown" translatable="false" formatted="false">%d 秒后可关闭</string>
+    <string name="yunx_integrity_d_official" translatable="false" formatted="false">官方开源版</string>
+    <string name="yunx_integrity_d_url" translatable="false" formatted="false">https://github.com/CYQawa/YunX</string>
+    <string name="yunx_integrity_d_copied" translatable="false" formatted="false">已复制</string>
+    <string name="yunx_integrity_d_copy" translatable="false" formatted="false">复制链接</string>
+</resources>

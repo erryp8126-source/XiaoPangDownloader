@@ -34,10 +34,12 @@ public partial class MainWindow : Window
     private readonly MultiPlatformGalleryService _multiPlatformService;
     private readonly YtDlpDesktopService _ytDlpService;
     private readonly string _settingsPath;
-    private readonly AppSettings _settings;
+    private AppSettings _settings;
     private readonly string _historyPath;
     private readonly ObservableCollection<DownloadQueueJob> _queueJobs = new();
     private readonly ObservableCollection<DownloadHistoryEntry> _historyEntries = new();
+    private readonly string _dataRoot;
+    private readonly PendingDownloadStore _pendingStore;
     private readonly Queue<DownloadQueueJob> _pendingQueue = new();
     private readonly ObservableCollection<DouyinPageItem> _douyinPages = new();
     private readonly ObservableCollection<YtDlpFormatOption> _ytFormats = new();
@@ -60,6 +62,9 @@ public partial class MainWindow : Window
     private bool _isInitializing = true;
     private bool _isBusy;
     private bool _isProcessingQueue;
+    private bool _exitAfterStop;
+    private CancellationTokenSource? _activeDownload;
+    private CancellationToken QueueToken => _activeDownload?.Token ?? CancellationToken.None;
     private bool _isMotionPlaying;
     private bool _isSeekingMotion;
     private TimeSpan? _motionDuration;
@@ -67,21 +72,30 @@ public partial class MainWindow : Window
     private AppPageState _pageState = AppPageState.Home;
     private PreviewViewMode _requestedViewMode = PreviewViewMode.SideBySide;
 
-    public MainWindow()
+    public MainWindow() : this(LocalLibrary.Root) { }
+
+    internal MainWindow(string dataRoot)
     {
         InitializeComponent();
-
+        _dataRoot = dataRoot;
+        _pendingStore = new PendingDownloadStore(Path.Combine(dataRoot, "pending"));
         _logger = new AppLogger();
+        try { LocalLibrary.Initialize(dataRoot, Path.Combine(AppContext.BaseDirectory, "data")); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            _logger.Warn("MIGRATION", e.Message);
+            Loaded += (_, _) => ShowToast("warn", "旧版数据未完整迁移，请在设置中重新导入。", null);
+        }
         _logger.LineLogged += OnLineLogged;
 
         _douyinService = new DouyinDesktopService(_logger);
         _multiPlatformService = new MultiPlatformGalleryService(_logger);
         _ytDlpService = new YtDlpDesktopService(_logger);
 
-        _settingsPath = Path.Combine(AppContext.BaseDirectory, "data", "settings.json");
+        _settingsPath = Path.Combine(dataRoot, "settings.json");
         _settings = AppSettingsStore.Load(_settingsPath);
 
-        _historyPath = Path.Combine(AppContext.BaseDirectory, "data", "history.json");
+        _historyPath = Path.Combine(dataRoot, "history.json");
         foreach (var entry in DownloadHistoryStore.Load(_historyPath))
         {
             _historyEntries.Add(entry);
@@ -131,7 +145,15 @@ public partial class MainWindow : Window
 
         Loaded += OnWindowLoaded;
         Activated += (_, _) => CheckClipboardForSuggestion();
+        Closing += OnWindowClosing;
         Closed += OnWindowClosed;
+        AllowDrop = true;
+        PreviewDragOver += (_, e) =>
+        {
+            e.Effects = CanAcceptLink(e) ? DragDropEffects.Copy : DragDropEffects.None;
+            e.Handled = true;
+        };
+        PreviewDrop += OnLinkDrop;
     }
 
     private async void OnWindowLoaded(object sender, RoutedEventArgs e)
@@ -147,6 +169,35 @@ public partial class MainWindow : Window
         if (args.Contains("--verify-e2e", StringComparer.OrdinalIgnoreCase))
         {
             await RunAutomatedEndToEndVerificationAsync(args);
+            return;
+        }
+        LoadPendingJobs();
+    }
+
+    private void LoadPendingJobs()
+    {
+        try
+        {
+            foreach (var request in _pendingStore.Load(e => _logger.Warn("QUEUE", e.Message)))
+            {
+                if (_queueJobs.Any(job => job.Request.Id == request.Id)) continue;
+                _queueJobs.Insert(0, new DownloadQueueJob
+                {
+                    Request = request,
+                    State = DownloadTaskState.Suspended,
+                    StatusText = request.Summary + " · 上次未完成",
+                    ExecuteAsync = report => ResumeDownloadAsync(request, report)
+                });
+            }
+            RefreshQueueAndHistoryChrome();
+            var count = _queueJobs.Count(job => job.State == DownloadTaskState.Suspended);
+            if (count > 0)
+                ShowToast("warn", $"有 {count} 个任务待恢复", null, "查看任务",
+                    () => QueueOverlay.Visibility = Visibility.Visible);
+        }
+        catch (IOException error)
+        {
+            _logger.Warn("QUEUE", error.Message);
         }
     }
 
@@ -181,10 +232,19 @@ public partial class MainWindow : Window
             hostPort = ExtractHttpProxyHostPort(_envStatus.SystemProxyServer);
         }
 
-        YtProxyEnabledBox.IsChecked = _settings.YtDlpProxyEnabled;
-        YtProxyAddressBox.Text = AppSettings.ResolveEffectiveProxyAddress(_settings, _envStatus.SystemProxyEnabled, hostPort);
+        var wasInitializing = _isInitializing;
+        _isInitializing = true;
+        try
+        {
+            YtProxyEnabledBox.IsChecked = _settings.YtDlpProxyEnabled;
+            YtProxyAddressBox.Text = AppSettings.ResolveEffectiveProxyAddress(_settings, _envStatus.SystemProxyEnabled, hostPort);
 
-        UpdateSaveDirLabels();
+            UpdateSaveDirLabels();
+        }
+        finally
+        {
+            _isInitializing = wasInitializing;
+        }
         _logger.Info(
             "ENV",
             $"WebView2={_envStatus.WebView2VersionOrHint} | yt-dlp={_envStatus.YtDlpPath ?? "<missing>"} | " +
@@ -323,7 +383,7 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
-            ShowToast("error", $"读取剪贴板失败：{ex.Message}", null);
+            ShowFailure(ex);
         }
     }
 
@@ -360,6 +420,18 @@ public partial class MainWindow : Window
         }
         _pendingClipboardSuggestion = null;
         ClipboardBanner.Visibility = Visibility.Collapsed;
+    }
+
+    private bool CanAcceptLink(DragEventArgs e) =>
+        !_isBusy && SettingsOverlay.Visibility != Visibility.Visible && QueueOverlay.Visibility != Visibility.Visible
+        && e.Data.GetData(DataFormats.UnicodeText) is string text && DouyinLinkUtils.ExtractFirstUrl(text) != null;
+
+    private async void OnLinkDrop(object sender, DragEventArgs e)
+    {
+        e.Handled = true;
+        if (!CanAcceptLink(e)) return;
+        LinkInputBox.Text = (string)e.Data.GetData(DataFormats.UnicodeText);
+        await StartParseInputAsync(LinkInputBox.Text);
     }
 
     private async Task StartParseInputAsync(string input)
@@ -422,7 +494,7 @@ public partial class MainWindow : Window
         catch (Exception ex)
         {
             _logger.Error("DIRECT/WV2", $"抖音解析失败：{ex.Message}");
-            ShowToast("error", $"解析失败：{ex.Message}", null);
+            ShowFailure(ex);
             return null;
         }
         finally
@@ -449,7 +521,7 @@ public partial class MainWindow : Window
         catch (Exception ex)
         {
             _logger.Error("GALLERY/PARSE", $"{platformName}解析失败：{ex.Message}");
-            ShowToast("error", $"{platformName}解析失败：{ex.Message}", null);
+            ShowFailure(ex);
             return null;
         }
         finally
@@ -488,6 +560,7 @@ public partial class MainWindow : Window
     private async Task PopulateGalleryResultAsync(DouyinParseResult result, string inputUrl)
     {
         _currentDouyinResult = result;
+        SaveBoth.IsChecked = true;
         _currentDouyinInputUrl = inputUrl;
         _previewCts = new CancellationTokenSource();
         var ct = _previewCts.Token;
@@ -518,7 +591,7 @@ public partial class MainWindow : Window
         {
             if (existingPageSet.Contains(p.PageIndex))
             {
-                p.SaveStatus = "✓ 已在历史中";
+                p.SaveStatus = "有保存记录";
             }
             _douyinPages.Add(p);
         }
@@ -696,6 +769,48 @@ public partial class MainWindow : Window
         }
     }
 
+    private void ShowYtFormats(YtDlpVideoInfo info, bool useProxy)
+    {
+        _currentYtInfo = info;
+
+        YtTitleText.Text = info.Title;
+        var durText = info.DurationSeconds is { } sec ? $"{TimeSpan.FromSeconds(sec):mm\\:ss}" : "未知时长";
+        var uploader = string.IsNullOrWhiteSpace(info.Uploader) ? "未知作者" : info.Uploader;
+        YtMetaText.Text = $"{uploader} · {durText} · 共 {info.Formats.Count} 档可用画质";
+        YtProxyBadgeText.Text = useProxy ? $"· 走代理 {YtProxyAddressBox.Text.Trim()}" : "· 直连";
+
+        foreach (var f in info.Formats)
+        {
+            _ytFormats.Add(f);
+        }
+
+        _recommendedYtFormat = YtDlpRecommendationPicker.SelectRecommendedFormat(
+            info.Formats,
+            _envStatus.FfmpegPath is not null);
+
+        var available = _recommendedYtFormat is not null;
+        ToggleMoreFormatsButton.Visibility = available ? Visibility.Visible : Visibility.Collapsed;
+        YtRecommendedBadge.Visibility = ToggleMoreFormatsButton.Visibility;
+        YtDownloadButton.IsEnabled = available;
+        if (_recommendedYtFormat is not null)
+        {
+            YtFormatsList.SelectedItem = _recommendedYtFormat;
+            YtRecommendedLabel.Text = YtDlpRecommendationPicker.FormatRecommendedTitle(_recommendedYtFormat);
+            YtRecommendedDetail.Text = $"{_recommendedYtFormat.MergeDisplay} · {_recommendedYtFormat.CodecSummary}";
+            YtDownloadButton.Content = YtDlpRecommendationPicker.FormatDownloadButtonLabel(_recommendedYtFormat, isRecommended: true);
+            YtProgressText.Text = "已自动选定推荐画质，点击右侧即可保存，或展开切换其它清晰度。";
+        }
+        else
+        {
+            YtRecommendedLabel.Text = "未找到可下载格式";
+            YtRecommendedDetail.Text = string.Empty;
+            YtDownloadButton.Content = "暂无可用画质";
+            YtProgressText.Text = "请检查链接或登录状态后重试。";
+        }
+
+        SwitchPageState(AppPageState.VideoResult);
+    }
+
     private async Task<YtDlpVideoInfo?> ExecuteYtDlpQueryAsync(string url)
     {
         if (_envStatus.YtDlpPath is null)
@@ -719,45 +834,13 @@ public partial class MainWindow : Window
 
             var useProxy = YtProxyEnabledBox.IsChecked == true;
             var info = await _ytDlpService.QueryFormatsAsync(url, useProxy, YtProxyAddressBox.Text, _envStatus.YtDlpPath);
-            _currentYtInfo = info;
-
-            YtTitleText.Text = info.Title;
-            var durText = info.DurationSeconds is { } sec ? $"{TimeSpan.FromSeconds(sec):mm\\:ss}" : "未知时长";
-            var uploader = string.IsNullOrWhiteSpace(info.Uploader) ? "未知作者" : info.Uploader;
-            YtMetaText.Text = $"{uploader} · {durText} · 共 {info.Formats.Count} 档可用画质";
-            YtProxyBadgeText.Text = useProxy ? $"· 走代理 {YtProxyAddressBox.Text.Trim()}" : "· 直连";
-
-            foreach (var f in info.Formats)
-            {
-                _ytFormats.Add(f);
-            }
-
-            _recommendedYtFormat = YtDlpRecommendationPicker.SelectRecommendedFormat(
-                info.Formats,
-                _envStatus.FfmpegPath is not null);
-
-            if (_recommendedYtFormat is not null)
-            {
-                YtFormatsList.SelectedItem = _recommendedYtFormat;
-                YtRecommendedLabel.Text = YtDlpRecommendationPicker.FormatRecommendedTitle(_recommendedYtFormat);
-                YtRecommendedDetail.Text = $"{_recommendedYtFormat.MergeDisplay} · {_recommendedYtFormat.CodecSummary}";
-                YtDownloadButton.Content = YtDlpRecommendationPicker.FormatDownloadButtonLabel(_recommendedYtFormat, isRecommended: true);
-                YtDownloadButton.IsEnabled = true;
-            }
-            else
-            {
-                YtRecommendedLabel.Text = "未找到可下载格式";
-                YtRecommendedDetail.Text = string.Empty;
-            }
-
-            YtProgressText.Text = "已自动选定推荐画质，点击右侧即可保存，或展开切换其它清晰度。";
-            SwitchPageState(AppPageState.VideoResult);
+            ShowYtFormats(info, useProxy);
             return info;
         }
         catch (Exception ex)
         {
             _logger.Error("PROXY/YTDLP", ex.Message);
-            ShowToast("error", $"视频查询失败：{ex.Message}", null);
+            ShowFailure(ex);
             return null;
         }
         finally
@@ -816,7 +899,7 @@ public partial class MainWindow : Window
         if (!forceOverwrite)
         {
             var (isDup, existingFile, existingDir) = DownloadDuplicateChecker.CheckYtDlpVideo(
-                info.Id,
+                VideoIdentity.Source(url),
                 selected.FormatSelector,
                 _historyEntries,
                 File.Exists);
@@ -833,61 +916,17 @@ public partial class MainWindow : Window
             }
         }
 
-        var ytOutDir = Path.Combine(_saveRootDir, "yt-dlp");
-        var useProxy = YtProxyEnabledBox.IsChecked == true;
-        var proxyAddr = YtProxyAddressBox.Text.Trim();
-        var ytDlpPath = _envStatus.YtDlpPath;
-        var ffmpegPath = _envStatus.FfmpegPath;
-
+        var request = new PendingDownload(
+            string.IsNullOrWhiteSpace(info.Title) ? info.Id : info.Title, selected.DisplayLabel,
+            url, info.Id, _saveRootDir, null, [], selected);
         var job = new DownloadQueueJob
         {
-            Platform = "视频",
-            Title = string.IsNullOrWhiteSpace(info.Title) ? info.Id : info.Title,
-            Summary = selected.DisplayLabel,
+            Request = request,
             StatusText = "排队等待下载…",
-            ExecuteAsync = async reportStatus =>
-            {
-                reportStatus($"正在下载：{selected.DisplayLabel}");
-                var file = await _ytDlpService.DownloadFormatAsync(
-                    url,
-                    selected,
-                    ytOutDir,
-                    useProxy,
-                    proxyAddr,
-                    ytDlpPath,
-                    ffmpegPath,
-                    line => Dispatcher.BeginInvoke(() =>
-                    {
-                        reportStatus(line);
-                        if (_currentYtUrl == url)
-                        {
-                            YtProgressText.Text = line;
-                        }
-                    }));
-
-                var outFolder = Path.GetDirectoryName(file) ?? ytOutDir;
-                if (_currentYtUrl == url)
-                {
-                    YtProgressText.Text = $"已保存：{file}";
-                }
-
-                var itemKey = DownloadHistoryEntry.BuildYtDlpItemKey(info.Id, selected.FormatSelector);
-                return new DownloadHistoryEntry
-                {
-                    Key = itemKey,
-                    Platform = "视频",
-                    Title = string.IsNullOrWhiteSpace(info.Title) ? info.Id : info.Title,
-                    SourceUrl = url,
-                    Summary = selected.DisplayLabel,
-                    OutputDirectory = outFolder,
-                    OutputFiles = new List<string> { file },
-                    ItemKeys = new List<string> { itemKey },
-                    CompletedAtUtc = DateTimeOffset.UtcNow
-                };
-            }
+            ExecuteAsync = report => DownloadVideoAsync(request, report)
         };
 
-        EnqueueDownloadJob(job);
+        if (!EnqueueDownloadJob(job)) return;
         ShowToast("success", $"已加入下载队列：{job.Title}（{selected.DisplayLabel}）", null);
     }
 
@@ -923,8 +962,8 @@ public partial class MainWindow : Window
         catch (Exception ex)
         {
             _logger.Error("PROXY/YTDLP", ex.Message);
-            YtProgressText.Text = $"下载失败：{ex.Message}";
-            ShowToast("error", $"下载失败：{ex.Message}", null);
+            YtProgressText.Text = DownloadFeedback.Describe(ex);
+            ShowFailure(ex);
             return null;
         }
         finally
@@ -938,7 +977,8 @@ public partial class MainWindow : Window
     private void OnDouyinSaveSelectedClick(object sender, RoutedEventArgs e)
     {
         if (_isBusy || _currentDouyinResult is null) return;
-        var selected = _douyinPages.Where(p => p.IsSelected).ToList();
+        var selected = _douyinPages.Where(p => p.IsSelected).Select(SelectedAssets)
+            .Where(p => p.HasImage || p.HasMotion).ToList();
         if (selected.Count == 0)
         {
             ShowToast("warn", "请先勾选至少一页再保存。", null);
@@ -960,81 +1000,53 @@ public partial class MainWindow : Window
         var platformName = GalleryPlatformMeta.GetDisplayName(result.Platform);
         var sourceUrl = _currentDouyinInputUrl;
         var saveRoot = _saveRootDir;
-        var proxyAddr = YtProxyAddressBox.Text.Trim();
-        var dup = DownloadDuplicateChecker.CheckMediaPages(
-            platformKey,
-            result.WorkId,
-            selected.Select(p => p.PageIndex).ToList(),
-            _historyEntries,
-            File.Exists);
-
-        var decision = DownloadQueueLogic.ResolveEnqueueDecision(dup.HasDuplicates, dup.AllDuplicates, forceOverwrite);
-        if (decision == EnqueueDecision.BlockAllDuplicate)
+        var pagesToSave = new List<DouyinPageItem>();
+        string? existingDir = null;
+        int skipped = 0;
+        foreach (var page in selected)
         {
-            ShowToast(
-                "warn",
-                $"所选{dup.FormatDuplicatePagesText()}已保存过",
-                dup.ExistingOutputDirectory,
-                "仍重新保存",
-                () => EnqueueDouyinSave(selected, forceOverwrite: true));
+            var key = DownloadHistoryEntry.BuildMediaItemKey(platformKey, result.WorkId, page.PageIndex);
+            string Filter(string url, bool motion)
+            {
+                if (forceOverwrite || string.IsNullOrWhiteSpace(url) ||
+                    !DownloadDuplicateChecker.HasAsset(_historyEntries, key, page.PageIndex, motion, File.Exists, out var folder))
+                    return url;
+                existingDir ??= folder;
+                skipped++;
+                return "";
+            }
+            var fresh = new DouyinPageItem(page.PageIndex, Filter(page.ImageUrl, false), Filter(page.MotionUrl, true));
+            if (fresh.HasImage || fresh.HasMotion) pagesToSave.Add(fresh);
+        }
+        void Redownload()
+        {
+            if (ReferenceEquals(result, _currentDouyinResult)) EnqueueDouyinSave(selected, true);
+            else ShowToast("warn", "作品已切换，请重新选择要保存的文件。", null);
+        }
+        if (pagesToSave.Count == 0)
+        {
+            ShowToast("warn", "所选文件已保存过", existingDir, "仍重新保存", Redownload);
             return;
         }
-
-        IReadOnlyList<DouyinPageItem> pagesToSave = decision == EnqueueDecision.SkipDuplicatesOnly
-            ? selected.Where(p => dup.NewPages.Contains(p.PageIndex)).ToList()
-            : selected.ToList();
-
-        var counts = DouyinSelectionSummary.Compute(pagesToSave.Select(p => (true, p.HasMotion)));
+        var counts = DouyinSelectionSummary.Compute(pagesToSave.Select(p => (true, p.HasImage, p.HasMotion)));
         var postTitle = string.IsNullOrWhiteSpace(result.Title) ? $"作品 {result.WorkId}" : result.Title;
         var summaryText = DouyinSelectionSummary.FormatSelectedBreakdown(counts);
 
+        var request = new PendingDownload(postTitle, summaryText, sourceUrl, result.WorkId, saveRoot,
+            result.Platform, pagesToSave.Select(p => new PageChoice(p.PageIndex, p.HasImage, p.HasMotion)).ToArray(), null);
         var job = new DownloadQueueJob
         {
-            Platform = platformName,
-            Title = postTitle,
-            Summary = summaryText,
+            Request = request,
             StatusText = $"排队保存 {pagesToSave.Count} 页…",
-            ExecuteAsync = async reportStatus =>
-            {
-                var report = await _douyinService.SavePagesAsync(
-                    result,
-                    pagesToSave,
-                    saveRoot,
-                    CancellationToken.None,
-                    (idx, total, _) => Dispatcher.BeginInvoke(() => reportStatus($"正在保存第 {idx}/{total} 页…")),
-                    proxyAddr);
-
-                var videoPart = report.SavedVideoFiles.Count > 0 ? $" + {report.SavedVideoFiles.Count} 个动图 MP4" : string.Empty;
-                var savedSummary = $"{report.SavedImageFiles.Count} 张原图{videoPart}";
-                var files = new List<string>(report.SavedImageFiles.Count + report.SavedVideoFiles.Count);
-                files.AddRange(report.SavedImageFiles);
-                files.AddRange(report.SavedVideoFiles);
-
-                return new DownloadHistoryEntry
-                {
-                    Key = $"{platformKey}:{result.WorkId}",
-                    Platform = platformName,
-                    Title = postTitle,
-                    SourceUrl = sourceUrl,
-                    Summary = savedSummary,
-                    OutputDirectory = report.OutputDirectory,
-                    OutputFiles = files,
-                    ItemKeys = pagesToSave.Select(p => DownloadHistoryEntry.BuildMediaItemKey(platformKey, result.WorkId, p.PageIndex)).ToList(),
-                    CompletedAtUtc = DateTimeOffset.UtcNow
-                };
-            }
+            ExecuteAsync = report => SaveGalleryAsync(request, result, pagesToSave, report)
         };
 
-        EnqueueDownloadJob(job);
+        if (!EnqueueDownloadJob(job)) return;
 
-        if (decision == EnqueueDecision.SkipDuplicatesOnly)
+        if (skipped > 0)
         {
-            ShowToast(
-                "warn",
-                $"已跳过重复的{dup.FormatDuplicatePagesText()}，已加入队列保存其余 {pagesToSave.Count} 页",
-                null,
-                "全部重下",
-                () => EnqueueDouyinSave(selected, forceOverwrite: true));
+            ShowToast("warn", $"跳过 {skipped} 个已有文件，已加入 {counts.TotalSelectedFileCount} 个文件",
+                existingDir, "全部重下", Redownload);
         }
         else
         {
@@ -1042,8 +1054,156 @@ public partial class MainWindow : Window
         }
     }
 
-    private void EnqueueDownloadJob(DownloadQueueJob job)
+    private async Task<DownloadHistoryEntry> DownloadVideoAsync(PendingDownload request, Action<string> reportStatus)
     {
+        var selected = request.Format!;
+        var url = request.Url;
+        var ytOutDir = Path.Combine(request.SaveRoot, "yt-dlp");
+        var useProxy = YtProxyEnabledBox.IsChecked == true;
+        var proxyAddr = YtProxyAddressBox.Text.Trim();
+        var ytDlpPath = _envStatus.YtDlpPath;
+        var ffmpegPath = _envStatus.FfmpegPath;
+        reportStatus($"正在下载：{selected.DisplayLabel}");
+        var file = await _ytDlpService.DownloadFormatAsync(
+            url,
+            selected,
+            ytOutDir,
+            useProxy,
+            proxyAddr,
+            ytDlpPath,
+            ffmpegPath,
+            line => Dispatcher.BeginInvoke(() =>
+            {
+                reportStatus(line);
+                if (_currentYtUrl == url)
+                {
+                    YtProgressText.Text = line;
+                }
+            }), QueueToken, request.Id);
+
+        var outFolder = Path.GetDirectoryName(file) ?? ytOutDir;
+        if (_currentYtUrl == url)
+        {
+            YtProgressText.Text = $"已保存：{file}";
+        }
+
+        var itemKey = DownloadHistoryEntry.BuildYtDlpItemKey(request.SourceKey, selected.FormatSelector);
+        return new DownloadHistoryEntry
+        {
+            Key = itemKey,
+            Platform = "视频",
+            Title = request.Title,
+            SourceUrl = url,
+            Summary = selected.DisplayLabel,
+            OutputDirectory = outFolder,
+            OutputFiles = new List<string> { file },
+            ItemKeys = new List<string> { itemKey },
+            CompletedAtUtc = DateTimeOffset.UtcNow
+        };
+    }
+
+    private async Task<DownloadHistoryEntry> SaveGalleryAsync(PendingDownload request, DouyinParseResult result,
+        IReadOnlyList<DouyinPageItem> pagesToSave, Action<string> reportStatus)
+    {
+        var platformKey = GalleryPlatformMeta.GetKey(result.Platform);
+        var report = await _douyinService.SavePagesAsync(
+            result,
+            pagesToSave,
+            request.SaveRoot,
+            QueueToken,
+            (idx, total, _) => Dispatcher.BeginInvoke(() => reportStatus($"正在保存第 {idx}/{total} 页…")),
+            YtProxyAddressBox.Text.Trim(), request, _pendingStore.Save);
+
+        if (ReferenceEquals(result, _currentDouyinResult))
+        {
+            var saved = pagesToSave.ToDictionary(page => page.PageIndex);
+            foreach (var page in _douyinPages)
+                if (saved.TryGetValue(page.PageIndex, out var copy)) page.SaveStatus = copy.SaveStatus;
+        }
+        var savedSummary = request.Summary;
+        var files = new List<string>(report.SavedImageFiles.Count + report.SavedVideoFiles.Count);
+        files.AddRange(report.SavedImageFiles);
+        files.AddRange(report.SavedVideoFiles);
+
+        return new DownloadHistoryEntry
+        {
+            Key = $"{platformKey}:{result.WorkId}",
+            Platform = request.Platform,
+            Title = request.Title,
+            SourceUrl = request.Url,
+            Summary = savedSummary,
+            OutputDirectory = report.OutputDirectory,
+            OutputFiles = files,
+            ItemKeys = pagesToSave.Select(p => DownloadHistoryEntry.BuildMediaItemKey(platformKey, result.WorkId, p.PageIndex)).ToList(),
+            CompletedAtUtc = DateTimeOffset.UtcNow
+        };
+    }
+
+    private async Task<DownloadHistoryEntry> ResumeDownloadAsync(PendingDownload request, Action<string> report)
+    {
+        if (request.Format != null) return await DownloadVideoAsync(request, report);
+
+        report("正在刷新作品链接…");
+        var detected = PlatformLinkDetector.TryDetect(request.Url);
+        if (detected == null || detected.Platform != request.Gallery) throw new InvalidDataException("请重新解析原链接。");
+        var proxy = GalleryPlatformMeta.UsesConfiguredProxy(detected.Platform) && YtProxyEnabledBox.IsChecked == true;
+        var result = detected.Platform == GalleryPlatform.Douyin
+            ? await _douyinService.ParseAsync(HiddenWebView, request.Url, QueueToken)
+            : await _multiPlatformService.ParseAsync(detected, proxy, YtProxyAddressBox.Text.Trim(), QueueToken);
+        if (result.WorkId != request.WorkId || result.Platform != request.Gallery)
+            throw new InvalidDataException("作品已变更，请重新解析。");
+
+        var pages = new List<DouyinPageItem>();
+        foreach (var choice in request.Pages)
+        {
+            var page = result.Pages.FirstOrDefault(p => p.PageIndex == choice.Index);
+            if (page == null || (choice.Image && !page.HasImage) || (choice.Motion && !page.HasMotion))
+                throw new InvalidDataException("作品页已变更，请重新解析。");
+            pages.Add(new DouyinPageItem(page.PageIndex, choice.Image ? page.ImageUrl : "", choice.Motion ? page.MotionUrl : ""));
+        }
+        return await SaveGalleryAsync(request, result, pages, report);
+    }
+
+    private void OnWindowClosing(object? sender, CancelEventArgs e)
+    {
+        if (!_isProcessingQueue) return;
+        e.Cancel = true;
+        if (_exitAfterStop) return;
+        var answer = MessageBox.Show(this,
+            "有任务还没完成。选择“是”暂停并退出，下次可在记录里继续。选择“否”最小化并继续下载。",
+            "小庞下载器", MessageBoxButton.YesNoCancel, MessageBoxImage.Question);
+        if (!_isProcessingQueue)
+        {
+            e.Cancel = answer != MessageBoxResult.Yes;
+            return;
+        }
+        if (answer == MessageBoxResult.No) WindowState = WindowState.Minimized;
+        if (answer != MessageBoxResult.Yes) return;
+        _exitAfterStop = true;
+        IsEnabled = false;
+        _activeDownload?.Cancel();
+    }
+
+    private bool EnqueueDownloadJob(DownloadQueueJob job)
+    {
+        if (_queueJobs.Any(other => other != job &&
+            other.State is DownloadTaskState.Running or DownloadTaskState.Queued &&
+            other.Request.Gallery == job.Request.Gallery && other.Request.SourceKey == job.Request.SourceKey &&
+            other.Request.SaveRoot == job.Request.SaveRoot &&
+            other.Request.Format?.FormatSelector == job.Request.Format?.FormatSelector &&
+            other.Request.Pages.SequenceEqual(job.Request.Pages)))
+        {
+            ShowToast("warn", "这个任务已在队列中。", null);
+            return false;
+        }
+        try { _pendingStore.Save(job.Request); }
+        catch (Exception error)
+        {
+            _logger.Warn("QUEUE", error.Message);
+            ShowToast("error", "无法保存任务，请检查用户数据目录的写入权限。", null);
+            return false;
+        }
+        job.StatusText = "正在排队…";
         job.State = DownloadTaskState.Queued;
         if (!_queueJobs.Contains(job))
         {
@@ -1056,6 +1216,7 @@ public partial class MainWindow : Window
         {
             _ = ProcessDownloadQueueAsync();
         }
+        return true;
     }
 
     private async Task ProcessDownloadQueueAsync()
@@ -1069,17 +1230,25 @@ public partial class MainWindow : Window
         RefreshQueueAndHistoryChrome();
         try
         {
-            while (_pendingQueue.Count > 0)
+            while (!_exitAfterStop && _pendingQueue.Count > 0)
             {
                 var job = _pendingQueue.Dequeue();
+                if (job.State != DownloadTaskState.Queued || !_queueJobs.Contains(job)) continue;
+                using var active = new CancellationTokenSource();
+                _activeDownload = active;
                 job.State = DownloadTaskState.Running;
                 job.ErrorMessage = string.Empty;
                 RefreshQueueAndHistoryChrome();
 
                 try
                 {
-                    var entry = await job.ExecuteAsync(status =>
+                    Func<Action<string>, Task<DownloadHistoryEntry>> execute = job.HasStarted
+                        ? report => ResumeDownloadAsync(job.Request, report)
+                        : job.ExecuteAsync;
+                    job.HasStarted = true;
+                    var entry = await execute(status =>
                     {
+                        if (job.State != DownloadTaskState.Running) return;
                         if (Dispatcher.CheckAccess())
                         {
                             job.StatusText = status;
@@ -1095,18 +1264,26 @@ public partial class MainWindow : Window
                     job.StatusText = $"已完成 · {entry.Summary}";
 
                     RecordHistoryEntry(entry);
+                    try { _pendingStore.Forget(job.Request); }
+                    catch (Exception error) { _logger.Warn("QUEUE", error.Message); }
                     ShowToast("success", $"已完成：{entry.Title}（{entry.Summary}）", entry.OutputDirectory);
+                }
+                catch (OperationCanceledException) when (active.IsCancellationRequested)
+                {
+                    job.State = DownloadTaskState.Suspended;
+                    job.StatusText = "已暂停 · " + job.Summary;
                 }
                 catch (Exception ex)
                 {
                     job.State = DownloadTaskState.Failed;
-                    job.ErrorMessage = ex.Message;
-                    job.StatusText = $"失败：{ex.Message}";
+                    job.ErrorMessage = XiaoPang.Core.Logging.LogSanitizer.SanitizeLine(ex.Message);
+                    job.StatusText = DownloadFeedback.Describe(ex);
                     _logger.Error("QUEUE", $"任务「{job.Title}」失败：{ex.Message}");
-                    ShowToast("error", $"队列任务失败（{job.Title}）：{ex.Message}", null);
+                    ShowFailure(ex);
                 }
                 finally
                 {
+                    _activeDownload = null;
                     RefreshQueueAndHistoryChrome();
                 }
             }
@@ -1115,6 +1292,7 @@ public partial class MainWindow : Window
         {
             _isProcessingQueue = false;
             RefreshQueueAndHistoryChrome();
+            if (_exitAfterStop) _ = Dispatcher.BeginInvoke(Close);
         }
     }
 
@@ -1144,9 +1322,11 @@ public partial class MainWindow : Window
     {
         int activeCount = _queueJobs.Count(j => j.State is DownloadTaskState.Queued or DownloadTaskState.Running);
         int failedCount = _queueJobs.Count(j => j.State == DownloadTaskState.Failed);
-        int finishedCount = _queueJobs.Count(j => j.State is DownloadTaskState.Succeeded or DownloadTaskState.Failed);
+        int finishedCount = _queueJobs.Count(j => j.State == DownloadTaskState.Succeeded);
 
         QueueHistoryButtonText.Text = DownloadQueueLogic.FormatTopPillLabel(activeCount, _historyEntries.Count, failedCount);
+        var waiting = _queueJobs.Count(j => j.State == DownloadTaskState.Suspended);
+        if (waiting > 0 && activeCount == 0) QueueHistoryButtonText.Text = $"↓ 待恢复 {waiting}";
         ActiveQueueSection.Visibility = _queueJobs.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         ClearFinishedQueueButton.Visibility = finishedCount > 0 ? Visibility.Visible : Visibility.Collapsed;
         HistoryEmptyText.Visibility = _historyEntries.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -1177,7 +1357,7 @@ public partial class MainWindow : Window
         catch (Exception ex)
         {
             _logger.Error("DIRECT/SAVE", $"保存失败：{ex.Message}");
-            ShowToast("error", $"保存失败：{ex.Message}", null);
+            ShowFailure(ex);
             return null;
         }
         finally
@@ -1223,14 +1403,17 @@ public partial class MainWindow : Window
 
     private void UpdateSelectionAndSaveButtons()
     {
-        var counts = DouyinSelectionSummary.Compute(_douyinPages.Select(p => (p.IsSelected, p.HasMotion)));
-
-        SelectionCountText.Text = $"已选 {counts.SelectedPageCount} / {counts.TotalPageCount} 页";
-        SelectMotionOnlyButton.Visibility = counts.TotalMotionCount > 0 ? Visibility.Visible : Visibility.Collapsed;
+        var counts = DouyinSelectionSummary.Compute(_douyinPages.Select(p =>
+            (p.IsSelected, p.HasImage && SaveMotions.IsChecked != true, p.HasMotion && SaveImages.IsChecked != true)));
+        SelectionCountText.Text = $"已勾选 {_douyinPages.Count(p => p.IsSelected)} / {_douyinPages.Count} 页";
+        AssetChoices.Visibility = _douyinPages.Any(p => p.HasMotion) && _douyinPages.Any(p => p.HasImage)
+            ? Visibility.Visible : Visibility.Collapsed;
 
         SaveSelectedButton.Content = DouyinSelectionSummary.FormatSaveSelectedLabel(counts);
         SaveSelectedButton.IsEnabled = !_isBusy && counts.TotalSelectedFileCount > 0;
-        SaveBreakdownText.Text = DouyinSelectionSummary.FormatSelectedBreakdown(counts);
+        SaveBreakdownText.Text = counts.TotalSelectedFileCount == 0 && _douyinPages.Any(p => p.IsSelected)
+            ? "所选页没有这类文件，请换一页或切换保存类型"
+            : DouyinSelectionSummary.FormatSelectedBreakdown(counts);
 
         UpdatePageNavButtons();
     }
@@ -1687,6 +1870,57 @@ public partial class MainWindow : Window
         }
     }
 
+    private void OnImportLibraryClick(object sender, RoutedEventArgs e)
+    {
+        if (_isProcessingQueue || _isBusy)
+        {
+            ShowToast("warn", "请等当前任务完成或暂停后再导入。", null);
+            return;
+        }
+        var dialog = new OpenFolderDialog { Title = "选择旧版小庞下载器目录或其中的 data 文件夹" };
+        if (dialog.ShowDialog(this) != true) return;
+        var nested = Path.Combine(dialog.FolderName, "data");
+        var source = Directory.Exists(nested) ? nested : dialog.FolderName;
+        var hasSettings = File.Exists(Path.Combine(source, "settings.json"));
+        var answer = MessageBox.Show(this,
+            "合并收藏、下载记录（最多 200 条）和未完成任务，保留当前同名记录。" +
+            (hasSettings ? "\n是否同时用旧版设置替换当前设置（含代理和保存目录）？" : "\n确认导入？"),
+            "导入旧版数据", hasSettings ? MessageBoxButton.YesNoCancel : MessageBoxButton.OKCancel,
+            MessageBoxImage.Question, hasSettings ? MessageBoxResult.No : MessageBoxResult.Cancel);
+        if (answer == MessageBoxResult.Cancel) return;
+        try
+        {
+            var imported = LocalLibrary.Import(source, _dataRoot, answer == MessageBoxResult.Yes);
+            if (imported is not null)
+            {
+                var wasInitializing = _isInitializing;
+                _isInitializing = true;
+                try
+                {
+                    _settings = imported;
+                    _saveRootDir = AppSettings.ResolveSaveRootDir(_settings.SaveRootDir, _saveRootDir);
+                    MotionMuteBox.IsChecked = _settings.MotionMuted;
+                    _requestedViewMode = AppSettings.ParsePreferredViewMode(_settings.PreferredMotionViewMode);
+                    RefreshEnvironmentStatus();
+                }
+                finally
+                {
+                    _isInitializing = wasInitializing;
+                }
+            }
+            _historyEntries.Clear();
+            foreach (var entry in DownloadHistoryStore.Load(_historyPath)) _historyEntries.Add(entry);
+            LoadPendingJobs();
+            ShowToast("success", "旧版数据已导入", null);
+        }
+        catch (Exception ex)
+        {
+            _logger.Warn("IMPORT", ex.Message);
+            ShowToast("warn", "导入未完成，请确认目录和 Windows 帐户。", null,
+                "查看详情", () => MessageBox.Show(this, ex.Message, "导入旧版数据"));
+        }
+    }
+
     private void OnCreateDesktopShortcutClick(object sender, RoutedEventArgs e)
     {
         var (ok, message) = DesktopShortcutHelper.CreateDesktopShortcutForCurrentApp();
@@ -1767,13 +2001,12 @@ public partial class MainWindow : Window
     private void OnClearInputClick(object sender, RoutedEventArgs e) => LinkInputBox.Clear();
     private void OnDouyinSelectAllClick(object sender, RoutedEventArgs e) { foreach (var p in _douyinPages) p.IsSelected = true; }
     private void OnDouyinUnselectAllClick(object sender, RoutedEventArgs e) { foreach (var p in _douyinPages) p.IsSelected = false; }
-    private void OnDouyinSelectMotionOnlyClick(object sender, RoutedEventArgs e)
-    {
-        foreach (var p in _douyinPages)
-        {
-            p.IsSelected = p.HasMotion;
-        }
-    }
+    private void OnSaveKindClick(object sender, RoutedEventArgs e) => UpdateSelectionAndSaveButtons();
+
+    private DouyinPageItem SelectedAssets(DouyinPageItem page) => new(
+        page.PageIndex,
+        SaveMotions.IsChecked == true ? "" : page.ImageUrl,
+        SaveImages.IsChecked == true ? "" : page.MotionUrl);
 
     private void OnClearLogsClick(object sender, RoutedEventArgs e) => LogTextBox.Clear();
 
@@ -1793,6 +2026,34 @@ public partial class MainWindow : Window
         });
     }
 
+    private async void OnFavoritesClick(object sender, RoutedEventArgs e)
+    {
+        if (_isBusy) return;
+        var current = _pageState switch
+        {
+            AppPageState.DouyinResult => FavoriteLink.FromInput(_currentDouyinInputUrl, _currentDouyinResult?.Title),
+            AppPageState.VideoResult => FavoriteLink.FromInput(_currentYtUrl, _currentYtInfo?.Title),
+            _ => FavoriteLink.FromInput(LinkInputBox.Text)
+        };
+        string? target;
+        try
+        {
+            var favorites = new FavoritesWindow(current, _dataRoot) { Owner = this };
+            if (favorites.ShowDialog() != true) return;
+            target = favorites.SelectedTarget;
+        }
+        catch (Exception error)
+        {
+            _logger.Warn("FAVORITES", error.GetType().Name);
+            ShowToast("error", "无法打开收藏，请使用保存时的 Windows 账户重试。", null);
+            return;
+        }
+        if (target == null || _isBusy) return;
+        if (_pageState != AppPageState.Home) OnBackHomeClick(sender, e);
+        LinkInputBox.Text = target;
+        await StartParseInputAsync(target);
+    }
+
     private void OnOpenQueueOverlayClick(object sender, RoutedEventArgs e)
     {
         RefreshQueueAndHistoryChrome();
@@ -1808,11 +2069,25 @@ public partial class MainWindow : Window
     private void OnQueueCardMouseDown(object sender, MouseButtonEventArgs e) =>
         e.Handled = true;
 
+    private void OnPauseOrRemoveClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement { Tag: DownloadQueueJob job }) return;
+        if (job.State == DownloadTaskState.Running)
+        {
+            _activeDownload?.Cancel();
+            return;
+        }
+        if (job.State == DownloadTaskState.Succeeded) return;
+        try { _pendingStore.Forget(job.Request); }
+        catch (Exception error) { ShowFailure(error); return; }
+        _queueJobs.Remove(job);
+        RefreshQueueAndHistoryChrome();
+    }
+
     private void OnRetryQueueJobClick(object sender, RoutedEventArgs e)
     {
         if (sender is FrameworkElement { Tag: DownloadQueueJob job } && job.CanRetry)
         {
-            job.StatusText = "重新排队中…";
             EnqueueDownloadJob(job);
         }
     }
@@ -1821,7 +2096,7 @@ public partial class MainWindow : Window
     {
         for (int i = _queueJobs.Count - 1; i >= 0; i--)
         {
-            if (_queueJobs[i].State is DownloadTaskState.Succeeded or DownloadTaskState.Failed)
+            if (_queueJobs[i].State == DownloadTaskState.Succeeded)
             {
                 _queueJobs.RemoveAt(i);
             }
@@ -1870,6 +2145,13 @@ public partial class MainWindow : Window
         _pendingToastAction = null;
         ToastActionButton.Visibility = Visibility.Collapsed;
         ResultToastBar.Visibility = Visibility.Collapsed;
+    }
+
+    private void ShowFailure(Exception error)
+    {
+        var detail = XiaoPang.Core.Logging.LogSanitizer.SanitizeLine(error.Message);
+        ShowToast("error", DownloadFeedback.Describe(error), null, "查看详情",
+            () => MessageBox.Show(this, detail, "错误详情", MessageBoxButton.OK, MessageBoxImage.Information));
     }
 
     private void ShowToast(
@@ -1941,6 +2223,7 @@ public partial class MainWindow : Window
     private void SetBusy(bool busy, string? statusTitle = null)
     {
         _isBusy = busy;
+        FavoritesButton.IsEnabled = !busy;
         PasteAndParseButton.IsEnabled = !busy;
         ReParseButton.IsEnabled = !busy;
         ClipboardParseButton.IsEnabled = !busy;

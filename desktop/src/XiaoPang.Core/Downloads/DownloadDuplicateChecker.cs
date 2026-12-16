@@ -24,6 +24,29 @@ public sealed record MediaDuplicateCheckResult(
 /// </summary>
 public static class DownloadDuplicateChecker
 {
+    // Older history stores one key per page. Check file names as well so a saved
+    // photo never hides a missing video (or vice versa).
+    public static bool HasAsset(IEnumerable<DownloadHistoryEntry> history, string key, int page,
+        bool motion, Func<string, bool> exists, out string? directory)
+    {
+        var suffix = motion ? $"_{page:D2}_motion" : $"_{page:D2}";
+        foreach (var entry in history)
+        {
+            if (!entry.ItemKeys.Contains(key, StringComparer.Ordinal)) continue;
+            foreach (var path in entry.OutputFiles)
+            {
+                var rawStem = FileNameCollisionPolicy.SplitStemAndExtension(Path.GetFileName(path)).Stem;
+                var stem = FileNameCollisionPolicy.StripTrailingCounter(rawStem);
+                if (!stem.EndsWith(suffix, StringComparison.OrdinalIgnoreCase)
+                    || !exists(path)) continue;
+                directory = Path.GetDirectoryName(path);
+                return true;
+            }
+        }
+        directory = null;
+        return false;
+    }
+
     public static MediaDuplicateCheckResult CheckMediaPages(
         string platformKey,
         string workId,
@@ -112,7 +135,8 @@ public static class DownloadDuplicateChecker
         var matchedNamedFiles = entry.OutputFiles
             .Where(f =>
             {
-                var stem = Path.GetFileNameWithoutExtension(f);
+                var rawStem = FileNameCollisionPolicy.SplitStemAndExtension(Path.GetFileName(f)).Stem;
+                var stem = FileNameCollisionPolicy.StripTrailingCounter(rawStem);
                 return stem.EndsWith(suffix, StringComparison.OrdinalIgnoreCase) ||
                        stem.EndsWith(motionSuffix, StringComparison.OrdinalIgnoreCase);
             })

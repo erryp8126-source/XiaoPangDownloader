@@ -116,9 +116,12 @@
     <string name="rs_batch_processing">Traitement par lots</string>
     <string name="rs_fetching_link_progress">Obtention du lien de téléchargement %1$s</string>
     <string name="rs_batch_processing_wait">Traitement par lots en cours, veuillez patienter…</string>
-    <string name="rs_guest_notice_quark">Navigation en invité : les petits fichiers jusqu\'à environ 50 Mo peuvent être téléchargés directement ; les fichiers plus volumineux et les transferts nécessitent une connexion sur la page Drive</string>
-    <string name="rs_guest_notice_uc">Navigation en invité : le téléchargement est autorisé sans limite de taille ; les transferts nécessitent une connexion sur la page Drive</string>
+    <string name="rs_guest_notice_quark">Navigation en invité : le téléchargement direct dépend des autorisations de ce partage ; les fichiers restreints et les transferts nécessitent une connexion à Quark Drive</string>
+    <string name="rs_guest_notice_uc">Navigation en invité : le téléchargement direct dépend des autorisations de ce partage ; les fichiers restreints et les transferts nécessitent une connexion à UC Drive</string>
     <string name="rs_guest_notice_default">Navigation en invité : vous pouvez consulter la liste des fichiers ; le téléchargement et les transferts nécessitent une connexion sur la page Drive</string>
+    <string name="rs_guest_notice_unknown">Navigation en invité : le téléchargement direct dépend des autorisations de ce partage ; les fichiers restreints et les transferts nécessitent une connexion à %1$s</string>
+    <string name="rs_guest_notice_downloadable">Navigation en invité : ce partage autorise le téléchargement invité ; les transferts nécessitent une connexion à %1$s</string>
+    <string name="rs_guest_notice_login_required">Navigation en invité : connectez-vous à %1$s pour télécharger ou transférer ce partage</string>
     <string name="rs_go_up">Remonter d\'un niveau</string>
     <string name="rs_root_dir">Racine</string>
     <string name="rs_folder">Dossier</string>
@@ -247,4 +250,5 @@
     <string name="rs_category_image">Images</string>
     <string name="rs_category_archive">Archives</string>
     <string name="rs_category_other">Autre</string>
+    <string name="rs_batch_failed">%1$d ajout(s), %2$d échec(s). %3$s</string>
 </resources>

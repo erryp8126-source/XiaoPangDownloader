@@ -12,13 +12,13 @@ public sealed class DownloadQueueJob : INotifyPropertyChanged
     private string _outputDirectory = string.Empty;
     private string _errorMessage = string.Empty;
 
-    public string Id { get; init; } = Guid.NewGuid().ToString("N");
-
-    public required string Platform { get; init; }
-
-    public required string Title { get; init; }
-
-    public required string Summary { get; init; }
+    public required PendingDownload Request { get; init; }
+    public string Platform => Request.Platform;
+    public string Title => Request.Title;
+    public string Summary => Request.Summary;
+    public bool HasStarted { get; set; }
+    public string PauseLabel => State == DownloadTaskState.Running ? "暂停" : "移除";
+    public string RetryLabel => State == DownloadTaskState.Suspended ? "继续" : "重试";
 
     public required Func<Action<string>, Task<DownloadHistoryEntry>> ExecuteAsync { get; init; }
 
@@ -37,6 +37,8 @@ public sealed class DownloadQueueJob : INotifyPropertyChanged
                 OnPropertyChanged(nameof(StateBadgeBg));
                 OnPropertyChanged(nameof(StateBadgeFg));
                 OnPropertyChanged(nameof(CanRetry));
+                OnPropertyChanged(nameof(RetryLabel));
+                OnPropertyChanged(nameof(PauseLabel));
             }
         }
     }
@@ -83,6 +85,7 @@ public sealed class DownloadQueueJob : INotifyPropertyChanged
 
     public string StateLabel => State switch
     {
+        DownloadTaskState.Suspended => "待恢复",
         DownloadTaskState.Queued => "排队中",
         DownloadTaskState.Running => "下载中",
         DownloadTaskState.Succeeded => "已完成",
@@ -108,7 +111,7 @@ public sealed class DownloadQueueJob : INotifyPropertyChanged
         _ => CreateFrozenBrush("#475569")
     };
 
-    public bool CanRetry => State == DownloadTaskState.Failed;
+    public bool CanRetry => State is DownloadTaskState.Failed or DownloadTaskState.Suspended;
 
     public bool CanOpenDir => !string.IsNullOrWhiteSpace(OutputDirectory);
 

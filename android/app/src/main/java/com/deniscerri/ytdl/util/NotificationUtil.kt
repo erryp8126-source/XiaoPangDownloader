@@ -244,7 +244,8 @@ class NotificationUtil(var context: Context) {
         title: String?,
         downloadType: DownloadType,
         filepath: List<String>?,
-        res: Resources
+        res: Resources,
+        note: String? = null
     ) {
         val notificationBuilder = getBuilder(DOWNLOAD_FINISHED_CHANNEL_ID)
 
@@ -263,6 +264,9 @@ class NotificationUtil(var context: Context) {
         }
 
         val contentText = StringBuilder("$title")
+        if (!note.isNullOrBlank()) {
+            contentText.append("\n$note")
+        }
 
         val bitmap = iconType.toBitmap(context)
         notificationBuilder
@@ -270,63 +274,38 @@ class NotificationUtil(var context: Context) {
             .setSmallIcon(appIcon.first).setColor(appIcon.second)
             .setLargeIcon(bitmap)
             .setGroup(DOWNLOAD_FINISHED_NOTIFICATION_ID.toString())
-            .setContentText(title)
+            .setContentText(if (!note.isNullOrBlank()) note else title)
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .clearActions()
         if (filepath != null){
             contentText.append("\n\n"+ filepath.joinToString("\n"))
             try{
-                val uris = filepath.mapNotNull {
-                    runCatching {
-                        DocumentFile.fromSingleUri(context, Uri.parse(it)).run{
-                            if (this?.exists() == true){
-                                this.uri
-                            }else if (File(it).exists()){
-                                FileProvider.getUriForFile(context, context.packageName + ".fileprovider",
-                                    File(it))
-                            }else null
-                        }
-                    }.getOrNull()
+                val openFileIntent = filepath.firstOrNull()?.let {
+                    FileUtil.buildOpenIntent(context, it)?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                val shareFileIntent = FileUtil.buildShareIntent(context, filepath)?.apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
 
-                val openFileIntent = Intent()
-                val shareFileIntent = Intent()
-
-                if (uris.isNotEmpty()){
-                    openFileIntent.apply {
-                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        action = Intent.ACTION_VIEW
-                        data = uris.first()
+                if (openFileIntent != null) {
+                    val openNotificationPendingIntent: PendingIntent = TaskStackBuilder.create(context).run {
+                        addNextIntentWithParentStack(openFileIntent)
+                        getPendingIntent(id.toInt(),
+                            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
                     }
-
-                    shareFileIntent.apply {
-                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        action = Intent.ACTION_SEND_MULTIPLE
-                        putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(uris))
-                        type = if (uris.size == 1) uris[0].let { context.contentResolver.getType(it) } ?: "media/*" else "*/*"
-                        putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
-                    }
+                    notificationBuilder.addAction(0, res.getString(R.string.open_file), openNotificationPendingIntent)
                 }
 
-                val openNotificationPendingIntent: PendingIntent = TaskStackBuilder.create(context).run {
-                    addNextIntentWithParentStack(openFileIntent)
-                    getPendingIntent(id.toInt(),
-                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+                if (shareFileIntent != null) {
+                    val shareNotificationPendingIntent: PendingIntent = PendingIntent.getActivity(
+                        context,
+                        id.toInt(),
+                        Intent.createChooser(shareFileIntent, res.getString(R.string.share)),
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                    )
+                    notificationBuilder.addAction(0, res.getString(R.string.share), shareNotificationPendingIntent)
                 }
-
-                //share intent
-                val shareNotificationPendingIntent: PendingIntent = PendingIntent.getActivity(
-                    context,
-                    id.toInt(),
-                    Intent.createChooser(shareFileIntent, res.getString(R.string.share)),
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-                )
-
-                notificationBuilder.addAction(0, res.getString(R.string.open_file), openNotificationPendingIntent)
-                notificationBuilder.addAction(0, res.getString(R.string.share), shareNotificationPendingIntent)
             }catch (_: Exception){}
         }
         notificationBuilder.setStyle(NotificationCompat.BigTextStyle().bigText(contentText.toString().trimIndent()))

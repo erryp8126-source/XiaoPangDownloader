@@ -37,8 +37,21 @@ public static class YtDlpFormatParser
         var thumb = GetStr(root, "thumbnail") ?? string.Empty;
         var webpage = GetStr(root, "webpage_url") ?? GetStr(root, "original_url") ?? string.Empty;
 
+        var hasFormats = root.TryGetProperty("formats", out var formatsEl) && formatsEl.ValueKind == JsonValueKind.Array;
+        var count = hasFormats ? formatsEl.GetArrayLength() : 0;
+        // The generic extractor can return a single direct file without codec or
+        // resolution metadata. Preserve its selector instead of inventing a merge.
+        if (count <= 1 && root.TryGetProperty("direct", out var direct) && direct.ValueKind == JsonValueKind.True)
+        {
+            var file = count == 1 ? formatsEl[0] : root;
+            if (IsProtected(root) || IsProtected(file))
+                return new YtDlpVideoInfo(id, title, uploader, duration, thumb, webpage, []);
+            if (DirectMp4(file, root) is { } original)
+                return new YtDlpVideoInfo(id, title, uploader, duration, thumb, webpage, [original]);
+        }
+
         var rawList = new List<RawFormat>();
-        if (root.TryGetProperty("formats", out var formatsEl) && formatsEl.ValueKind == JsonValueKind.Array)
+        if (hasFormats)
         {
             foreach (var f in formatsEl.EnumerateArray())
             {
@@ -158,6 +171,31 @@ public static class YtDlpFormatParser
             .ToList();
 
         return new YtDlpVideoInfo(id, title, uploader, duration, thumb, webpage, sorted);
+    }
+
+    private static bool IsProtected(JsonElement item) =>
+        item.ValueKind == JsonValueKind.Object && item.TryGetProperty("has_drm", out var drm)
+        && drm.ValueKind == JsonValueKind.True;
+
+    private static YtDlpFormatOption? DirectMp4(JsonElement file, JsonElement root)
+    {
+        if (file.ValueKind != JsonValueKind.Object) return null;
+        string? Field(string key) => GetStr(file, key) ?? GetStr(root, key);
+        var selector = Field("format_id");
+        if (string.IsNullOrWhiteSpace(selector) ||
+            !string.Equals(Field("ext"), "mp4", StringComparison.OrdinalIgnoreCase) ||
+            Field("vcodec") == "none" || Field("video_ext") == "none" ||
+            Field("protocol") is not (null or "http" or "https") ||
+            !Uri.TryCreate(Field("url"), UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https"))
+            return null;
+
+        var height = GetInt(file, "height") ?? GetInt(root, "height") ?? 0;
+        var quality = height > 0 ? $"{height}p" : "原画质";
+        var size = GetLong(file, "filesize") ?? GetLong(root, "filesize")
+            ?? GetLong(file, "filesize_approx") ?? GetLong(root, "filesize_approx");
+        return new YtDlpFormatOption(selector, $"{quality} · MP4", Field("resolution") ?? quality,
+            height, GetDouble(file, "fps") ?? GetDouble(root, "fps"), "mp4", "原始文件", size,
+            IsAudioOnly: false, NeedsFfmpegMerge: false);
     }
 
     private static string ShortCodec(string codec)

@@ -116,9 +116,12 @@
     <string name="rs_batch_processing">Processing batch</string>
     <string name="rs_fetching_link_progress">Getting download link %1$s</string>
     <string name="rs_batch_processing_wait">Processing batch, please wait…</string>
-    <string name="rs_guest_notice_quark">Browsing as guest: small files up to about 50 MB can be downloaded directly; larger files and transfers require signing in on the Drive page</string>
-    <string name="rs_guest_notice_uc">Browsing as guest: downloads are allowed without size limit; transfers require signing in on the Drive page</string>
+    <string name="rs_guest_notice_quark">Browsing as guest: direct download depends on this share\'s permissions; restricted files and transfers require signing in to Quark Drive</string>
+    <string name="rs_guest_notice_uc">Browsing as guest: direct download depends on this share\'s permissions; restricted files and transfers require signing in to UC Drive</string>
     <string name="rs_guest_notice_default">Browsing as guest: you can view the file list; downloading and transfers require signing in on the Drive page</string>
+    <string name="rs_guest_notice_unknown">Browsing as guest: direct download depends on this share\'s permissions; restricted files and transfers require signing in to %1$s</string>
+    <string name="rs_guest_notice_downloadable">Browsing as guest: guest download is available for this share; transfers require signing in to %1$s</string>
+    <string name="rs_guest_notice_login_required">Browsing as guest: sign in to %1$s to download or transfer files from this share</string>
     <string name="rs_go_up">Go up one level</string>
     <string name="rs_root_dir">Root</string>
     <string name="rs_folder">Folder</string>
@@ -247,4 +250,5 @@
     <string name="rs_category_image">Images</string>
     <string name="rs_category_archive">Archives</string>
     <string name="rs_category_other">Other</string>
+    <string name="rs_batch_failed">%1$d added, %2$d failed. %3$s</string>
 </resources>

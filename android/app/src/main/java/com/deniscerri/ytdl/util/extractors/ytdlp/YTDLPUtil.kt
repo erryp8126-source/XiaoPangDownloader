@@ -37,6 +37,7 @@ import com.deniscerri.ytdl.util.Extensions.readJsonValue
 import com.deniscerri.ytdl.util.Extensions.toStringDuration
 import com.deniscerri.ytdl.util.FileUtil
 import com.deniscerri.ytdl.util.FormatUtil
+import com.deniscerri.ytdl.util.SponsorBlockFallback
 import com.google.gson.Gson
 import com.google.gson.JsonParser
 import com.google.gson.Strictness
@@ -1072,7 +1073,12 @@ class YTDLPUtil(private val context: Context, private val commandTemplateDao: Co
     }
 
     @SuppressLint("RestrictedApi")
-    fun buildYTDLRequest(downloadItem: DownloadItem) : YTDLRequest {
+    fun buildYTDLRequest(
+        downloadItem: DownloadItem,
+        enableSponsorBlock: Boolean = true,
+        isolatedDirectStageDir: File? = null,
+        isolatedTempDir: File? = null
+    ) : YTDLRequest {
         var useItemURL = sharedPreferences.getBoolean("use_itemurl_instead_playlisturl", false)
         // for /releases youtube channel playlists that have playlists inside of them, cant use indexing or match filter id, so download on its own
         if (downloadItem.url.isYoutubeURL() && downloadItem.url.getIDFromYoutubeURL() == null) {
@@ -1137,7 +1143,11 @@ class YTDLPUtil(private val context: Context, private val commandTemplateDao: Co
 
         val writeDirectly = writtenPath || (!cacheDownloads && targetDir.canWrite())
         val downDir: File
-        if (writeDirectly) {
+        if (writeDirectly && !writtenPath && isolatedDirectStageDir != null) {
+            // Route direct-write non-command downloads into an exclusive per-attempt workspace under cache
+            // so retries never pollute or clean user targetDir, and completed files move safely afterward.
+            downDir = isolatedDirectStageDir.apply { mkdirs() }
+        } else if (writeDirectly) {
             downDir = targetDir
             request.addOption("--no-quiet")
             request.addOption("--no-simulate")
@@ -1235,7 +1245,7 @@ class YTDLPUtil(private val context: Context, private val commandTemplateDao: Co
             }
 
 
-            if (sharedPreferences.getBoolean("use_sponsorblock", true)){
+            if (enableSponsorBlock && sharedPreferences.getBoolean("use_sponsorblock", true)){
                 if (sponsorBlockFilters.isNotEmpty()) {
                     val filters = java.lang.String.join(",", sponsorBlockFilters.filter { it.isNotBlank() })
                     if (filters.isNotBlank()) {
@@ -1507,7 +1517,7 @@ class YTDLPUtil(private val context: Context, private val commandTemplateDao: Co
                 val supportedContainers = context.resources.getStringArray(R.array.video_containers)
 
                 if (downloadItem.videoPreferences.addChapters && downloadItem.downloadSections.isBlank()) {
-                    if (sharedPreferences.getBoolean("use_sponsorblock", true)){
+                    if (enableSponsorBlock && sharedPreferences.getBoolean("use_sponsorblock", true)){
                         request.addOption("--sponsorblock-mark", "all")
                     }
                     request.addOption("--embed-chapters")
@@ -1853,7 +1863,18 @@ class YTDLPUtil(private val context: Context, private val commandTemplateDao: Co
                     request.addOption("-P", downDir.absolutePath)
                 }
 
-                request.addOption(downloadItem.format.format_note)
+                val commandOptions = if (enableSponsorBlock) {
+                    downloadItem.format.format_note
+                } else {
+                    SponsorBlockFallback.stripSponsorBlockOptions(downloadItem.format.format_note)
+                }
+                if (commandOptions.isNotBlank()) {
+                    request.addOption(commandOptions)
+                }
+                if (writtenPath && isolatedTempDir != null) {
+                    isolatedTempDir.mkdirs()
+                    request.addOption("-P", "temp:${isolatedTempDir.absolutePath}")
+                }
             }
 
             else -> {}
@@ -1874,10 +1895,17 @@ class YTDLPUtil(private val context: Context, private val commandTemplateDao: Co
         request.merge(metadataCommands)
 
         if (downloadItem.extraCommands.isNotBlank() && downloadItem.type != DownloadType.command){
-            request.addOption(downloadItem.extraCommands)
+            val extra = if (enableSponsorBlock) {
+                downloadItem.extraCommands
+            } else {
+                SponsorBlockFallback.stripSponsorBlockOptions(downloadItem.extraCommands)
+            }
+            if (extra.isNotBlank()) {
+                request.addOption(extra)
+            }
         }
 
-        if (request.toString().contains("sponsorblock")) {
+        if (enableSponsorBlock && request.toString().contains("sponsorblock")) {
             val sponsorBlockURL = sharedPreferences.getString("sponsorblock_url", "")!!
             if (sponsorBlockURL.isNotBlank()) request.addOption("--sponsorblock-api", sponsorBlockURL)
         }

@@ -116,9 +116,12 @@
     <string name="rs_batch_processing">一括処理中</string>
     <string name="rs_fetching_link_progress">ダウンロードリンクを取得中 %1$s</string>
     <string name="rs_batch_processing_wait">一括処理中です。お待ちください…</string>
-    <string name="rs_guest_notice_quark">未ログイン閲覧：約 50MB 以内の小さいファイルは直接ダウンロードできます。より大きいファイルと転送は「ドライブ」ページでログインが必要です</string>
-    <string name="rs_guest_notice_uc">未ログイン閲覧：サイズ制限なく直接ダウンロードできます。転送は「ドライブ」ページでログインが必要です</string>
+    <string name="rs_guest_notice_quark">未ログイン閲覧：直接ダウンロードの可否はこの共有の権限によります。制限付きファイルと転送はQuarkドライブへのログインが必要です</string>
+    <string name="rs_guest_notice_uc">未ログイン閲覧：直接ダウンロードの可否はこの共有の権限によります。制限付きファイルと転送はUCドライブへのログインが必要です</string>
     <string name="rs_guest_notice_default">未ログイン閲覧：ファイル一覧を表示できます。ダウンロード/転送は「ドライブ」ページでログインが必要です</string>
+    <string name="rs_guest_notice_unknown">未ログイン閲覧：直接ダウンロードの可否はこの共有の権限によります。制限付きファイルと転送は%1$sへのログインが必要です</string>
+    <string name="rs_guest_notice_downloadable">未ログイン閲覧：この共有はゲストダウンロードに対応しています。転送には%1$sへのログインが必要です</string>
+    <string name="rs_guest_notice_login_required">未ログイン閲覧：この共有のダウンロードまたは転送には%1$sへのログインが必要です</string>
     <string name="rs_go_up">上の階層へ</string>
     <string name="rs_root_dir">ルート</string>
     <string name="rs_folder">フォルダ</string>
@@ -247,4 +250,5 @@
     <string name="rs_category_image">画像</string>
     <string name="rs_category_archive">圧縮ファイル</string>
     <string name="rs_category_other">その他</string>
+    <string name="rs_batch_failed">%1$d 件追加、%2$d 件失敗。%3$s</string>
 </resources>

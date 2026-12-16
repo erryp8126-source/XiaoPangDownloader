@@ -148,7 +148,7 @@ fun VideoResultSection(
     onDownloadMedia: (VideoMedia, ((Boolean) -> Unit)?) -> Unit,
     /** 「仅音频」：产物是 `.m4a`，对视频条目与主下载按钮同行并排展示 */
     onDownloadAudio: (VideoMedia, ((Boolean) -> Unit)?) -> Unit,
-    onDownloadBatch: (List<VideoMedia>, Boolean, ((Int) -> Unit)?) -> Unit,
+    onDownloadBatch: (List<VideoMedia>, Boolean, ((Set<String>) -> Unit)?) -> Unit,
     onOpenDownloads: () -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier
@@ -218,10 +218,10 @@ fun VideoResultSection(
         downloadState = transition.state
         if (transition.keysToEnqueue.isNotEmpty()) {
             val keySet = transition.keysToEnqueue.toSet()
-            val pendingMedias = targets.filter { mediaDownloadKey(it) in keySet }
+            val pendingMedias = targets.filter { mediaDownloadKey(it) in keySet }.distinctBy(::mediaDownloadKey)
             val attemptedKeys = pendingMedias.map(::mediaDownloadKey)
-            onDownloadBatch(pendingMedias, false) { okCount ->
-                downloadState = downloadState.confirmBatchDownloadAll(attemptedKeys, okCount)
+            onDownloadBatch(pendingMedias, false) { queued ->
+                downloadState = downloadState.completeBatch(attemptedKeys, queued, all = true)
             }
         }
     }
@@ -229,13 +229,18 @@ fun VideoResultSection(
     val requestDownloadSelected: () -> Unit = {
         val chosen = images.filter { it.url in selectedUrls }
         val unqueuedKeys = downloadState.filterUnqueuedKeys(chosen.map(::mediaDownloadKey)).toSet()
-        val pendingMedias = chosen.filter { mediaDownloadKey(it) in unqueuedKeys }
-        exitSelection()
-        if (pendingMedias.isNotEmpty()) {
+        val pendingMedias = chosen.filter { mediaDownloadKey(it) in unqueuedKeys }.distinctBy(::mediaDownloadKey)
+        if (pendingMedias.isEmpty()) {
+            exitSelection()
+        } else {
             val attemptedKeys = pendingMedias.map(::mediaDownloadKey)
             downloadState = downloadState.copy(inFlightKeys = downloadState.inFlightKeys + attemptedKeys)
-            onDownloadBatch(pendingMedias, true) { okCount ->
-                downloadState = downloadState.markSelectionQueued(attemptedKeys, okCount)
+            onDownloadBatch(pendingMedias, true) { queued ->
+                downloadState = downloadState.completeBatch(attemptedKeys, queued, all = false)
+                if (selectionMode) {
+                    selectedUrls = selectedUrls - downloadState.queuedKeys
+                    if (selectedUrls.isEmpty()) exitSelection()
+                }
             }
         }
     }
@@ -997,11 +1002,12 @@ private fun VideoMediaCard(
     onPreview: () -> Unit
 ) {
     val motion = isMotionPhoto(media)
+    val qualitySpec = formatMediaQualitySpec(media.width, media.height, media.quality)
     val subtitle = buildList {
         if (motion) {
             add(stringResource(R.string.sh_motion_photo))
-        } else if (media.quality.isNotBlank()) {
-            add(media.quality)
+        } else if (qualitySpec.isNotBlank()) {
+            add(qualitySpec)
         }
         if (media.size > 0) add(formatSize(media.size))
     }.joinToString("  ·  ")

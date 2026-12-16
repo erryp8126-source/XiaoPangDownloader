@@ -550,7 +550,7 @@ internal class MultiResultSessionViewModel : ViewModel() {
             val res = downloadViewModel.queueDownloads(listOf(downloadItem), ignoreDuplicates = false)
             if (res.duplicateDownloadIDs.isNotEmpty()) {
                 val downloaded = res.duplicateDownloadIDs.any { it.historyItemID != null } ||
-                    snapshot.isInArchive(item.url)
+                    snapshot.isInArchive(item)
                 downloadViewModel.alreadyExistsUiState.value = emptyList()
                 downloadViewModel.deleteWithDuplicateStatus()
                 ActionEvent.DuplicateDetected(alreadyDownloaded = downloaded)
@@ -578,19 +578,30 @@ internal class MultiResultSessionViewModel : ViewModel() {
 
     private class ExistingSnapshot(
         private val activeAndQueued: List<DownloadItem>,
-        private val downloadedPairs: Set<Pair<String, DownloadType>>,
+        private val historyItems: List<com.deniscerri.ytdl.database.models.HistoryItem>,
         private val archiveTokens: List<String>,
     ) {
-        fun isInArchive(url: String): Boolean =
-            archiveTokens.any { token -> token.isNotBlank() && url.contains(token) }
+        fun isInArchive(item: ResultItem): Boolean {
+            val formatUrls = buildList {
+                item.formats.forEach { add(it.url) }
+                if (item.urls.isNotBlank()) addAll(item.urls.lineSequence().toList())
+            }
+            return com.deniscerri.ytdl.util.MediaDuplicateIdentity.matchesArchive(
+                url = item.url,
+                thumb = item.thumb,
+                formatUrls = formatUrls,
+                playlistIndex = item.playlistIndex,
+                archiveTokens = archiveTokens
+            )
+        }
 
         fun stateFor(item: ResultItem, type: DownloadType): ActionState {
             val inQueue = activeAndQueued.any { active ->
-                active.url == item.url &&
-                    active.type == type &&
-                    (item.playlistIndex == null || active.playlistIndex == null || active.playlistIndex == item.playlistIndex)
+                com.deniscerri.ytdl.util.MediaDuplicateIdentity.matchesResultAndDownload(item, type, active)
             }
-            val inHistoryOrArchive = ((item.url to type) in downloadedPairs) || isInArchive(item.url)
+            val inHistoryOrArchive = historyItems.any { h ->
+                com.deniscerri.ytdl.util.MediaDuplicateIdentity.matchesResultAndHistory(item, type, h)
+            } || isInArchive(item)
             return MultiResultCardLogic.initialState(inQueue = inQueue, inHistoryOrArchive = inHistoryOrArchive)
         }
     }
@@ -605,22 +616,21 @@ internal class MultiResultSessionViewModel : ViewModel() {
         val historyRepository = HistoryRepository(db.historyDao)
         val activeAndQueued = downloadViewModel.repository.getActiveAndQueuedDownloadsList()
 
-        val downloadedPairs = mutableSetOf<Pair<String, DownloadType>>()
-        for (url in items.map { it.url }.distinct()) {
-            if (url.isBlank()) continue
-            val existingHistory = historyRepository.getAllByURL(url).filter { h ->
-                h.downloadPath.any { path -> FileUtil.exists(path) }
+        val historyItems = items.flatMap { com.deniscerri.ytdl.util.MediaDuplicateIdentity.equivalentHistoryQueryUrls(it.url) }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .flatMap { queryUrl ->
+                historyRepository.getAllByURL(queryUrl).filter { h ->
+                    h.downloadPath.any { path -> FileUtil.exists(path) }
+                }
             }
-            for (h in existingHistory) {
-                downloadedPairs += (url to h.type)
-            }
-        }
+            .distinctBy { it.id }
 
         val checkDuplicate = sharedPreferences.getString("prevent_duplicate_downloads", "url_type").orEmpty()
         val archiveTokens = if (checkDuplicate == "download_archive") {
             runCatching {
                 File(FileUtil.getDownloadArchivePath(appContext)).useLines { lines ->
-                    lines.mapNotNull { line -> line.split(" ").getOrNull(1) }.toList()
+                    lines.mapNotNull { line -> line.trim().split(Regex("\\s+")).getOrNull(1) }.toList()
                 }
             }.getOrElse { emptyList() }
         } else {
@@ -629,7 +639,7 @@ internal class MultiResultSessionViewModel : ViewModel() {
 
         return ExistingSnapshot(
             activeAndQueued = activeAndQueued,
-            downloadedPairs = downloadedPairs,
+            historyItems = historyItems,
             archiveTokens = archiveTokens
         )
     }

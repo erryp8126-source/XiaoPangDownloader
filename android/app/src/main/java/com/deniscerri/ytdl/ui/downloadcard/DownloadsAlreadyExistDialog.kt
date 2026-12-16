@@ -25,6 +25,7 @@ import com.deniscerri.ytdl.database.viewmodel.HistoryViewModel
 import com.deniscerri.ytdl.database.viewmodel.ResultViewModel
 import com.deniscerri.ytdl.ui.adapter.AlreadyExistsAdapter
 import com.deniscerri.ytdl.util.Extensions.enableFastScroll
+import com.deniscerri.ytdl.util.MediaDuplicateIdentity
 import com.deniscerri.ytdl.util.UiUtil
 import com.google.android.material.bottomsheet.BottomSheetBehavior
 import com.google.android.material.bottomsheet.BottomSheetDialogFragment
@@ -100,12 +101,12 @@ class DownloadsAlreadyExistDialog : BottomSheetDialogFragment(), AlreadyExistsAd
         lifecycleScope.launch {
             val (rows, summaries) = withContext(Dispatchers.IO) {
                 val items = downloadViewModel.getAllByIDs(duplicateIDs.map { it.downloadItemID })
-                val queued = downloadViewModel.repository.getActiveAndQueuedDownloadsList().groupBy { it.url to it.type }
+                val activeAndQueued = downloadViewModel.repository.getActiveAndQueuedDownloadsList()
                 val rows = items.map { item -> AlreadyExistsItem(item, duplicateIDs.firstOrNull { it.downloadItemID == item.id }?.historyItemID) }
                 rows to rows.associate { row ->
                     val item = row.downloadItem
                     val history = row.historyID?.let { downloadViewModel.getHistoryItemById(it) }
-                    val task = queued[item.url to item.type]?.firstOrNull { it.id != item.id }
+                    val task = activeAndQueued.firstOrNull { it.id != item.id && MediaDuplicateIdentity.matchesDownloads(item, it) }
                     val label = when {
                         history != null -> R.string.studio_done
                         task?.status == "Active" -> R.string.studio_active

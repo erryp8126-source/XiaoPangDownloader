@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="wrap_content"
+    android:paddingHorizontal="@dimen/studio_token_space_lg"
+    android:orientation="vertical" android:focusableInTouchMode="true">
+
+    <com.google.android.material.button.MaterialButton
+        android:id="@+id/saveCurrent" style="@style/StudioSecondary"
+        android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:layout_marginTop="@dimen/studio_token_space_sm"
+        android:visibility="gone" />
+
+    <EditText android:id="@+id/searchLinks"
+        android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:minHeight="@dimen/studio_control" android:inputType="textNoSuggestions"
+        android:importantForAutofill="no" android:saveEnabled="false"
+        android:textSize="@dimen/studio_type_body" android:hint="@string/studio_fav_search" />
+
+    <TextView android:id="@+id/emptyLinks"
+        android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:paddingVertical="@dimen/studio_token_space_lg" android:gravity="center"
+        android:textAppearance="@style/StudioBody" android:textColor="?attr/colorOnSurfaceVariant"
+        android:accessibilityLiveRegion="polite" />
+
+    <ListView android:id="@+id/savedLinks"
+        android:layout_width="match_parent" android:layout_height="320dp" android:layout_weight="1"
+        android:visibility="gone" android:divider="@null" />
+</LinearLayout>

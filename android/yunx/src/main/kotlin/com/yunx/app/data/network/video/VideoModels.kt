@@ -63,7 +63,10 @@ data class VideoMedia(
      * 媒体类型保持 [VideoMediaKind.IMAGE]，所以结果页的网格/多选/批量下载都不受影响；
      * 空 = 普通静图。
      */
-    val motionUrl: String = ""
+    val motionUrl: String = "",
+    /** 所选流的可信像素宽高（0 表示解析源未提供尺寸元数据） */
+    val width: Int = 0,
+    val height: Int = 0
 )
 
 /**

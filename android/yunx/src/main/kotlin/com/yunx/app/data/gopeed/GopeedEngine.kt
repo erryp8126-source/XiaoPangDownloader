@@ -579,7 +579,9 @@ object GopeedEngine {
         /** 文件个数（多文件种子 > 1） */
         val fileCount: Int,
         /** 落盘是**目录**（`<下载目录>/<种子名>/...`）还是单个文件（`<下载目录>/<种子名>`） */
-        val folder: Boolean
+        val folder: Boolean,
+        /** 单文件任务时的实际落盘文件名（空 = 未上报，由调用方用原文件名兜底） */
+        val singleFileName: String = ""
     )
 
     fun taskDetail(id: String): TaskDetail {
@@ -593,10 +595,17 @@ object GopeedEngine {
         val hasSubPath = (0 until count).any {
             files?.optJSONObject(it)?.optString("path").orEmpty().isNotBlank()
         }
+        val firstFileName = if (count == 1 && !hasSubPath) {
+            files?.optJSONObject(0)?.optString("name").orEmpty()
+                .ifBlank { data.optJSONObject("meta")?.optJSONObject("opts")?.optString("name").orEmpty() }
+        } else {
+            ""
+        }
         return TaskDetail(
             name = res?.optString("name").orEmpty().ifBlank { data.optString("name") },
             fileCount = count,
-            folder = hasSubPath || count > 1
+            folder = hasSubPath || count > 1,
+            singleFileName = firstFileName
         )
     }
 

@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.IO;
 using System.Text;
+using XiaoPang.Core.Downloads;
 using XiaoPang.Core.Logging;
 using XiaoPang.Core.Network;
 using XiaoPang.Core.YtDlp;
@@ -49,6 +50,17 @@ public sealed class YtDlpDesktopService
         }
 
         using var proc = Process.Start(psi) ?? throw new InvalidOperationException("无法启动 yt-dlp 进程。");
+        using var stop = ct.Register(() =>
+        {
+            try
+            {
+                if (!proc.HasExited) proc.Kill(entireProcessTree: true);
+            }
+            catch (Exception)
+            {
+                // Process or child process already exited or handle closed during cancellation.
+            }
+        });
         var stdoutTask = proc.StandardOutput.ReadToEndAsync(ct);
         var stderrTask = proc.StandardError.ReadToEndAsync(ct);
 
@@ -77,7 +89,8 @@ public sealed class YtDlpDesktopService
         string? ytDlpPath,
         string? ffmpegPath,
         Action<string>? onOutputLine = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? resumeToken = null)
     {
         if (string.IsNullOrWhiteSpace(ytDlpPath) || !File.Exists(ytDlpPath))
         {
@@ -92,76 +105,117 @@ public sealed class YtDlpDesktopService
 
         var proxyArg = await PrepareProxyArgumentAsync(useProxy, proxyInput, ct);
         Directory.CreateDirectory(outputDir);
+        var stagingDir = VideoIdentity.StagingDirectory(outputDir, resumeToken);
+        Directory.CreateDirectory(stagingDir);
+        var preserveStagingForResume = false;
 
         var modeTag = useProxy ? "PROXY/YTDLP" : "DIRECT/YTDLP";
         _logger.Info(modeTag, $"开始下载 selector={format.FormatSelector} url={videoUrl} {(useProxy ? $"proxy={proxyInput.Trim()}" : "proxy=disabled")}");
 
-        var psi = new ProcessStartInfo
+        try
         {
-            FileName = ytDlpPath,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            StandardOutputEncoding = Encoding.UTF8,
-            StandardErrorEncoding = Encoding.UTF8
-        };
-
-        var template = Path.Combine(outputDir, "%(title).80s [%(id)s].%(ext)s");
-        var ffmpegDir = !string.IsNullOrWhiteSpace(ffmpegPath) ? Path.GetDirectoryName(ffmpegPath) : null;
-        foreach (var arg in YtDlpArgumentBuilder.BuildDownloadArguments(videoUrl, format, template, proxyArg, ffmpegDir))
-        {
-            psi.ArgumentList.Add(arg);
-        }
-
-        using var proc = Process.Start(psi) ?? throw new InvalidOperationException("无法启动 yt-dlp 下载进程。");
-
-        string? movedPath = null;
-        var stderrLines = new List<string>();
-
-        var readOut = Task.Run(async () =>
-        {
-            while (await proc.StandardOutput.ReadLineAsync(ct) is { } line)
+            var psi = new ProcessStartInfo
             {
-                if (line.StartsWith("XIAOPANG_FILE:", StringComparison.Ordinal))
+                FileName = ytDlpPath,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                StandardOutputEncoding = Encoding.UTF8,
+                StandardErrorEncoding = Encoding.UTF8
+            };
+
+            var template = Path.Combine(stagingDir, VideoIdentity.OutputTemplate(videoUrl, format.FormatSelector));
+            var ffmpegDir = !string.IsNullOrWhiteSpace(ffmpegPath) ? Path.GetDirectoryName(ffmpegPath) : null;
+            foreach (var arg in YtDlpArgumentBuilder.BuildDownloadArguments(videoUrl, format, template, proxyArg, ffmpegDir))
+            {
+                psi.ArgumentList.Add(arg);
+            }
+
+            using var proc = Process.Start(psi) ?? throw new InvalidOperationException("无法启动 yt-dlp 下载进程。");
+
+            using var stop = ct.Register(() =>
+            {
+                try
                 {
-                    movedPath = line["XIAOPANG_FILE:".Length..].Trim();
+                    if (!proc.HasExited) proc.Kill(entireProcessTree: true);
                 }
-                else if (!string.IsNullOrWhiteSpace(line))
+                catch (Exception)
                 {
-                    onOutputLine?.Invoke(LogSanitizer.SanitizeLine(line));
+                    // Process or child process (e.g. ffmpeg) already exited or handle closed during cancellation.
+                }
+            });
+            string? movedPath = null;
+            var stderrLines = new List<string>();
+
+            var readOut = Task.Run(async () =>
+            {
+                while (await proc.StandardOutput.ReadLineAsync(ct) is { } line)
+                {
+                    if (line.StartsWith("XIAOPANG_FILE:", StringComparison.Ordinal))
+                    {
+                        movedPath = line["XIAOPANG_FILE:".Length..].Trim();
+                    }
+                    else if (!string.IsNullOrWhiteSpace(line))
+                    {
+                        onOutputLine?.Invoke(LogSanitizer.SanitizeLine(line));
+                    }
+                }
+            }, ct);
+
+            var readErr = Task.Run(async () =>
+            {
+                while (await proc.StandardError.ReadLineAsync(ct) is { } line)
+                {
+                    if (!string.IsNullOrWhiteSpace(line))
+                    {
+                        stderrLines.Add(LogSanitizer.SanitizeLine(line));
+                    }
+                }
+            }, ct);
+
+            try { await Task.WhenAll(proc.WaitForExitAsync(ct), readOut, readErr); }
+            finally
+            {
+                if (ct.IsCancellationRequested)
+                {
+                    preserveStagingForResume = !string.IsNullOrWhiteSpace(resumeToken);
+                    await proc.WaitForExitAsync();
                 }
             }
-        }, ct);
+            ct.ThrowIfCancellationRequested();
 
-        var readErr = Task.Run(async () =>
-        {
-            while (await proc.StandardError.ReadLineAsync(ct) is { } line)
+            if (proc.ExitCode != 0)
             {
-                if (!string.IsNullOrWhiteSpace(line))
+                var errText = string.Join(" | ", stderrLines.TakeLast(4));
+                _logger.Error(modeTag, $"下载失败（退出码 {proc.ExitCode}）：{errText}");
+                throw new InvalidOperationException($"yt-dlp 下载失败：{errText}");
+            }
+
+            if (string.IsNullOrWhiteSpace(movedPath) || !File.Exists(movedPath))
+            {
+                throw new FileNotFoundException("yt-dlp 已退出但未定位到最终输出文件。");
+            }
+
+            var finalPath = FileNameCollisionPolicy.MoveTempFileAtomically(movedPath, outputDir, Path.GetFileName(movedPath));
+            var sizeMb = new FileInfo(finalPath).Length / (1024.0 * 1024.0);
+            _logger.Info(modeTag, $"下载完成 文件={finalPath} 大小={sizeMb:F2} MB");
+            return finalPath;
+        }
+        finally
+        {
+            if (!preserveStagingForResume)
+            {
+                try
                 {
-                    stderrLines.Add(LogSanitizer.SanitizeLine(line));
+                    if (Directory.Exists(stagingDir)) Directory.Delete(stagingDir, recursive: true);
+                }
+                catch
+                {
+                    // best effort cleanup of per-attempt staging dir
                 }
             }
-        }, ct);
-
-        await Task.WhenAll(proc.WaitForExitAsync(ct), readOut, readErr);
-
-        if (proc.ExitCode != 0)
-        {
-            var errText = string.Join(" | ", stderrLines.TakeLast(4));
-            _logger.Error(modeTag, $"下载失败（退出码 {proc.ExitCode}）：{errText}");
-            throw new InvalidOperationException($"yt-dlp 下载失败：{errText}");
         }
-
-        if (string.IsNullOrWhiteSpace(movedPath) || !File.Exists(movedPath))
-        {
-            throw new FileNotFoundException("yt-dlp 已退出但未定位到最终输出文件。");
-        }
-
-        var sizeMb = new FileInfo(movedPath).Length / (1024.0 * 1024.0);
-        _logger.Info(modeTag, $"下载完成 文件={movedPath} 大小={sizeMb:F2} MB");
-        return movedPath;
     }
 
     private async Task<string?> PrepareProxyArgumentAsync(bool useProxy, string proxyInput, CancellationToken ct)

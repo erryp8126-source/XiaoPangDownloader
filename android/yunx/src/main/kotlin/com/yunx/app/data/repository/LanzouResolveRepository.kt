@@ -20,11 +20,15 @@ package com.yunx.app.data.repository
 
 import com.yunx.app.R
 import com.yunx.app.data.network.LanzouApi
+import com.yunx.app.data.network.LanzouErrorKind
+import com.yunx.app.data.network.LanzouShareException
 import com.yunx.app.data.network.LanzouSharePage
 import com.yunx.app.data.network.model.DownloadLink
 import com.yunx.app.data.network.model.ShareFile
 import com.yunx.app.data.network.model.ShareSession
 import com.yunx.app.util.AppStrings
+import kotlinx.coroutines.CancellationException
+import java.io.IOException
 
 /**
  * 蓝奏云分享解析仓库（文档 §3）：**匿名**，无需登录。
@@ -35,22 +39,42 @@ class LanzouResolveRepository(
     private val api: LanzouApi
 ) : ShareResolveRepository {
 
-    private val pageCache = mutableMapOf<String, LanzouSharePage>()
+    private val cacheLock = Any()
+    private val pageCache = object : LinkedHashMap<String, LanzouSharePage>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, LanzouSharePage>?): Boolean =
+            size > 64
+    }
+
+    private fun getCachedPage(shareId: String): LanzouSharePage? =
+        synchronized(cacheLock) { pageCache[shareId] }
+
+    private fun putCachedPage(shareId: String, page: LanzouSharePage) {
+        synchronized(cacheLock) {
+            pageCache[shareId] = page
+        }
+    }
 
     override suspend fun createSession(link: String, pwd: String?, cookie: String): Result<ShareSession> =
-        runCatching {
+        runShareCall {
+            // 蓝奏云分享全链路匿名解析，绝不向分享域名或备用镜像转发个人盘登录凭据（忽略 cookie）
             val page = api.resolveShare(link, pwd)
             if (page.needsPwd && pwd.isNullOrBlank()) {
-                throw IllegalStateException(AppStrings.get(R.string.er_lanzou_pwd_required))
+                throw LanzouShareException(
+                    LanzouErrorKind.PASSCODE_REQUIRED,
+                    AppStrings.get(R.string.er_lanzou_pwd_required)
+                )
             }
-            pageCache[page.shareUrl] = page
+            putCachedPage(page.shareUrl, page)
             ShareSession(shareId = page.shareUrl, stoken = pwd.orEmpty(), title = page.title)
         }
 
     override suspend fun listFiles(session: ShareSession, dirFid: String, cookie: String): Result<List<ShareFile>> =
-        runCatching {
-            val page = pageCache[session.shareId]
-                ?: throw IllegalStateException(AppStrings.get(R.string.er_lanzou_session_expired))
+        runShareCall {
+            val page = getCachedPage(session.shareId)
+                ?: throw LanzouShareException(
+                    LanzouErrorKind.EXPIRED,
+                    AppStrings.get(R.string.er_lanzou_session_expired)
+                )
             val pwd = session.stoken.takeIf { it.isNotBlank() }
             if (page.isFolder) {
                 api.listShareFolder(page, pwd, dirFid)
@@ -78,18 +102,51 @@ class LanzouResolveRepository(
         session: ShareSession,
         file: ShareFile,
         cookie: String
-    ): Result<DownloadLink> = runCatching {
-        val page = pageCache[session.shareId]
-            ?: throw IllegalStateException(AppStrings.get(R.string.er_lanzou_session_expired))
-        api.getShareDownloadLink(page, file, session.stoken.takeIf { it.isNotBlank() })
-    }
+    ): Result<DownloadLink> = getGuestShareDownloadLink(session, file)
+
+    override suspend fun getShareDownloadLink(
+        session: ShareSession,
+        file: ShareFile,
+        cookie: String,
+        subItemPwd: String?
+    ): Result<DownloadLink> = getGuestShareDownloadLink(session, file, subItemPwd)
 
     override suspend fun getGuestShareDownloadLink(
         session: ShareSession,
         file: ShareFile
-    ): Result<DownloadLink> = runCatching {
-        val page = pageCache[session.shareId]
-            ?: throw IllegalStateException(AppStrings.get(R.string.er_lanzou_session_expired))
-        api.getShareDownloadLink(page, file, session.stoken.takeIf { it.isNotBlank() })
+    ): Result<DownloadLink> = getGuestShareDownloadLink(session, file, null)
+
+    override suspend fun getGuestShareDownloadLink(
+        session: ShareSession,
+        file: ShareFile,
+        subItemPwd: String?
+    ): Result<DownloadLink> = runShareCall {
+        val page = getCachedPage(session.shareId)
+            ?: throw LanzouShareException(
+                LanzouErrorKind.EXPIRED,
+                AppStrings.get(R.string.er_lanzou_session_expired)
+            )
+        api.getShareDownloadLink(
+            page = page,
+            file = file,
+            pwd = session.stoken.takeIf { it.isNotBlank() },
+            subItemPwd = subItemPwd?.trim()?.takeIf { it.isNotBlank() }
+        )
+    }
+
+    private inline fun <T> runShareCall(block: () -> T): Result<T> = try {
+        Result.success(block())
+    } catch (ce: CancellationException) {
+        throw ce
+    } catch (ioe: IOException) {
+        Result.failure(
+            LanzouShareException(
+                LanzouErrorKind.NETWORK,
+                AppStrings.get(R.string.e2_lanzou_network_error),
+                ioe
+            )
+        )
+    } catch (t: Throwable) {
+        Result.failure(t)
     }
 }

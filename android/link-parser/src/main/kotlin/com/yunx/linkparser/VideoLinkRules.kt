@@ -46,7 +46,7 @@ object VideoLinkRules {
         Rule(VideoPlatformId.DOUYIN, "short", Regex("""jx\.douyin\.com/[A-Za-z0-9_\-]+""", RegexOption.IGNORE_CASE)),
         Rule(
             VideoPlatformId.DOUYIN, "video",
-            Regex("""(?:www\.)?douyin\.com/(video|note)/(\d{10,})""", RegexOption.IGNORE_CASE)
+            Regex("""(?:www\.)?douyin\.com/(?:slides|video|note)/(\d{10,})""", RegexOption.IGNORE_CASE)
         ),
         Rule(
             VideoPlatformId.DOUYIN, "video",

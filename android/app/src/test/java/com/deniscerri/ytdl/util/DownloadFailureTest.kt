@@ -11,6 +11,17 @@ import org.junit.Test
 class DownloadFailureTest {
     private data class Case(val error: String, val type: Type, val actions: List<Action> = emptyList())
 
+    @Test
+    fun parseFailureDistinguishesRefusedProxyFromRemoteSite() {
+        val error = "ERROR: [generic] qa: Unable to download webpage: ('Unable to connect to proxy', " +
+            "NewConnectionError(HTTPConnection(host='127.0.0.1', port=7890): [Errno 111] Connection refused))"
+        assertEquals(true, DownloadFailure.isExplicitProxyFailure(error))
+        assertEquals(listOf(Action.PROXY_SETTINGS), DownloadFailure.classify(error, Source.YT_DLP).actions)
+        assertFalse(DownloadFailure.isExplicitProxyFailure("Connection refused"))
+        assertEquals(listOf(Action.REPARSE), DownloadFailure.classify("HTTP Error 403: Forbidden", Source.YT_DLP).actions)
+        assertFalse(DownloadFailure.classify(error, Source.YUNX).actions.contains(Action.PROXY_SETTINGS))
+    }
+
     private val cases = listOf(
         Case("ERROR: [twitter] Unable to download webpage", Type.OTHER),
         Case("ERROR: unable to download video data: HTTP Error 403: Forbidden",
@@ -77,5 +88,21 @@ class DownloadFailureTest {
         val exception = "java.net.UnknownHostException: Unable to resolve host"
         assertEquals("$exception\nat extractor.download(File.kt:42)",
             DownloadFailure.logError(preamble + exception + "\n    at extractor.download(File.kt:42)"))
+    }
+
+    @Test
+    fun sponsorBlockTunnelFailureIsNotBlamedOnExpiredVideoLinkWhileVideo403StaysStrict() {
+        val sbProxy403 = "Preprocessing: ERROR: [SponsorBlock] Unable to communicate with SponsorBlock API: " +
+            "Unable to download JSON metadata: Tunnel connection failed: 403 Forbidden"
+        assertEquals(
+            DownloadFailure.Result(Type.CONNECTION, listOf(Action.PROXY_SETTINGS)),
+            DownloadFailure.classify(sbProxy403, Source.YT_DLP)
+        )
+        // 视频站点本身返回 403 仍严格归类为 LINK_REJECTED
+        val video403 = "ERROR: [youtube] jNQXAC9IVRw: unable to download video data: HTTP Error 403: Forbidden"
+        assertEquals(
+            DownloadFailure.Result(Type.LINK_REJECTED, listOf(Action.REPARSE)),
+            DownloadFailure.classify(video403, Source.YT_DLP)
+        )
     }
 }

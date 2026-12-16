@@ -18,6 +18,8 @@
 
 package com.yunx.app.data.network
 
+import com.yunx.linkparser.ShareLinkHostRules
+
 /**
  * 蓝奏云常量（文档 §1）。
  */
@@ -63,19 +65,8 @@ object LanzouConstants {
      * ★ lanzn 是 2026-10 起在用的新族（issue #197），漏了它 `isLanzouHost` 会把新链接判成非蓝奏。
      *   必须与 ShareLinkParser.lanzouShareIdRegex 的域名族一致（那边抠 shareId，这边判平台）。
      */
-    private val HOST_REGEX =
-        Regex(
-            """^(?:[a-z0-9-]+\.)*(?:lanzou[a-z]?|lan[zs]o[ux]|lanzn)\.(?:com|net|org|cn)$""",
-            RegexOption.IGNORE_CASE
-        )
+    fun isLanzouHost(host: String): Boolean = ShareLinkHostRules.isStandardLanzouHost(host)
 
-    fun isLanzouHost(host: String): Boolean = HOST_REGEX.matches(host)
-
-    /** 将分享链接规范为 https、去掉 fragment、去掉多余 query（保留 pwd 类参数由调用方处理） */
-    fun normalizeShareUrl(url: String): String {
-        var u = url.trim()
-        u = u.replaceFirst(Regex("^http://", RegexOption.IGNORE_CASE), "https://")
-        u = u.substringBefore('#')
-        return u.trimEnd('/')
-    }
+    /** 将分享链接或含提取码文案规范为干净的 https URL、去掉 fragment 与尾部斜杠 */
+    fun normalizeShareUrl(url: String): String = ShareLinkHostRules.extractCleanHttpsUrl(url)
 }

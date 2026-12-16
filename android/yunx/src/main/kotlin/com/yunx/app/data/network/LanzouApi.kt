@@ -43,8 +43,11 @@ import java.net.URI
 /** 个人盘登录态参数（文档 §B1）。 */
 data class LanzouLoginParams(val uid: String, val vei: String)
 
-/** 文件夹分页参数（文档 §A7）。 */
-data class LanzouFolderParams(val lx: String, val fid: String, val t: String, val k: String)
+/** 文件夹分页参数（文档 §A7，兼容新版混淆变量名与扩展字段）。 */
+data class LanzouFolderParams(
+    val ajaxUrl: String,
+    val baseFields: List<Pair<String, String>>
+)
 
 /** 分享页解析结果。 */
 data class LanzouSharePage(
@@ -57,7 +60,8 @@ data class LanzouSharePage(
     val fileId: String?,
     val folderParams: LanzouFolderParams?,
     val html: String,
-    val singleFile: ShareFile?
+    val singleFile: ShareFile?,
+    val verifiedJumpUrl: String? = null
 )
 
 /**
@@ -69,28 +73,15 @@ class LanzouApi(
     private val clientProvider: () -> OkHttpClient = { HttpClients.apiClient() }
 ) {
     private val client get() = clientProvider()
-    private val noRedirect get() = client.newBuilder().followRedirects(false).build()
-
-    // 蓝奏可能返回 acw_sc__v2 的 JS 校验页（并下发 down_ip 等 Cookie）：
-    // 按 host 记录 Cookie，遇到校验页时本地计算 Cookie 并重放一次（acw_sc__v2 的置换算法见本文件）。
-    private val cookieJar = java.util.concurrent.ConcurrentHashMap<String, MutableMap<String, String>>()
+    private val noRedirect
+        get() = client.newBuilder()
+            .followRedirects(false)
+            .retryOnConnectionFailure(false)
+            .connectTimeout(6, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
+            .build()
 
     private fun hostOf(url: String): String = runCatching { URI(url).host }.getOrNull().orEmpty()
-
-    private fun setCookie(host: String, name: String, value: String) {
-        if (host.isBlank()) return
-        cookieJar.getOrPut(host) { java.util.concurrent.ConcurrentHashMap() }[name] = value
-    }
-
-    private fun cookieHeader(host: String): String =
-        cookieJar[host]?.entries?.joinToString("; ") { "${it.key}=${it.value}" } ?: ""
-
-    /** 合并按域 Cookie 罐与调用方追加的 Cookie 串（如 down_ip=1）。 */
-    private fun mergedCookie(host: String, extra: String?): String =
-        listOfNotNull(
-            cookieHeader(host).takeIf { it.isNotEmpty() },
-            extra?.takeIf { it.isNotBlank() }
-        ).joinToString("; ")
 
     // ---------- 个人盘（文档 §4） ----------
 
@@ -444,62 +435,128 @@ class LanzouApi(
 
     // ---------- 匿名分享（文档 §3） ----------
 
-    /** A1/A2：获取分享页并解析（文件夹分享 / 文件分享）。 */
+    /**
+     * A1/A2：获取分享页并解析（文件夹分享 / 文件分享）。
+     * - 仅在标准蓝奏云的受信同服务镜像域名内做有界 HTTPS 回退（超时 / TLS 证书异常触发），保持完整系统证书校验，
+     *   绝不向任何分享域或回退域转发个人登录凭据，且与蓝奏优享（ilanzou）严格隔离；
+     * - 对需要提取码的单文件分享，在提供提取码时立即校验提取码并从 `inf` 还原真实文件名，区分提取码错误与失效。
+     */
     suspend fun resolveShare(shareUrl: String, pwd: String?): LanzouSharePage = withContext(Dispatchers.IO) {
         val normalized = LanzouConstants.normalizeShareUrl(shareUrl)
-        val html = fetchPageFollowingLanzou(normalized)
-        val uri = URI(normalized)
+        val cookieStore = LanzouChallengeCookieStore()
+        LanzouShareSupport.executeWithBoundedMirrorFallback(
+            shareUrl = normalized,
+            networkErrorMessage = { AppStrings.get(R.string.e2_lanzou_network_error) },
+            onBeforeFallbackHost = cookieStore::clearHost
+        ) { candidateUrl, _ ->
+            resolveSingleCandidateShare(candidateUrl, pwd, cookieStore)
+        }
+    }
+
+    private fun resolveSingleCandidateShare(
+        candidateUrl: String,
+        pwd: String?,
+        cookieStore: LanzouChallengeCookieStore
+    ): LanzouSharePage {
+        val (landedUrl, html) = fetchPageFollowingLanzouWithUrl(candidateUrl, cookieStore)
+        val uri = URI(landedUrl)
         val origin = "${uri.scheme}://${uri.host}"
-        val title = extractTitle(html)
-        val needsPwd = html.contains("请输入密码") || html.contains("id=\"pwbox\"") ||
-            html.contains("input_password") || html.contains("密码不正确") ||
-            // 新版模板用 `function down_p(` 标记「这个分享要提取码」，页面上不再有中文提示
-            html.contains("function down_p(")
+        val cleanJs = LanzouShareSupport.stripJsComments(html)
+        val htmlTitle = LanzouShareSupport.extractMeaningfulTitle(html)
+        val iconExt = LanzouShareSupport.extractIconTypeExtension(html)
+        val uploadDate = LanzouShareSupport.extractUploadDate(html)
+        val needsPwd = LanzouShareSupport.isPagePasswordProtected(html, cleanJs)
+        if (needsPwd && pwd.isNullOrBlank()) {
+            throw LanzouShareException(
+                LanzouErrorKind.PASSCODE_REQUIRED,
+                AppStrings.get(R.string.er_lanzou_pwd_required)
+            )
+        }
         val isFolder = html.contains("filemoreajax") || html.contains("class=\"filemore\"") ||
             html.contains("file_more")
         val iframeUrl = Regex("""<iframe[^>]+src=["']([^"']+)["']""").find(html)?.groupValues?.get(1)
             ?.let { absolutize(origin, it) }
-        val fileId = Regex("""(?:ajaxm|ajaxfile)\.php\?file=(\d+)""").find(html)?.groupValues?.get(1)
+        val fileId = Regex("""(?:ajaxm|ajaxfiles?)\.php\?file=(\d+)""").find(cleanJs)?.groupValues?.get(1)
             ?: Regex("""name=["']file["']\s+value=["'](\d+)["']""").find(html)?.groupValues?.get(1)
-            ?: Regex("""file=(\d+)""").find(html)?.groupValues?.get(1)
+            ?: Regex("""file=(\d+)""").find(cleanJs)?.groupValues?.get(1)
         val folderParams = if (isFolder) {
-            val lx = jsVar(html, "lx")
-            val fid = jsVar(html, "fid") ?: uri.path.substringAfterLast('/')
-            val t = jsVar(html, "t")
-            val k = jsVar(html, "k")
-            if (lx != null && t != null && k != null) LanzouFolderParams(lx, fid, t, k) else null
+            LanzouShareSupport.extractFolderAjaxSpec(html, origin, uri.path.substringAfterLast('/'))
+                ?.let { LanzouFolderParams(ajaxUrl = it.ajaxUrl, baseFields = it.baseFields) }
         } else null
         val shareId = uri.path.trim('/').substringAfterLast('/').ifBlank { uri.path.trim('/') }
         // 单文件分享的展示大小：从页面文本「文件大小：1.5 M」里读
         val displaySize = Regex("""(?:文件大小|大小)\s*[:：]\s*([\d.]+)\s*([KMGT]?)(?:i?B)?""", RegexOption.IGNORE_CASE)
             .find(html)?.let { parseDisplaySize("${it.groupValues[1]} ${it.groupValues[2]}") } ?: 0L
+
+        var ajaxInfName: String? = null
+        var verifiedJump: String? = null
+        if (!isFolder && needsPwd && !pwd.isNullOrBlank()) {
+            val spec = LanzouShareSupport.extractDownprocessSpec(
+                html = html,
+                origin = origin,
+                fallbackFileId = fileId,
+                pwd = pwd,
+                needsPwd = true
+            ) ?: throw LanzouShareException(
+                LanzouErrorKind.OTHER,
+                AppStrings.get(R.string.e2_lanzou_download_params_missing)
+            )
+            // 分享取参固定传 cookie = null，绝不携带个人盘登录态
+            val ajaxJson = formPost(spec.ajaxUrl, spec.fields, landedUrl, origin, cookie = null, cookieStore = cookieStore)
+            validateAjax(ajaxJson)
+            ajaxInfName = LanzouShareSupport.extractAjaxInfFileName(
+                rawInf = ajaxJson.opt("inf").takeUnless { it == JSONObject.NULL },
+                isPasswordVerifyEndpoint = true
+            )
+            val dom = ajaxJson.optString("dom")
+            val rel = ajaxJson.optString("url")
+            if (dom.isNotBlank() && rel.isNotBlank() && !rel.startsWith("/") && !rel.contains("://")) {
+                runCatching { URI(dom) }.getOrNull()?.let { domUri ->
+                    if (!domUri.scheme.isNullOrBlank() && !domUri.host.isNullOrBlank()) {
+                        verifiedJump = "${domUri.scheme}://${domUri.host}/file/$rel"
+                    }
+                }
+            }
+        }
+
+        val resolvedSingleName = if (!isFolder) {
+            LanzouShareSupport.chooseSingleFileName(ajaxInfName, htmlTitle, iconExt, shareId)
+        } else ""
         val singleFile = if (!isFolder) {
             ShareFile(
                 fid = shareId,
-                fname = title,
+                fname = resolvedSingleName,
                 fsize = displaySize,
                 isdir = false,
                 pdirFid = "",
-                fidToken = ""
+                fidToken = "",
+                modifyTime = uploadDate
             )
         } else null
-        LanzouSharePage(
-            shareUrl = normalized,
+        val pageTitle = if (isFolder) {
+            htmlTitle.ifBlank { AppStrings.get(R.string.e2_lanzou_default_share_title).ifBlank { "蓝奏分享" } }
+        } else {
+            resolvedSingleName.ifBlank { AppStrings.get(R.string.e2_lanzou_default_share_title).ifBlank { "蓝奏分享" } }
+        }
+        return LanzouSharePage(
+            shareUrl = landedUrl,
             baseUrl = origin,
-            title = title.ifBlank { "蓝奏分享" },
+            title = pageTitle,
             isFolder = isFolder,
             needsPwd = needsPwd,
             iframeUrl = iframeUrl,
             fileId = fileId,
             folderParams = folderParams,
             html = html,
-            singleFile = singleFile
+            singleFile = singleFile,
+            verifiedJumpUrl = verifiedJump
         )
     }
 
     /** A7：文件夹分页列表。 */
     suspend fun listShareFolder(page: LanzouSharePage, pwd: String?, dirFid: String): List<ShareFile> =
         withContext(Dispatchers.IO) {
+            val cookieStore = LanzouChallengeCookieStore()
             val params = page.folderParams
                 ?: throw IllegalStateException(AppStrings.get(R.string.e2_lanzou_share_paging_error))
             val all = mutableListOf<ShareFile>()
@@ -513,18 +570,15 @@ class LanzouApi(
                 var body: JSONObject? = null
                 try {
                     body = formPost(
-                        url = "${page.baseUrl}/filemoreajax.php",
-                        fields = listOf(
-                            "lx" to params.lx,
-                            "fid" to params.fid,
-                            "t" to params.t,
-                            "k" to params.k,
+                        url = params.ajaxUrl,
+                        fields = params.baseFields + listOf(
                             "pwd" to pwd.orEmpty(),
                             "pg" to pg.toString()
                         ),
                         referer = page.shareUrl,
                         origin = page.baseUrl,
-                        cookie = null
+                        cookie = null,
+                        cookieStore = cookieStore
                     )
                 } catch (e: Exception) {
                     retries++
@@ -540,8 +594,8 @@ class LanzouApi(
                 }
                 retries = 0
                 if (zt == 2) return@withContext all
-                if (zt == 3) throw IllegalStateException(AppStrings.get(R.string.e2_lanzou_passcode_wrong))
-                if (zt != 1) throw IllegalStateException(AppStrings.get(R.string.e2_lanzou_parse_failed))
+                if (zt == 3) throw LanzouShareException(LanzouErrorKind.PASSCODE_WRONG, AppStrings.get(R.string.e2_lanzou_passcode_wrong))
+                if (zt != 1) throw LanzouShareException(LanzouErrorKind.OTHER, AppStrings.get(R.string.e2_lanzou_parse_failed))
                 val arr = pageBody.optJSONArray("text")
                 if (arr == null || arr.length() == 0) break
                 var added = 0
@@ -561,7 +615,7 @@ class LanzouApi(
                             fsize = parseDisplaySize(item.optString("size")),
                             isdir = false,
                             pdirFid = "",
-                            fidToken = if (reference.contains('?')) "${page.baseUrl}/$reference" else "",
+                            fidToken = LanzouShareSupport.buildFolderMemberUrl(page.baseUrl, reference),
                             modifyTime = item.optString("time")
                         )
                     )
@@ -574,86 +628,123 @@ class LanzouApi(
         }
 
     /** A2-A6：获取分享文件下载直链（匿名）。 */
-    suspend fun getShareDownloadLink(page: LanzouSharePage, file: ShareFile, pwd: String?): DownloadLink =
+    suspend fun getShareDownloadLink(
+        page: LanzouSharePage,
+        file: ShareFile,
+        pwd: String?,
+        subItemPwd: String? = null
+    ): DownloadLink =
         withContext(Dispatchers.IO) {
-            val origin = page.baseUrl
-            // ★ 文件夹分享的成员：落地页里没有该文件的下载参数（没有 ajaxm?file=N，也没有 sign），
-            //   必须先用成员自己的地址（listShareFolder 存在 fidToken 里的 `iXXXX?...`）二次落地，
-            //   再从这个成员页取参（文件夹页本身没有这些参数）。
-            val memberUrl = file.fidToken.takeIf { it.isNotBlank() }
-            var referer = memberUrl ?: page.shareUrl
-            var html = if (memberUrl != null) fetchPageFollowingLanzou(memberUrl) else page.html
-            // A2：同源 iframe 下载页（从当前落地页里取，成员页也走同一套）
-            val iframeSrc = Regex("""<iframe[^>]+src=["']([^"']+)["']""").find(html)?.groupValues?.get(1)
-                ?.let { absolutize(origin, it) }
-            if (iframeSrc != null) {
-                val iframeUri = runCatching { URI(iframeSrc) }.getOrNull()
-                if (iframeUri != null && iframeUri.host.equals(URI(referer).host, ignoreCase = true)) {
-                    html = fetchPage(iframeSrc, referer, null)
-                    referer = iframeSrc
-                } else if (iframeUri != null && iframeUri.host != null) {
-                    throw IllegalStateException(AppStrings.get(R.string.e2_lanzou_download_page_invalid))
+            val cookieStore = LanzouChallengeCookieStore()
+            try {
+                var origin = page.baseUrl
+                val memberUrl = file.fidToken.takeIf { it.isNotBlank() }
+                    ?: if (page.isFolder) {
+                        LanzouShareSupport.buildFolderMemberUrl(origin, file.fid).takeIf { it.isNotBlank() }
+                    } else null
+                // 单文件带提取码分享在解析阶段已完成过一次校验时，优先直接探测该跳转链接，避免连发两次 ajax 触发频控
+                if (memberUrl == null && !page.verifiedJumpUrl.isNullOrBlank()) {
+                    val cachedProbe = runCatching { probeAndVerify(page.verifiedJumpUrl, origin, cookieStore) }.getOrNull()
+                    if (cachedProbe != null) {
+                        return@withContext DownloadLink(
+                            fid = file.fid,
+                            filename = LanzouShareSupport.chooseSingleFileName(null, file.fname, "", file.fid, cachedProbe.first),
+                            downloadUrl = cachedProbe.first,
+                            size = cachedProbe.second
+                        )
+                    }
                 }
+                var referer: String
+                var html: String
+                if (memberUrl != null) {
+                    val (landedMemberUrl, memberHtml) = fetchPageFollowingLanzouWithUrl(memberUrl, cookieStore)
+                    referer = landedMemberUrl
+                    html = memberHtml
+                    runCatching { URI(landedMemberUrl) }.getOrNull()?.let { landedUri ->
+                        if (!landedUri.scheme.isNullOrBlank() && !landedUri.host.isNullOrBlank()) {
+                            origin = "${landedUri.scheme}://${landedUri.host}"
+                        }
+                    }
+                } else {
+                    referer = page.shareUrl
+                    html = page.html
+                }
+                // A2：同源 iframe 下载页（从当前落地页里取，成员页也走同一套）
+                val iframeSrc = Regex("""<iframe[^>]+src=["']([^"']+)["']""").find(html)?.groupValues?.get(1)
+                    ?.let { absolutize(origin, it) }
+                if (iframeSrc != null) {
+                    val iframeUri = runCatching { URI(iframeSrc) }.getOrNull()
+                    if (iframeUri != null && iframeUri.host.equals(URI(referer).host, ignoreCase = true)) {
+                        html = fetchPage(iframeSrc, referer, null, cookieStore)
+                        referer = iframeSrc
+                    } else if (iframeUri != null && iframeUri.host != null) {
+                        throw LanzouShareException(
+                            LanzouErrorKind.OTHER,
+                            AppStrings.get(R.string.e2_lanzou_download_page_invalid)
+                        )
+                    }
+                }
+                val cleanJs = LanzouShareSupport.stripJsComments(html)
+                // 成员子项仅依据自身落地页判断是否需要独立提取码，绝不继承或误传父文件夹提取码
+                val policy = LanzouShareSupport.resolveMemberPasscodePolicy(
+                    memberUrl = memberUrl,
+                    parentNeedsPwd = page.needsPwd,
+                    targetHtml = html,
+                    cleanJs = cleanJs,
+                    providedPwd = pwd,
+                    subItemPwd = subItemPwd
+                )
+                if (policy.passwordRequired && policy.effectivePwd.isNullOrBlank()) {
+                    throw LanzouShareException(
+                        LanzouErrorKind.PASSCODE_REQUIRED,
+                        AppStrings.get(R.string.e2_lanzou_passcode_required)
+                    )
+                }
+                val spec = LanzouShareSupport.extractDownprocessSpec(
+                    html = html,
+                    origin = origin,
+                    fallbackFileId = if (memberUrl == null) page.fileId else null,
+                    pwd = policy.effectivePwd,
+                    needsPwd = policy.passwordRequired
+                ) ?: throw LanzouShareException(
+                    LanzouErrorKind.OTHER,
+                    AppStrings.get(R.string.e2_lanzou_download_params_missing)
+                )
+                val ajaxJson = formPost(spec.ajaxUrl, spec.fields, referer, origin, cookie = null, cookieStore = cookieStore)
+                validateAjax(ajaxJson)
+                val dom = ajaxJson.optString("dom")
+                val rel = ajaxJson.optString("url")
+                if (dom.isBlank() || rel.isBlank() || rel.startsWith("/") || rel.contains("://")) {
+                    throw LanzouShareException(
+                        LanzouErrorKind.OTHER,
+                        AppStrings.get(R.string.e2_lanzou_parse_failed)
+                    )
+                }
+                val domOrigin = runCatching { URI(dom) }.getOrNull()
+                    ?: throw LanzouShareException(
+                        LanzouErrorKind.OTHER,
+                        AppStrings.get(R.string.e2_lanzou_parse_failed)
+                    )
+                val jump = "${domOrigin.scheme}://${domOrigin.host}/file/$rel"
+                val (finalUrl, size) = probeAndVerify(jump, origin, cookieStore)
+                val ajaxInfName = LanzouShareSupport.extractAjaxInfFileName(
+                    rawInf = ajaxJson.opt("inf").takeUnless { it == JSONObject.NULL },
+                    isPasswordVerifyEndpoint = policy.passwordRequired
+                )
+                val memberTitle = if (file.fname.isNotBlank()) file.fname else LanzouShareSupport.extractMeaningfulTitle(html)
+                DownloadLink(
+                    fid = file.fid,
+                    filename = LanzouShareSupport.chooseSingleFileName(ajaxInfName, memberTitle, "", file.fid, finalUrl),
+                    downloadUrl = finalUrl,
+                    size = size
+                )
+            } catch (e: java.io.IOException) {
+                throw LanzouShareException(
+                    LanzouErrorKind.NETWORK,
+                    AppStrings.get(R.string.e2_lanzou_network_error),
+                    e
+                )
             }
-            val fileId = page.fileId
-                ?: Regex("""(?:ajaxm|ajaxfile)\.php\?file=(\d+)""").find(html)?.groupValues?.get(1)
-                ?: Regex("""file=(\d+)""").find(html)?.groupValues?.get(1)
-                ?: throw IllegalStateException(AppStrings.get(R.string.e2_lanzou_parse_failed))
-            // A3：取下载参数（新版模板放在 data 对象里，旧版是 var）
-            // 是否走「带密码」分支要看**页面本身**要不要提取码，不能只看用户填没填：
-            // 不需要密码的分享被塞进 p/kd 分支会直接失败，需要密码的分享填了码也可能被当普通页。
-            val passwordRequired = page.needsPwd || html.contains("function down_p(")
-            if (passwordRequired && pwd.isNullOrBlank()) {
-                throw IllegalStateException(AppStrings.get(R.string.e2_lanzou_passcode_required))
-            }
-            val withPwd = passwordRequired && !pwd.isNullOrBlank()
-            // 下载接口可能在同源，也可能在 apifile.woozooo.com（新版页面用 domain1/domain2 或 url: 给出完整地址）
-            val ajaxUrl = resolveAjaxUrl(html, origin, fileId, withPwd)
-            // 新版把参数放在 data:{action:'downprocess',sign:…} 里，旧版才是 var sign / wp_sign
-            val downData = dataObjects(html).lastOrNull {
-                it["action"] == "downprocess" && !it["sign"].isNullOrBlank()
-            }
-            val sign = downData?.get("sign")
-                ?: jsVar(html, "wp_sign")
-                ?: jsVar(html, "sign")
-                ?: inputValue(html, "sign")
-                ?: throw IllegalStateException(AppStrings.get(R.string.e2_lanzou_download_params_missing))
-            val fields = mutableListOf<Pair<String, String>>()
-            fields += "action" to "downprocess"
-            fields += "sign" to sign
-            if (withPwd) {
-                fields += "p" to pwd!!
-                fields += "kd" to "1"
-            } else {
-                // 无密码协议：signs/websignkey 来自 ajaxdata（或 data 对象），websign 原样透传，kd 固定 1。
-                // key 为空时服务端必拒 —— 这时直接报「缺少下载参数」，别把空 key 发出去换一个看不懂的失败。
-                val ajaxData = jsVar(html, "ajaxdata") ?: downData?.get("signs") ?: ""
-                val key = downData?.get("websignkey")?.takeIf { it.isNotBlank() }
-                    ?: ajaxData.ifBlank { jsVar(html, "websignkey") ?: inputValue(html, "websignkey") ?: "" }
-                if (key.isBlank()) throw IllegalStateException(AppStrings.get(R.string.e2_lanzou_download_params_missing))
-                if (ajaxData.isNotBlank()) fields += "signs" to ajaxData
-                fields += "websignkey" to key
-                fields += "websign" to (downData?.get("websign") ?: jsVar(html, "websign") ?: "")
-                fields += "kd" to "1"
-                fields += "ves" to "1"
-            }
-            val ajaxJson = formPost(ajaxUrl, fields, referer, origin, null)
-            validateAjax(ajaxJson)
-            val dom = ajaxJson.optString("dom")
-            val rel = ajaxJson.optString("url")
-            if (dom.isBlank() || rel.isBlank() || rel.startsWith("/") || rel.contains("://")) {
-                throw IllegalStateException(AppStrings.get(R.string.e2_lanzou_parse_failed))
-            }
-            val domOrigin = runCatching { URI(dom) }.getOrNull()
-                ?: throw IllegalStateException(AppStrings.get(R.string.e2_lanzou_parse_failed))
-            val jump = "${domOrigin.scheme}://${domOrigin.host}/file/$rel"
-            val (finalUrl, size) = probeAndVerify(jump, origin)
-            DownloadLink(
-                fid = file.fid,
-                filename = file.fname.ifBlank { ajaxJson.optString("inf") },
-                downloadUrl = finalUrl,
-                size = size
-            )
         }
 
     // ---------- 个人盘下载 ----------
@@ -678,10 +769,14 @@ class LanzouApi(
 
     // ---------- 内部 ----------
 
-    private fun probeAndVerify(jump: String, shareOrigin: String): Pair<String, Long> {
+    private fun probeAndVerify(
+        jump: String,
+        shareOrigin: String,
+        cookieStore: LanzouChallengeCookieStore
+    ): Pair<String, Long> {
         var url = jump
         // 下载节点要求注入 down_ip=1 Cookie（文档 §A4）
-        setCookie(hostOf(jump), "down_ip", "1")
+        cookieStore.set(hostOf(jump), "down_ip", "1")
         var confirmedHosts = mutableSetOf<String>()
         val challenges = mutableSetOf<String>()
         val visited = mutableSetOf<String>()
@@ -690,7 +785,7 @@ class LanzouApi(
                 ?: throw IllegalStateException(AppStrings.get(R.string.e2_lanzou_download_url_unavailable))
             val host = uri.host ?: throw IllegalStateException(AppStrings.get(R.string.e2_lanzou_download_url_unavailable))
             if (!visited.add(url)) throw IllegalStateException(AppStrings.get(R.string.e2_lanzou_download_url_loop))
-            val response = headRequest(url, shareOrigin)
+            val response = headRequest(url, shareOrigin, cookieStore)
             when {
                 response.code in 300..399 -> {
                     val loc = response.location ?: throw IllegalStateException(AppStrings.get(R.string.e2_lanzou_download_url_unavailable))
@@ -703,12 +798,12 @@ class LanzouApi(
                     val isHtml = contentType.contains("text/html")
                     response.close()
                     if (isHtml) {
-                        val body = httpGetText(url, shareOrigin)
+                        val body = httpGetText(url, shareOrigin, cookieStore)
                         // 下载节点可能先返回 acw_sc__v2 人机校验页：计算 Cookie 后重放
                         val challenge = lanzouChallengeCookie(body)
                         if (challenge != null) {
                             if (!challenges.add(host)) throw IllegalStateException(AppStrings.get(R.string.e2_lanzou_verify_required))
-                            setCookie(host, "acw_sc__v2", challenge)
+                            cookieStore.set(host, "acw_sc__v2", challenge)
                             // 带 Cookie 重放的是**同一个 URL**：要先把它从「已访问」里摘掉，
                             // 否则下一轮 visited.add 会误判成循环跳转（旧实现就是这么必死的）
                             visited.remove(url)
@@ -716,7 +811,7 @@ class LanzouApi(
                         }
                         if (body.contains("验证并下载")) {
                             if (confirmedHosts.add(host)) {
-                                val verified = submitVerify(url, body, shareOrigin)
+                                val verified = submitVerify(url, body, shareOrigin, cookieStore)
                                 if (verified != null) {
                                     url = verified
                                     return@repeat
@@ -728,7 +823,7 @@ class LanzouApi(
                     }
                     // HEAD 未给大小或缺少 content-type：回退 GET Range
                     if (size <= 0) {
-                        val fallback = rangeProbe(url, shareOrigin)
+                        val fallback = rangeProbe(url, shareOrigin, cookieStore)
                         if (fallback.second > 0) return url to fallback.second
                     }
                     return url to size
@@ -743,7 +838,7 @@ class LanzouApi(
                 }
                 else -> {
                     response.close()
-                    val fallback = rangeProbe(url, shareOrigin)
+                    val fallback = rangeProbe(url, shareOrigin, cookieStore)
                     if (fallback.second > 0) return url to fallback.second
                     throw IllegalStateException(AppStrings.get(R.string.e2_lanzou_download_url_unavailable))
                 }
@@ -753,7 +848,12 @@ class LanzouApi(
     }
 
     /** A6：提交「验证并下载」，返回新的直链 URL 或 null。 */
-    private fun submitVerify(nodeUrl: String, html: String, shareOrigin: String): String? {
+    private fun submitVerify(
+        nodeUrl: String,
+        html: String,
+        shareOrigin: String,
+        cookieStore: LanzouChallengeCookieStore
+    ): String? {
         val uri = runCatching { URI(nodeUrl) }.getOrNull() ?: return null
         // 新版确认页：data : { 'file':'<base64>','el':el,'sign':'<base64>' }
         val dataMatch = Regex("""data\s*:\s*\{([^{}]*(?:\{[^{}]*\}[^{}]*)*)\}""", RegexOption.DOT_MATCHES_ALL)
@@ -776,7 +876,8 @@ class LanzouApi(
                 listOf("file" to file, "el" to "2", "sign" to sign),
                 nodeUrl,
                 "${uri.scheme}://${uri.host}",
-                null
+                null,
+                cookieStore
             )
         }.getOrNull() ?: throw IllegalStateException(AppStrings.get(R.string.e2_lanzou_verify_service_unavailable))
         val zt = json.optInt("zt", 0)
@@ -799,13 +900,17 @@ class LanzouApi(
         fun close() = closeAction.invoke()
     }
 
-    private fun headRequest(url: String, shareOrigin: String): HeadResult {
+    private fun headRequest(
+        url: String,
+        shareOrigin: String,
+        cookieStore: LanzouChallengeCookieStore
+    ): HeadResult {
         val request = Request.Builder()
             .url(url)
             .header("User-Agent", LanzouConstants.WEB_UA)
             .header("Referer", "$shareOrigin/")
             .apply {
-                val c = mergedCookie(hostOf(url), LanzouConstants.DOWN_IP_COOKIE)
+                val c = cookieStore.mergedHeaderFor(hostOf(url), LanzouConstants.DOWN_IP_COOKIE)
                 if (c.isNotEmpty()) header("Cookie", c)
             }
             .head()
@@ -826,13 +931,17 @@ class LanzouApi(
         )
     }
 
-    private fun rangeProbe(url: String, shareOrigin: String): Pair<String, Long> {
+    private fun rangeProbe(
+        url: String,
+        shareOrigin: String,
+        cookieStore: LanzouChallengeCookieStore
+    ): Pair<String, Long> {
         val request = Request.Builder()
             .url(url)
             .header("User-Agent", LanzouConstants.WEB_UA)
             .header("Referer", "$shareOrigin/")
             .apply {
-                val c = mergedCookie(hostOf(url), LanzouConstants.DOWN_IP_COOKIE)
+                val c = cookieStore.mergedHeaderFor(hostOf(url), LanzouConstants.DOWN_IP_COOKIE)
                 if (c.isNotEmpty()) header("Cookie", c)
             }
             .header("Range", "bytes=0-8191")
@@ -846,13 +955,17 @@ class LanzouApi(
         }
     }
 
-    private fun httpGetText(url: String, referer: String?): String {
+    private fun httpGetText(
+        url: String,
+        referer: String?,
+        cookieStore: LanzouChallengeCookieStore
+    ): String {
         val request = Request.Builder()
             .url(url)
             .header("User-Agent", LanzouConstants.WEB_UA)
             .apply { if (referer != null) header("Referer", referer) }
             .apply {
-                val c = mergedCookie(hostOf(url), LanzouConstants.DOWN_IP_COOKIE)
+                val c = cookieStore.mergedHeaderFor(hostOf(url), LanzouConstants.DOWN_IP_COOKIE)
                 if (c.isNotEmpty()) header("Cookie", c)
             }
             .get()
@@ -862,7 +975,10 @@ class LanzouApi(
         }
     }
 
-    private fun fetchPageFollowingLanzou(url: String): String {
+    private fun fetchPageFollowingLanzouWithUrl(
+        url: String,
+        cookieStore: LanzouChallengeCookieStore
+    ): Pair<String, String> {
         var current = url
         val challenged = mutableSetOf<String>()
         repeat(8) {
@@ -871,50 +987,74 @@ class LanzouApi(
                 .url(current)
                 .header("User-Agent", LanzouConstants.WEB_UA)
                 .header("Referer", current)
-                .apply { val c = cookieHeader(host); if (c.isNotEmpty()) header("Cookie", c) }
+                .apply {
+                    val c = cookieStore.headerFor(host)
+                    if (c.isNotEmpty()) header("Cookie", c)
+                }
                 .get()
                 .build()
             noRedirect.newCall(request).execute().use { resp ->
                 val code = resp.code
                 if (code in 300..399) {
                     val loc = resp.header("Location")
-                        ?: throw IllegalStateException(AppStrings.get(R.string.e2_lanzou_redirect_too_many))
+                        ?: throw LanzouShareException(LanzouErrorKind.OTHER, AppStrings.get(R.string.e2_lanzou_redirect_too_many))
                     val next = absolutize(current, loc)
                     val nextHost = runCatching { URI(next).host }.getOrNull()
                     if (nextHost == null || !LanzouConstants.isLanzouHost(nextHost)) {
-                        throw IllegalStateException(AppStrings.get(R.string.e2_lanzou_share_link_invalid))
+                        throw LanzouShareException(LanzouErrorKind.OTHER, AppStrings.get(R.string.e2_lanzou_share_link_invalid))
                     }
                     current = next
                     return@use
                 }
+                if (code in 500..599) {
+                    throw LanzouShareException(
+                        LanzouErrorKind.NETWORK,
+                        AppStrings.get(R.string.e2_lanzou_parse_service_error_http, code)
+                    )
+                }
+                if (code == 404 || code == 410) {
+                    throw LanzouShareException(
+                        LanzouErrorKind.EXPIRED,
+                        AppStrings.get(R.string.e2_lanzou_share_cancelled)
+                    )
+                }
                 val body = resp.body?.string().orEmpty()
-                if (body.length > 2_000_000) throw IllegalStateException(AppStrings.get(R.string.e2_lanzou_share_page_too_large))
-                // 分享页可能先返回 acw_sc__v2 人机校验页：计算 Cookie 后重放
+                if (body.length > 2_000_000) {
+                    throw LanzouShareException(LanzouErrorKind.OTHER, AppStrings.get(R.string.e2_lanzou_share_page_too_large))
+                }
+                // 分享页可能先返回 acw_sc__v2 人机校验页：计算 Cookie 后重放（仅绑定当前请求的当前 host）
                 val challenge = lanzouChallengeCookie(body)
                 if (challenge != null) {
-                    if (!challenged.add(host)) throw IllegalStateException(AppStrings.get(R.string.e2_lanzou_verify_required))
-                    setCookie(host, "acw_sc__v2", challenge)
+                    if (!challenged.add(host)) {
+                        throw LanzouShareException(LanzouErrorKind.OTHER, AppStrings.get(R.string.e2_lanzou_verify_required))
+                    }
+                    cookieStore.set(host, "acw_sc__v2", challenge)
                     return@use
                 }
-                if (body.contains("文件已取消") || body.contains("不存在")) {
-                    throw IllegalStateException(AppStrings.get(R.string.e2_lanzou_share_cancelled))
+                if (LanzouShareSupport.isExpiredShareHtml(body)) {
+                    throw LanzouShareException(LanzouErrorKind.EXPIRED, AppStrings.get(R.string.e2_lanzou_share_cancelled))
                 }
                 if (body.contains("请求过于频繁") || body.contains("稍后再试")) {
-                    throw IllegalStateException(AppStrings.get(R.string.e2_lanzou_too_frequent))
+                    throw LanzouShareException(LanzouErrorKind.RATE_LIMITED, AppStrings.get(R.string.e2_lanzou_too_frequent))
                 }
-                return body
+                return current to body
             }
         }
-        throw IllegalStateException(AppStrings.get(R.string.e2_lanzou_redirect_too_many))
+        throw LanzouShareException(LanzouErrorKind.OTHER, AppStrings.get(R.string.e2_lanzou_redirect_too_many))
     }
 
-    private fun fetchPage(url: String, referer: String?, cookie: String?): String {
+    private fun fetchPage(
+        url: String,
+        referer: String?,
+        cookie: String?,
+        cookieStore: LanzouChallengeCookieStore
+    ): String {
         val request = Request.Builder()
             .url(url)
             .header("User-Agent", LanzouConstants.WEB_UA)
             .header("Referer", referer ?: url)
             .apply {
-                val c = mergedCookie(hostOf(url), cookie)
+                val c = cookieStore.mergedHeaderFor(hostOf(url), cookie)
                 if (c.isNotEmpty()) header("Cookie", c)
             }
             .get()
@@ -929,12 +1069,13 @@ class LanzouApi(
         if (json.optInt("zt", 0) == 1) return
         val inf = json.optString("inf")
         when {
-            inf.contains("密码") || inf.contains("提取码") -> throw IllegalStateException(AppStrings.get(R.string.e2_lanzou_passcode_wrong))
+            inf.contains("密码") || inf.contains("提取码") ->
+                throw LanzouShareException(LanzouErrorKind.PASSCODE_WRONG, AppStrings.get(R.string.e2_lanzou_passcode_wrong))
             inf.contains("不存在") || inf.contains("取消") || inf.contains("过期") || inf.contains("删除") ->
-                throw IllegalStateException(AppStrings.get(R.string.e2_lanzou_share_cancelled))
+                throw LanzouShareException(LanzouErrorKind.EXPIRED, AppStrings.get(R.string.e2_lanzou_share_cancelled))
             inf.contains("频繁") || inf.contains("次数") || inf.contains("稍后") ->
-                throw IllegalStateException(AppStrings.get(R.string.e2_lanzou_too_frequent))
-            else -> throw IllegalStateException(AppStrings.get(R.string.e2_lanzou_parse_failed))
+                throw LanzouShareException(LanzouErrorKind.RATE_LIMITED, AppStrings.get(R.string.e2_lanzou_too_frequent))
+            else -> throw LanzouShareException(LanzouErrorKind.OTHER, AppStrings.get(R.string.e2_lanzou_parse_failed))
         }
     }
 
@@ -977,8 +1118,9 @@ class LanzouApi(
         fields: List<Pair<String, String>>,
         referer: String,
         origin: String,
-        cookie: String?
-    ): JSONObject = formPostRaw(url, fields, referer, origin, cookie).let { body ->
+        cookie: String?,
+        cookieStore: LanzouChallengeCookieStore
+    ): JSONObject = formPostRaw(url, fields, referer, origin, cookie, cookieStore).let { body ->
         runCatching { JSONObject(body) }.getOrElse {
             if (body.trimStart().startsWith("<")) {
                 throw IllegalStateException(AppStrings.get(R.string.e2_lanzou_verify_page_retry))
@@ -992,7 +1134,8 @@ class LanzouApi(
         fields: List<Pair<String, String>>,
         referer: String,
         origin: String,
-        cookie: String?
+        cookie: String?,
+        cookieStore: LanzouChallengeCookieStore
     ): String {
         val request = Request.Builder()
             .url(url)
@@ -1001,7 +1144,7 @@ class LanzouApi(
             .header("Origin", origin)
             .header("X-Requested-With", "XMLHttpRequest")
             .apply {
-                val c = mergedCookie(hostOf(url), cookie)
+                val c = cookieStore.mergedHeaderFor(hostOf(url), cookie)
                 if (c.isNotEmpty()) header("Cookie", c)
             }
             .post(formBody(fields))

@@ -84,18 +84,15 @@ object DownloadFileNames {
         return "$stem.$inner"
     }
 
-    /** 把末尾的 `(n)` 挪到最后一个扩展名之前；挪不了（没扩展名、扩展名里带空格等）就原样返回 */
+    /** 把末尾的 `(n)` 挪到主扩展名（含 `.tar.gz` 等复合扩展名）之前；挪不了就原样返回 */
     private fun restoreConflictSuffix(name: String): String {
         val match = CONFLICT_SUFFIX_REGEX.matchEntire(name) ?: return name
         val base = match.groupValues[1].trimEnd()
         val index = match.groupValues[2]
-        val dot = base.lastIndexOf('.')
-        // 没有扩展名 / 以点结尾：无处可挪，保持原样（`备份 (1)` 这种名字本来就是对的）
-        if (dot <= 0 || dot == base.length - 1) return name
-        val stem = base.substring(0, dot)
-        val ext = base.substring(dot + 1)
+        val (stem, extWithDot) = com.yunx.app.data.download.DownloadPathPolicy.splitStemAndExtension(base)
+        if (extWithDot.isEmpty() || stem.isBlank()) return name
         // 扩展名里还有空格/括号，说明前面已经是畸形名（`x.apk (1) (2)`），别越修越乱
-        if (stem.isBlank() || ext.any { it.isWhitespace() || it == '(' || it == '（' }) return name
-        return "$stem ($index).$ext"
+        if (extWithDot.any { it.isWhitespace() || it == '(' || it == '（' }) return name
+        return "$stem ($index)$extWithDot"
     }
 }

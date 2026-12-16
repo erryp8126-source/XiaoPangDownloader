@@ -70,7 +70,8 @@ public class LogAndFormatTests
         var queryNoProxy = YtDlpArgumentBuilder.BuildQueryArguments("https://www.youtube.com/watch?v=jNQXAC9IVRw", null);
         Assert.Contains("--encoding", queryNoProxy);
         Assert.Contains("utf-8", queryNoProxy);
-        Assert.Contains("--no-proxy", queryNoProxy);
+        Assert.Contains("--proxy", queryNoProxy);
+        Assert.DoesNotContain("--no-proxy", queryNoProxy);
 
         var mergeFmt = new YtDlpFormatOption("230+140", "240p (MP4 混流)", "426x240", 240, 24, "mp4", "avc1+mp4a", 600000, false, true);
         var dlArgs = YtDlpArgumentBuilder.BuildDownloadArguments(

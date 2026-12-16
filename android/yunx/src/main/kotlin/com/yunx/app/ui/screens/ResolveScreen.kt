@@ -21,6 +21,7 @@ package com.yunx.app.ui.screens
 import android.content.ClipboardManager
 import android.content.Context
 import android.os.Build
+import androidx.activity.compose.BackHandler
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -159,8 +160,12 @@ fun ResolveScreen(
     bookmarkViewModel: BookmarkViewModel,
     /** 打开「收藏网盘链接」页（主页快捷方式区块的「管理」入口） */
     onOpenBookmarks: () -> Unit,
+    /** 打开指定网盘平台的原有账号登录页（供游客模式提示条一键登录使用） */
+    onRequestPlatformLogin: (SharePlatform) -> Unit = {},
     /** 深链接 / 外部分享进来的待解析文本（分享链接、中文口令、带链接的文案都行）；null = 没有 */
     incomingLink: String? = null,
+    /** 外部分享请求序号：连续两次分享完全相同的链接时递增，保证同一链接仍重新触发解析 */
+    incomingLinkVersion: Long = 0L,
     /** [incomingLink] 被接手后回调（宿主清空，避免重组时重复解析） */
     onIncomingLinkConsumed: () -> Unit = {},
     modifier: Modifier = Modifier
@@ -185,7 +190,7 @@ fun ResolveScreen(
 
     // 深链接 / 外部分享进来：走统一解析入口（先试视频、再试 GitHub / 网盘），
     // 但**直接发起解析**——用户是明确点了链接/分享了链接，不该再让他手动点一次「解析」。
-    LaunchedEffect(incomingLink) {
+    LaunchedEffect(incomingLink, incomingLinkVersion) {
         val text = incomingLink?.trim().orEmpty()
         if (text.isEmpty()) return@LaunchedEffect
         val shareParsed = ShareLinkParser.parse(text)
@@ -382,9 +387,12 @@ fun ResolveScreen(
                     onRefresh = if (viewModel.isGitHubPlatform) {
                         { viewModel.refreshGitHubCurrentNode() }
                     } else null,
-                    refreshing = viewModel.githubRefreshing
+                    refreshing = viewModel.githubRefreshing,
+                    onRequestLogin = { onRequestPlatformLogin(viewModel.sharePlatform) }
                 )
-                is ResolveUiState.Loading -> LoadingContent()
+                is ResolveUiState.Loading -> LoadingContent(
+                    onCancel = { viewModel.backToInput() }
+                )
                 // 视频解析结果：顶部返回与 Detail 一致（回到输入页，输入框内容保留）
                 is ResolveUiState.Video -> VideoResultSection(
                     result = s.result,
@@ -404,12 +412,12 @@ fun ResolveScreen(
                             onResult = onResult
                         )
                     },
-                    onDownloadBatch = { medias, showAddedMessage, onQueuedCount ->
+                    onDownloadBatch = { medias, showAddedMessage, onQueued ->
                         viewModel.downloadVideoMedias(
                             medias = medias,
                             navigateToDownloads = false,
                             showAddedMessage = showAddedMessage,
-                            onQueuedCount = onQueuedCount
+                            onQueued = onQueued
                         )
                     },
                     onOpenDownloads = { viewModel.openDownloadTab() },
@@ -528,6 +536,54 @@ fun ResolveScreen(
                         text = stringResource(R.string.rs_fetching_link_wait),
                         style = MaterialTheme.typography.bodyMedium
                     )
+                }
+            }
+        )
+    }
+
+    // 蓝奏云文件夹内单个子项需要独立提取码时的输入弹窗
+    viewModel.pendingSubItemPasscode?.let { prompt ->
+        var subPwdInput by remember(prompt.file) { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { viewModel.dismissSubItemPasscode() },
+            title = { Text(stringResource(R.string.e2_xunlei_share_enter_passcode)) },
+            text = {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    FileNameText(text = prompt.file.fname)
+                    Spacer(modifier = Modifier.height(12.dp))
+                    OutlinedTextField(
+                        value = subPwdInput,
+                        onValueChange = { subPwdInput = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text(stringResource(R.string.csa_passcode)) },
+                        placeholder = { Text(stringResource(R.string.e2_xunlei_share_enter_passcode)) },
+                        singleLine = true,
+                        isError = prompt.errorMessage != null,
+                        supportingText = prompt.errorMessage?.let { msg -> { Text(msg) } },
+                        trailingIcon = if (subPwdInput.isNotEmpty()) {
+                            {
+                                IconButton(onClick = { subPwdInput = "" }) {
+                                    Icon(
+                                        Icons.Filled.Close,
+                                        contentDescription = stringResource(R.string.rs_clear_code)
+                                    )
+                                }
+                            }
+                        } else null
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = { viewModel.submitSubItemPasscode(subPwdInput) },
+                    enabled = subPwdInput.isNotBlank()
+                ) {
+                    Text(stringResource(R.string.rs_confirm))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { viewModel.dismissSubItemPasscode() }) {
+                    Text(stringResource(R.string.rs_cancel))
                 }
             }
         )
@@ -657,8 +713,20 @@ private fun ResolveInputContent(
                     Text(
                         text = state.message,
                         style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onErrorContainer
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.weight(1f)
                     )
+                    if (link.isNotBlank()) {
+                        TextButton(
+                            onClick = { viewModel.startVideoResolve(link, pwd) }
+                        ) {
+                            Text(
+                                text = stringResource(R.string.sh_retry),
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -888,9 +956,10 @@ private fun platformShortLabel(platform: String): String? = when (platform) {
     else -> null
 }
 
-/** 全屏加载中（进入文件夹/解析中展示，避免闪回输入页） */
+/** 全屏加载中（进入文件夹/解析中展示，避免闪回输入页；支持系统返回取消当前慢请求） */
 @Composable
-private fun LoadingContent() {
+private fun LoadingContent(onCancel: () -> Unit = {}) {
+    BackHandler(onBack = onCancel)
     Box(
         modifier = Modifier.fillMaxSize(),
         contentAlignment = Alignment.Center

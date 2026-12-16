@@ -34,8 +34,10 @@ import com.deniscerri.ytdl.util.AlarmScheduler
 import com.deniscerri.ytdl.util.Extensions.fixYtdlpPath
 import com.deniscerri.ytdl.util.Extensions.getMediaDuration
 import com.deniscerri.ytdl.util.Extensions.toStringDuration
+import com.deniscerri.ytdl.util.FileNameCollisionPolicy
 import com.deniscerri.ytdl.util.FileUtil
 import com.deniscerri.ytdl.util.NotificationUtil
+import com.deniscerri.ytdl.util.SponsorBlockFallback
 import com.deniscerri.ytdl.util.WorkerEventBus
 import com.deniscerri.ytdl.util.extractors.ytdlp.YTDLPUtil
 import kotlinx.coroutines.CoroutineScope
@@ -45,6 +47,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
@@ -212,7 +216,26 @@ class DownloadWorker(
                             }
                         }
 
-                        val request = ytdlpUtil.buildYTDLRequest(downloadItem)
+                        val targetDir = File(FileUtil.formatPath(downloadItem.downloadPath))
+                        val cacheDownloads = sharedPreferences.getBoolean("cache_downloads", true)
+                        val writtenPath = downloadItem.type == DownloadType.command && downloadItem.format.format_note.contains("-P ")
+                        val writeDirectly = writtenPath || (!cacheDownloads && targetDir.canWrite())
+
+                        val cacheDir = FileUtil.getCacheDownloadsPath(context)
+                        val tempFileDir = File(cacheDir, downloadItem.id.toString())
+                        var activeWorkspace: SponsorBlockFallback.ExclusiveAttemptWorkspace? = if (writeDirectly) {
+                            SponsorBlockFallback.createExclusiveAttemptWorkspace(tempFileDir)
+                        } else {
+                            SponsorBlockFallback.cleanAttemptTempDir(tempFileDir)
+                            null
+                        }
+
+                        val request = ytdlpUtil.buildYTDLRequest(
+                            downloadItem = downloadItem,
+                            enableSponsorBlock = true,
+                            isolatedDirectStageDir = if (writeDirectly && !writtenPath) activeWorkspace?.attemptDir else null,
+                            isolatedTempDir = if (writeDirectly && writtenPath) activeWorkspace?.attemptDir else null
+                        )
 
                         // DISABLED BECAUSE YT_DLP CONSIDERS DOWNLOAD FAILURE IF -U PART FAILS, ytdlnis #1043
     //                    val updateYTDLP = sharedPreferences.getBoolean("update_ytdlp_while_downloading", false)
@@ -232,22 +255,12 @@ class DownloadWorker(
                             }
                         }
 
-                        val cacheDir = FileUtil.getCacheDownloadsPath(context)
-                        val tempFileDir = File(cacheDir, downloadItem.id.toString())
-                        tempFileDir.delete()
-                        tempFileDir.mkdirs()
-
                         val downloadLocation = downloadItem.downloadPath
                         val keepCache = sharedPreferences.getBoolean("keep_cache", false)
                         val logDownloads = sharedPreferences.getBoolean(
                             "log_downloads",
                             false
                         ) && !downloadItem.incognito
-
-                        val targetDir = File(FileUtil.formatPath(downloadItem.downloadPath))
-                        val cacheDownloads = sharedPreferences.getBoolean("cache_downloads", true)
-                        val writtenPath = downloadItem.type == DownloadType.command && downloadItem.format.format_note.contains("-P ")
-                        val writeDirectly = writtenPath || (!cacheDownloads && targetDir.canWrite())
 
 
                         val commandString = ytdlpUtil.parseYTDLRequestString(request)
@@ -256,11 +269,11 @@ class DownloadWorker(
                                 "URL: ${downloadItem.url}\n" +
                                 "Type: ${downloadItem.type}\n" +
                                 "Command:\n$commandString \n\n"
-                        val logString = StringBuilder(initialLogDetails)
+                        val logPersistScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
                         val logItem = LogItem(
                             0,
                             downloadItem.title.ifBlank { downloadItem.playlistTitle.ifEmpty { downloadItem.url } },
-                            logString.toString(),
+                            initialLogDetails,
                             downloadItem.format,
                             downloadItem.type,
                             System.currentTimeMillis(),
@@ -273,36 +286,92 @@ class DownloadWorker(
                             dao.update(downloadItem)
                         }
 
-                        runCatching {
-                            RuntimeManager.getInstance().destroyProcessById(downloadItem.id.toString())
-                            RuntimeManager.getInstance().execute(
-                                request = request,
-                                processId = downloadItem.id.toString(),
-                                redirectErrorStream = true,
-                                usingCacheDir = true
-                            ) { progress, _, line ->
+                        val logSink = SponsorBlockFallback.OrderedDownloadLogSink(
+                            initialHeader = initialLogDetails,
+                            scope = logPersistScope,
+                            persistEnabled = logDownloads
+                        ) { chunk ->
+                            logRepo.update(chunk, logItem.id)
+                        }
+
+                        var activeRequest = request
+                        var activeCommandString = commandString
+                        var activeLogHeader = initialLogDetails
+
+                        val executionOutcome = SponsorBlockFallback.executeWithOptionalFallback(
+                            primaryRequest = request,
+                            primaryHasSponsorBlock = SponsorBlockFallback.containsSponsorBlockOptions(commandString),
+                            isCancelled = { err ->
+                                this@DownloadWorker.isStopped || err is RuntimeManager.CanceledException
+                            },
+                            logOutputProvider = { logSink.snapshot() },
+                            cleanupFailedAttempt = { failedReq ->
+                                notificationUtil.clearNotificationThrottleState(downloadItem.id.toInt())
+                                FileUtil.deleteConfigFiles(failedReq)
+                                if (writeDirectly) {
+                                    SponsorBlockFallback.cleanExclusiveWorkspace(activeWorkspace)
+                                } else {
+                                    SponsorBlockFallback.cleanAttemptTempDir(tempFileDir)
+                                }
+                            },
+                            buildFallbackRequest = {
+                                if (writeDirectly) {
+                                    activeWorkspace = SponsorBlockFallback.createExclusiveAttemptWorkspace(tempFileDir)
+                                }
+                                ytdlpUtil.buildYTDLRequest(
+                                    downloadItem = downloadItem,
+                                    enableSponsorBlock = false,
+                                    isolatedDirectStageDir = if (writeDirectly && !writtenPath) activeWorkspace?.attemptDir else null,
+                                    isolatedTempDir = if (writeDirectly && writtenPath) activeWorkspace?.attemptDir else null
+                                )
+                            },
+                            onFallbackTriggered = { fallbackReq ->
+                                activeRequest = fallbackReq
+                                activeCommandString = ytdlpUtil.parseYTDLRequestString(fallbackReq)
+                                val skippedNotice = resources.getString(R.string.studio_sponsorblock_skipped_notice)
+                                val fallbackHeader = "\n$skippedNotice\nRetry Command:\n$activeCommandString \n\n"
+                                activeLogHeader += fallbackHeader
+                                logSink.appendRaw(fallbackHeader)
                                 WorkerEventBus.post(
                                     WorkerProgress(
-                                        progress.toInt(),
-                                        line,
+                                        0,
+                                        skippedNotice,
                                         downloadItem.id,
                                         downloadItem.logID
                                     )
                                 )
-                                val title: String = downloadItem.title.ifEmpty { downloadItem.url }
-                                notificationUtil.updateDownloadNotification(
-                                    downloadItem.id.toInt(),
-                                    line, progress.toInt(), 0, title,
-                                    NotificationUtil.Companion.DOWNLOAD_SERVICE_CHANNEL_ID
-                                )
-                                CoroutineScope(Dispatchers.IO).launch {
-                                    if (logDownloads) {
-                                        logRepo.update(line, logItem.id)
-                                    }
-                                    logString.append("$line\n")
+                            },
+                            executeAttempt = { currentReq, _ ->
+                                RuntimeManager.getInstance().destroyProcessById(downloadItem.id.toString())
+                                RuntimeManager.getInstance().execute(
+                                    request = currentReq,
+                                    processId = downloadItem.id.toString(),
+                                    redirectErrorStream = true,
+                                    usingCacheDir = true
+                                ) { progress, _, line ->
+                                    WorkerEventBus.post(
+                                        WorkerProgress(
+                                            progress.toInt(),
+                                            line,
+                                            downloadItem.id,
+                                            downloadItem.logID
+                                        )
+                                    )
+                                    val title: String = downloadItem.title.ifEmpty { downloadItem.url }
+                                    notificationUtil.updateDownloadNotification(
+                                        downloadItem.id.toInt(),
+                                        line, progress.toInt(), 0, title,
+                                        NotificationUtil.Companion.DOWNLOAD_SERVICE_CHANNEL_ID
+                                    )
+                                    logSink.appendLine(line)
                                 }
                             }
-                        }.onSuccess {
+                        )
+                        val sponsorBlockSkipped = executionOutcome.sponsorBlockSkipped
+
+                        executionOutcome.result.onSuccess {
+                            logSink.flushAndClose()
+                            logPersistScope.cancel()
                             notificationUtil.clearNotificationThrottleState(downloadItem.id.toInt())
                             resultRepo.updateDownloadItem(downloadItem)?.apply {
                                 dao.updateWithoutUpsert(this)
@@ -322,7 +391,7 @@ class DownloadWorker(
                                 )
                                 val outputSequence = it.out.split("\n")
 
-                                if (writeDirectly) {
+                                if (writtenPath) {
                                     val fromAfterMove = outputSequence.asSequence()
                                         .filter { o -> o.startsWith("'/storage") }
                                     val fromSplitChapters = outputSequence.asSequence()
@@ -343,27 +412,43 @@ class DownloadWorker(
 
                                 //move files manually if external provider
                                 var moveError: Exception? = null
+                                val stageSourceDir = if (writeDirectly && !writtenPath) {
+                                    activeWorkspace?.attemptDir ?: tempFileDir
+                                } else {
+                                    tempFileDir
+                                }
                                 try {
-                                    val otherPaths = withContext(Dispatchers.IO) {
-                                        FileUtil.moveFile(
-                                            tempFileDir.absoluteFile,
-                                            context,
-                                            downloadLocation,
-                                            keepCache
-                                        ) { p ->
-                                            WorkerEventBus.post(
-                                                WorkerProgress(
-                                                    p,
-                                                    "Moving file to ${
-                                                        FileUtil.formatPath(downloadLocation)
-                                                    }",
-                                                    downloadItem.id,
-                                                    downloadItem.logID
-                                                )
-                                            )
+                                    val otherPaths = if (writtenPath) {
+                                        if (!keepCache) {
+                                            SponsorBlockFallback.cleanExclusiveWorkspace(activeWorkspace)
+                                            if (tempFileDir.listFiles().isNullOrEmpty()) tempFileDir.delete()
                                         }
-                                    }.filter { p -> !p.matches("\\.(description)|(txt)\$".toRegex()) }
-                                        .toMutableList()
+                                        mutableListOf()
+                                    } else {
+                                        withContext(Dispatchers.IO) {
+                                            FileUtil.moveFile(
+                                                stageSourceDir.absoluteFile,
+                                                context,
+                                                downloadLocation,
+                                                keepCache
+                                            ) { p ->
+                                                WorkerEventBus.post(
+                                                    WorkerProgress(
+                                                        p,
+                                                        "Moving file to ${
+                                                            FileUtil.formatPath(downloadLocation)
+                                                        }",
+                                                        downloadItem.id,
+                                                        downloadItem.logID
+                                                    )
+                                                )
+                                            }
+                                        }.filterNot { p ->
+                                            FileNameCollisionPolicy.lastExtensionLower(
+                                                FileUtil.displayNameOf(context, p)
+                                            ) == "description"
+                                        }.toMutableList()
+                                    }
 
                                     if (otherPaths.isNotEmpty()) {
                                         WorkerEventBus.post(
@@ -398,24 +483,31 @@ class DownloadWorker(
 
                                 }
 
-                                val nonMediaExtensions = mutableListOf<String>().apply {
-                                    addAll(context.getStringArray(R.array.thumbnail_containers_values))
-                                    addAll(
-                                        context.getStringArray(R.array.sub_formats_values)
-                                            .filter { it.isNotBlank() })
+                                val nonMediaExtensions = buildSet {
+                                    context.getStringArray(R.array.thumbnail_containers_values)
+                                        .filter { it.isNotBlank() }
+                                        .forEach { add(it.lowercase(Locale.ROOT)) }
+                                    context.getStringArray(R.array.sub_formats_values)
+                                        .filter { it.isNotBlank() }
+                                        .forEach { add(it.lowercase(Locale.ROOT)) }
                                     add("description")
                                     add("txt")
                                 }
-                                finalPaths = finalPaths.filter { path ->
-                                    !nonMediaExtensions.any {
-                                        path.endsWith(it)
-                                    }
-                                }.distinct().toMutableList()
-                                finalPaths.sortBy { p -> File(p).lastModified() }
+                                val distinctPaths = finalPaths.distinct()
+                                val primaryPaths = distinctPaths.filterNot { path ->
+                                    FileNameCollisionPolicy.lastExtensionLower(
+                                        FileUtil.displayNameOf(context, path)
+                                    ) in nonMediaExtensions
+                                }
+                                // Keep primary media paths when present, but preserve standalone images/subtitles/docs
+                                // when they are the sole downloaded deliverables.
+                                finalPaths = (if (primaryPaths.isNotEmpty()) primaryPaths else distinctPaths)
+                                    .sortedBy { p -> if (p.startsWith("content://")) 0L else File(p).lastModified() }
+                                    .toMutableList()
 
                                 // media still sitting in the cache with nothing at the destination means the move failed
                                 // (missing folder, lost permission). Keep it as errored instead of reporting a finished download with no file
-                                val moveFailed = finalPaths.isEmpty() && tempFileDir.walk().any { f ->
+                                val moveFailed = finalPaths.isEmpty() && stageSourceDir.walk().any { f ->
                                     f.isFile && f.length() > 0 &&
                                         !f.name.matches("(^config.*.\\.txt\$)|(rList)|(.*.part-Frag.*)|(.*.live_chat)|(.*.ytdl)".toRegex()) &&
                                         nonMediaExtensions.none { ext -> f.name.endsWith(ext) }
@@ -426,11 +518,11 @@ class DownloadWorker(
                                     if (logDownloads) {
                                         logRepo.update(message, logItem.id)
                                     } else {
-                                        logString.append("$message\n")
-                                        logItem.content = logString.toString()
+                                        logSink.appendLine(message)
+                                        logItem.content = logSink.snapshot()
                                         downloadItem.logID = logRepo.insert(logItem)
                                     }
-                                    FileUtil.deleteConfigFiles(request)
+                                    FileUtil.deleteConfigFiles(activeRequest)
                                     downloadItem.status = DownloadRepository.Status.Error.toString()
                                     dao.update(downloadItem)
                                     withContext(Dispatchers.Main) {
@@ -449,11 +541,15 @@ class DownloadWorker(
 
                                 FileUtil.scanMedia(finalPaths, context)
 
-                                FileUtil.deleteConfigFiles(request)
+                                FileUtil.deleteConfigFiles(activeRequest)
+                                if (writeDirectly && !keepCache) {
+                                    SponsorBlockFallback.cleanExclusiveWorkspace(activeWorkspace)
+                                    if (tempFileDir.listFiles().isNullOrEmpty()) tempFileDir.delete()
+                                }
 
                                 //put download in history
                                 if (!downloadItem.incognito) {
-                                    if (request.hasOption("--download-archive") && finalPaths.isEmpty()) {
+                                    if (activeRequest.hasOption("--download-archive") && finalPaths.isEmpty()) {
                                         handler.postDelayed({
                                             Toast.makeText(
                                                 context,
@@ -465,20 +561,31 @@ class DownloadWorker(
                                         if (finalPaths.isNotEmpty()) {
                                             val unixTime = System.currentTimeMillis() / 1000
                                             finalPaths.first().apply {
-                                                val file = File(this)
+                                                val resolvedSize = FileUtil.fileSizeOf(context, this)
+                                                val resolvedName = FileUtil.displayNameOf(context, this)
                                                 var duration = downloadItem.duration
-                                                val d = file.getMediaDuration(context)
-                                                if (d > 0) duration = d.toStringDuration(Locale.US)
+                                                if (!this.startsWith("content://")) {
+                                                    val d = File(this).getMediaDuration(context)
+                                                    if (d > 0) duration = d.toStringDuration(Locale.US)
+                                                }
 
-                                                downloadItem.format.filesize = file.length()
-                                                downloadItem.format.container = file.extension
+                                                downloadItem.format.filesize = resolvedSize
+                                                val resolvedExt = FileNameCollisionPolicy.displayExtension(resolvedName)
+                                                if (resolvedExt.isNotBlank()) {
+                                                    downloadItem.format.container = resolvedExt
+                                                }
                                                 downloadItem.duration = duration
                                             }
 
+                                            val resolvedTitle = downloadItem.title.ifBlank {
+                                                FileNameCollisionPolicy.splitStemAndExtension(
+                                                    FileUtil.displayNameOf(context, finalPaths.first())
+                                                ).first.ifBlank { downloadItem.url }
+                                            }
                                             val historyItem = HistoryItem(
                                                 0,
                                                 downloadItem.url,
-                                                downloadItem.title,
+                                                resolvedTitle,
                                                 downloadItem.author,
                                                 downloadItem.duration,
                                                 downloadItem.thumb,
@@ -489,21 +596,37 @@ class DownloadWorker(
                                                 downloadItem.format,
                                                 downloadItem.format.filesize,
                                                 downloadItem.id,
-                                                commandString
+                                                activeCommandString
                                             )
                                             historyDao.insert(historyItem)
                                         }
                                     }
                                 }
 
+                                val skippedNotice = if (sponsorBlockSkipped) {
+                                    resources.getString(R.string.studio_sponsorblock_skipped_notice)
+                                } else {
+                                    null
+                                }
+                                val notifyTitle = downloadItem.title.ifBlank {
+                                    finalPaths.firstOrNull()?.let {
+                                        FileNameCollisionPolicy.splitStemAndExtension(
+                                            FileUtil.displayNameOf(context, it)
+                                        ).first
+                                    }.orEmpty()
+                                }.ifBlank { downloadItem.url }
                                 withContext(Dispatchers.Main) {
+                                    if (!skippedNotice.isNullOrBlank()) {
+                                        Toast.makeText(context, skippedNotice, Toast.LENGTH_LONG).show()
+                                    }
                                     notificationUtil.cancelDownloadNotification(downloadItem.id.toInt())
                                     notificationUtil.createDownloadFinished(
                                         downloadItem.id,
-                                        downloadItem.title,
+                                        notifyTitle,
                                         downloadItem.type,
                                         if (finalPaths.isEmpty()) null else finalPaths,
-                                        resources
+                                        resources,
+                                        note = skippedNotice
                                     )
                                 }
 
@@ -523,18 +646,25 @@ class DownloadWorker(
                                 dao.delete(downloadItem.id)
 
                                 if (logDownloads) {
-                                    logRepo.update(initialLogDetails + it.out, logItem.id, true)
+                                    logRepo.update(activeLogHeader + it.out, logItem.id, true)
                                 }
                             }
 
                         }.onFailure {
+                            val finalLogSnapshot = logSink.flushAndClose()
+                            logPersistScope.cancel()
                             notificationUtil.clearNotificationThrottleState(downloadItem.id.toInt())
-                            FileUtil.deleteConfigFiles(request)
+                            FileUtil.deleteConfigFiles(activeRequest)
                             withContext(Dispatchers.Main) {
                                 notificationUtil.cancelDownloadNotification(downloadItem.id.toInt())
                             }
-                            if (this@DownloadWorker.isStopped) return@onFailure
-                            if (it is RuntimeManager.CanceledException) return@onFailure
+                            if (this@DownloadWorker.isStopped || it is RuntimeManager.CanceledException) {
+                                if (writeDirectly) {
+                                    SponsorBlockFallback.cleanExclusiveWorkspace(activeWorkspace)
+                                    if (tempFileDir.listFiles().isNullOrEmpty()) tempFileDir.delete()
+                                }
+                                return@onFailure
+                            }
                             if (it.message?.contains("JSONDecodeError") == true) {
                                 val cachePath = FileUtil.getInfoJsonPath(context)
                                 val infoJsonName = MessageDigest.getInstance("MD5")
@@ -542,17 +672,28 @@ class DownloadWorker(
                                 FileUtil.deleteFile("${cachePath}/${infoJsonName}.info.json")
                             }
 
+                            val failureTail = it.message ?: it.stackTraceToString()
                             if (logDownloads) {
-                                logRepo.update(it.message ?: "", logItem.id)
+                                val combinedLog = if (failureTail.isNotBlank() && !finalLogSnapshot.contains(failureTail)) {
+                                    finalLogSnapshot + failureTail + "\n"
+                                } else {
+                                    finalLogSnapshot
+                                }
+                                logRepo.update(combinedLog, logItem.id, true)
                             } else {
-                                logString.append("${it.message ?: it.stackTraceToString()}\n")
-                                logItem.content = logString.toString()
+                                logItem.content = finalLogSnapshot + failureTail + "\n"
                                 val logID = logRepo.insert(logItem)
                                 downloadItem.logID = logID
                             }
 
 
-                            tempFileDir.delete()
+                            if (writeDirectly) {
+                                SponsorBlockFallback.cleanExclusiveWorkspace(activeWorkspace)
+                                if (tempFileDir.listFiles().isNullOrEmpty()) tempFileDir.delete()
+                            } else {
+                                SponsorBlockFallback.cleanAttemptTempDir(tempFileDir)
+                                tempFileDir.delete()
+                            }
 
                             Log.e(TAG, context.getString(R.string.failed_download), it)
                             notificationUtil.cancelDownloadNotification(downloadItem.id.toInt())

@@ -117,9 +117,12 @@
     <string name="rs_batch_processing">批量处理中</string>
     <string name="rs_fetching_link_progress">正在获取下载链接 %1$s</string>
     <string name="rs_batch_processing_wait">正在批量处理，请稍候…</string>
-    <string name="rs_guest_notice_quark">未登录浏览：可直接下载约 50MB 以内的小文件；更大的文件和转存需先到「网盘」页登录</string>
-    <string name="rs_guest_notice_uc">未登录浏览：可直接下载（不限大小）；转存需先到「网盘」页登录</string>
+    <string name="rs_guest_notice_quark">未登录浏览：能否直接下载取决于当前分享权限；受限文件及转存需先登录夸克网盘</string>
+    <string name="rs_guest_notice_uc">未登录浏览：能否直接下载取决于当前分享权限；受限文件及转存需先登录 UC 网盘</string>
     <string name="rs_guest_notice_default">未登录浏览：可查看文件列表，下载/转存需先到「网盘」页登录</string>
+    <string name="rs_guest_notice_unknown">未登录浏览：能否直接下载取决于当前分享权限；受限文件及转存需登录%1$s</string>
+    <string name="rs_guest_notice_downloadable">未登录浏览：当前分享支持游客直接下载；转存到网盘需登录%1$s</string>
+    <string name="rs_guest_notice_login_required">未登录浏览：当前分享需登录%1$s后才能下载或转存</string>
     <string name="rs_go_up">返回上一级</string>
     <string name="rs_root_dir">根目录</string>
     <string name="rs_folder">文件夹</string>
@@ -248,4 +251,5 @@
     <string name="rs_category_image">图片</string>
     <string name="rs_category_archive">压缩包</string>
     <string name="rs_category_other">其他</string>
+    <string name="rs_batch_failed">已加入 %1$d 项，%2$d 项未加入。%3$s</string>
 </resources>

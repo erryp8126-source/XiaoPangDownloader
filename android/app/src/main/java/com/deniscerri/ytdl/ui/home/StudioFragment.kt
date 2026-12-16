@@ -228,6 +228,14 @@ class StudioFragment : Fragment(R.layout.fragment_studio) {
                 submit(review = true)
             }
         }
+        ui.studioFavorites.setOnClickListener {
+            StudioFavoritesDialog(view.context, viewLifecycleOwner, routeInput(ui.studioUrl.text.toString())) { target ->
+                setEditing(true)
+                ui.studioUrl.setText(target)
+                summarizeLink()
+                submit(review = true)
+            }.show()
+        }
         ui.studioSubmit.setOnClickListener { submit(review = false) }
         ui.studioOptions.setOnClickListener { submit(review = true) }
         ui.studioUrl.setOnEditorActionListener { _, action, _ ->
@@ -268,8 +276,9 @@ class StudioFragment : Fragment(R.layout.fragment_studio) {
                             val date = DateFormat.getDateFormat(view.context).format(Date(item.time * 1000L))
                             val detail = listOf(item.author.ifBlank { item.website }, date)
                                 .filter(String::isNotBlank).joinToString(" · ")
-                            val title = item.title.ifBlank { item.downloadPath.firstOrNull().orEmpty().substringAfterLast('/') }
-                                .ifBlank { getString(R.string.studio_link_fallback) }
+                            val title = item.title.ifBlank {
+                                item.downloadPath.firstOrNull()?.let { FileUtil.displayNameOf(view.context, it) }.orEmpty()
+                            }.ifBlank { getString(R.string.studio_link_fallback) }
                             val icon = if (item.type == DownloadType.audio) R.drawable.baseline_audio_file_24
                                 else R.drawable.baseline_video_file_24
                             ui.studioRecentItems.addStudioRow(icon, title, detail) {
@@ -289,6 +298,7 @@ class StudioFragment : Fragment(R.layout.fragment_studio) {
             entry.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
                 launch {
                     submission.state.collect { state ->
+                        ui.studioFavorites.isEnabled = !state.busy
                         ui.studioSubmit.isEnabled = !state.busy
                         ui.studioOptions.isEnabled = !state.busy
                         state.failure?.let { failure ->

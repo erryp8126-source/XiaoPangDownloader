@@ -16,7 +16,7 @@
     <string name="studio_video">影片</string>
     <string name="studio_audio">僅音訊</string>
     <string name="studio_start">開始下載</string>
-    <string name="studio_continue">預覽與下載選項</string>
+    <string name="studio_continue">預覽</string>
     <string name="studio_queued">已加入下載佇列</string>
     <string name="studio_queue_error">無法加入下載，請重試。</string>
     <string name="studio_invalid">請貼上完整連結或雲端硬碟分享口令。</string>
@@ -31,8 +31,8 @@
     <string name="studio_advanced">搜尋與批次處理</string>
     <string name="studio_clear_link">清除</string>
     <string name="studio_link_fallback">媒體連結</string>
-    <string name="studio_parse_yunx_video">使用雲析解析影片</string>
-    <string name="studio_parse_yunx_disk">使用雲析解析雲端硬碟</string>
+    <string name="studio_parse_yunx_video">查看影片</string>
+    <string name="studio_parse_yunx_disk">查看檔案</string>
     <string name="studio_prefer_yunx_video">優先使用雲析解析中國大陸的影片平台</string>
     <string name="studio_prefer_yunx_video_summary">雲析會直接連線。關閉後，這些平台的影片連結會交由 yt-dlp 處理，並使用您設定的代理伺服器。雲端硬碟的分享連結仍由雲析解析。</string>
     <string name="studio_wallpaper_colors">桌布動態取色</string>
@@ -40,7 +40,7 @@
     <string name="studio_paste_and_parse">貼上並解析：%1$s</string>
     <string name="studio_cloud_clip">雲端硬碟分享口令</string>
     <string name="studio_magnet_clip">磁力連結</string>
-    <string name="studio_download_magnet_yunx">使用雲析下載磁力連結</string>
+    <string name="studio_download_magnet_yunx">開啟磁力連結</string>
     <string name="studio_yunx">雲析</string>
     <string name="studio_yunx_description">雲端硬碟、中國大陸的影片平台、帳號與雲析設定</string>
     <string name="studio_dismiss_clipboard">關閉剪貼簿建議</string>
@@ -168,4 +168,19 @@
     <string name="studio_multi_all_queued_skipped">已加入佇列 %1$d 項，略過已存在 %2$d 項</string>
     <string name="studio_multi_all_skipped">全部 %1$d 項皆已在佇列或已下載</string>
     <string name="studio_multi_all_partial_failed">已加入佇列 %1$d 項，略過 %2$d 項，失敗 %3$d 項</string>
+    <string name="studio_fav_title">收藏</string>
+    <string name="studio_fav_search">搜尋名稱或網站</string>
+    <string name="studio_fav_add">收藏目前連結</string>
+    <string name="studio_fav_saved">已收藏 · 編輯</string>
+    <string name="studio_fav_name">輸入名稱（選填）</string>
+    <string name="studio_fav_edit">編輯收藏</string>
+    <string name="studio_fav_save">儲存</string>
+    <string name="studio_fav_remove">移除</string>
+    <string name="studio_fav_confirm">從收藏中移除？</string>
+    <string name="studio_fav_empty">在首頁貼上連結後，就能收藏到這裡。收藏只會加密儲存在此裝置。</string>
+    <string name="studio_fav_no_match">沒有符合的收藏</string>
+    <string name="studio_fav_error">無法讀寫收藏，請稍後再試。</string>
+    <string name="studio_parse_network_error">解析時連線失敗</string>
+    <string name="studio_parse_proxy_failed">無法連上本機代理伺服器（連接埠 %1$d）。請啟動代理軟體，或確認 HTTP 連接埠或混合連接埠。</string>
+    <string name="studio_sponsorblock_skipped_notice">SponsorBlock 介面暫時無法連線，本次已略過片段處理並完成下載。</string>
 </resources>

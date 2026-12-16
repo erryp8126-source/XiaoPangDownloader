@@ -223,4 +223,5 @@
     <!-- 藍奏共有の既定タイトル -->
     <string name="e2_lanzou_default_share_title">藍奏の共有</string>
     <string name="e2_lanzou_cloud_default_share_title">藍奏雲の共有</string>
+    <string name="e2_lanzou_network_error">藍奏雲への接続またはTLS証明書の検証に失敗しました。ネットワークを確認して再試行してください</string>
 </resources>

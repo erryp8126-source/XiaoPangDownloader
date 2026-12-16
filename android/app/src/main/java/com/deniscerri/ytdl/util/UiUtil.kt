@@ -845,7 +845,10 @@ object UiUtil {
         val fileSize = bottomSheet.findViewById<TextView>(R.id.file_size)
         val command = bottomSheet.findViewById<Chip>(R.id.command)
         val location = bottomSheet.findViewById<Chip>(R.id.location)
-        val file = File(item.downloadPath.first())
+        val firstPath = item.downloadPath.firstOrNull().orEmpty()
+        val firstExists = FileUtil.exists(firstPath)
+        val firstName = FileUtil.displayNameOf(context, firstPath)
+        val resolvedExt = FileNameCollisionPolicy.displayExtension(firstName)
 
         val calendar = Calendar.getInstance()
         calendar.timeInMillis = item.time * 1000L
@@ -869,7 +872,7 @@ object UiUtil {
         }
 
         if (item.format.container != "" && item.downloadPath.size == 1) {
-            container!!.text = if (file.exists()) file.extension.uppercase() else item.format.container.uppercase()
+            container!!.text = if (firstExists && resolvedExt.isNotBlank()) resolvedExt.uppercase() else item.format.container.uppercase()
             container.setChipIconResource(typeImageResource)
         }else {
             container!!.visibility = View.GONE
@@ -890,7 +893,7 @@ object UiUtil {
             codec.text = codecText
         }
 
-        val fileSizeReadable = FileUtil.convertFileSize(if (file.exists()) file.length() else item.format.filesize)
+        val fileSizeReadable = FileUtil.convertFileSize(if (firstExists) FileUtil.fileSizeOf(context, firstPath) else item.format.filesize)
         if (fileSizeReadable == "?" || item.downloadPath.size > 1) fileSize!!.visibility = View.GONE
         else fileSize!!.text = fileSizeReadable
 
@@ -2198,6 +2201,31 @@ object UiUtil {
     }
 
     fun handleNoResults(context: Activity, message: String, url: String? = null, continueAnyway: Boolean = false, continued: () -> Unit, closed: () -> Unit, cookieFetch: () -> Unit) {
+        val failure = DownloadFailureUi(message, DownloadFailure.Source.YT_DLP)
+        val networkAction = failure.actions.firstOrNull {
+            it == DownloadFailure.Action.PROXY_SETTINGS || it == DownloadFailure.Action.CHECK_PROXY
+        }
+        if (networkAction != null) {
+            val reason = if (DownloadFailure.isExplicitProxyFailure(message)) {
+                context.getString(R.string.studio_parse_proxy_failed, StudioNetwork.port(context))
+            } else failure.summary(context)
+            val dialog = MaterialAlertDialogBuilder(context)
+                .setTitle(R.string.studio_parse_network_error)
+                .setMessage(reason)
+                .setPositiveButton(failure.label(networkAction)) { _, _ ->
+                    failure.perform(context, networkAction, retry = null, reparse = null)
+                    closed()
+                }
+                .setNegativeButton(R.string.studio_failure_details) { _, _ ->
+                    failure.details(context)
+                    closed()
+                }
+                .setOnCancelListener { closed() }
+            if (continueAnyway) dialog.setNeutralButton(R.string.continue_anyway) { _, _ -> continued() }
+            dialog.show()
+            return
+        }
+
         val errDialog = MaterialAlertDialogBuilder(context)
             .setTitle(R.string.no_results)
             .setMessage(message)
@@ -2684,7 +2712,7 @@ object UiUtil {
     }
 
     private fun showPathChooserDialog(context: Activity, paths: List<String>, isOpen: Boolean) {
-        val names = paths.map { File(it).name }.toTypedArray()
+        val names = paths.map { FileUtil.displayNameOf(context, it).ifBlank { File(it).name } }.toTypedArray()
         val checked = BooleanArray(paths.size) { !isOpen }
         var selectedIndex = -1
 

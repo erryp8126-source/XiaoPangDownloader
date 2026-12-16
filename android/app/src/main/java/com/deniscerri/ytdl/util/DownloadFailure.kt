@@ -30,6 +30,9 @@ internal object DownloadFailure {
     private val connection = pattern("failed to connect|unable to connect|network connection (?:failed|error)|dns (?:lookup|resolution) failed|网络连接失败|连接被拒绝|域名解析失败|代理连接失败")
     private val proxy = pattern("proxy(?:error| error| authentication)|unable to connect to proxy")
 
+    fun isExplicitProxyFailure(text: String): Boolean = proxy.containsMatchIn(text) ||
+        text.contains("代理连接失败") || text.contains("HTTP Error 407", ignoreCase = true)
+
     fun classify(error: String?, source: Source): Result {
         val text = error.orEmpty()
         val http = httpStatus.findAll(text).mapNotNull { it.groupValues[1].toIntOrNull() }.lastOrNull()
@@ -38,6 +41,12 @@ internal object DownloadFailure {
             noSpace.containsMatchIn(text) -> Result(Type.NO_SPACE, listOf(Action.STORAGE_SETTINGS))
             noWrite.containsMatchIn(text) -> Result(Type.NO_WRITE_PERMISSION, listOf(Action.STORAGE_SETTINGS))
             storage.containsMatchIn(text) -> Result(Type.STORAGE, listOf(Action.STORAGE_SETTINGS))
+            SponsorBlockFallback.isExplicitSponsorBlockNetworkFailure(text) ->
+                if (timeouts.containsMatchIn(text)) {
+                    Result(Type.TIMEOUT, if (ytDlp) listOf(Action.RETRY, Action.CHECK_PROXY) else listOf(Action.RETRY))
+                } else {
+                    connectionResult(ytDlp)
+                }
             http == 407 -> connectionResult(ytDlp)
             http == 429 || rate.containsMatchIn(text) -> Result(Type.RATE_LIMITED)
             http != null && http in 500..599 -> Result(Type.SERVER, listOf(Action.RETRY))
@@ -50,7 +59,7 @@ internal object DownloadFailure {
             http == 403 || expired.containsMatchIn(text) -> Result(Type.LINK_REJECTED, listOf(Action.REPARSE))
             timeouts.containsMatchIn(text) -> Result(Type.TIMEOUT,
                 if (ytDlp) listOf(Action.RETRY, Action.CHECK_PROXY) else listOf(Action.RETRY))
-            proxy.containsMatchIn(text) || connection.containsMatchIn(text) ||
+            isExplicitProxyFailure(text) || connection.containsMatchIn(text) ||
                 StudioNetworkFailure.isConnectionError(text) -> connectionResult(ytDlp)
             else -> Result(Type.OTHER)
         }

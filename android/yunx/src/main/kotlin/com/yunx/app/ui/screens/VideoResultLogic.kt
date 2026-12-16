@@ -20,6 +20,7 @@
 
 package com.yunx.app.ui.screens
 
+import com.yunx.app.data.network.video.AcFunStreamSelector
 import com.yunx.app.data.network.video.VideoMedia
 import com.yunx.app.data.network.video.VideoMediaKind
 
@@ -117,7 +118,7 @@ data class VideoResultDownloadState(
      */
     fun onBatchDownloadAllClick(allKeys: List<String>): BatchDownloadTransition {
         val distinctKeys = allKeys.filter { it.isNotBlank() }.distinct()
-        if (distinctKeys.isEmpty() || batchInFlight || batchAddedCount != null) {
+        if (distinctKeys.isEmpty() || distinctKeys.any { it in inFlightKeys } || batchInFlight || batchAddedCount != null) {
             return BatchDownloadTransition(state = this, keysToEnqueue = emptyList())
         }
         val pending = distinctKeys.filter { it !in queuedKeys && it !in inFlightKeys }
@@ -137,15 +138,16 @@ data class VideoResultDownloadState(
         )
     }
 
-    /** 「全部下载」入队完成：根据实际成功入队的前 [succeededCount] 项更新格子 ✓ 与底部栏「已加入 N 项 · 查看」 */
-    fun confirmBatchDownloadAll(attemptedKeys: List<String>, succeededCount: Int): VideoResultDownloadState {
-        val newlyQueued = attemptedKeys.take(succeededCount.coerceAtLeast(0))
-        val nextQueued = queuedKeys + newlyQueued
+    /** 按实际入队的媒体更新标记。部分失败时保留补下入口。 */
+    fun completeBatch(attemptedKeys: List<String>, succeededKeys: Set<String>, all: Boolean): VideoResultDownloadState {
+        val attempted = attemptedKeys.toSet()
+        val accepted = succeededKeys.intersect(attempted)
+        val complete = all && accepted.isNotEmpty() && accepted == attempted
         return copy(
-            queuedKeys = nextQueued,
-            inFlightKeys = inFlightKeys - attemptedKeys.toSet(),
-            batchInFlight = false,
-            batchAddedCount = if (succeededCount > 0) succeededCount else batchAddedCount
+            queuedKeys = queuedKeys + accepted,
+            inFlightKeys = inFlightKeys - attempted,
+            batchInFlight = if (all) false else batchInFlight,
+            batchAddedCount = if (complete) accepted.size else batchAddedCount
         )
     }
 
@@ -153,14 +155,7 @@ data class VideoResultDownloadState(
     fun filterUnqueuedKeys(selectedKeys: List<String>): List<String> =
         selectedKeys.filter { it.isNotBlank() && it !in queuedKeys && it !in inFlightKeys }.distinct()
 
-    /** 多选入队完成后把成功的条目标记为已加入 */
-    fun markSelectionQueued(attemptedKeys: List<String>, succeededCount: Int): VideoResultDownloadState {
-        val newlyQueued = attemptedKeys.take(succeededCount.coerceAtLeast(0))
-        return copy(
-            queuedKeys = queuedKeys + newlyQueued,
-            inFlightKeys = inFlightKeys - attemptedKeys.toSet()
-        )
-    }
+
 }
 
 /**
@@ -214,6 +209,27 @@ fun mediaDownloadKey(media: VideoMedia): String = media.url
 /** 视频「仅音频」次要按钮的独立下载状态键（与视频本体互不阻塞，但自身防重复入队） */
 fun audioDownloadKey(media: VideoMedia): String =
     "audio:${media.audioUrl.ifBlank { media.url }}"
+
+/**
+ * 生成可信的媒体清晰度/尺寸规格文案：
+ * - 当所选流具备有效像素尺寸（`width > 0 && height > 0`）时，始终展示真实尺寸 `width×height`；
+ *   若同时带有与真实短边/长边一致的清晰度标签（如竖屏 `1080×1920` 配 `1080P+`），则并列展示；
+ *   若标签与真实宽高矛盾（如竖屏 `540×960` 被错标 `720P` 或 `960P`），则丢弃失真标签，仅保留可信尺寸。
+ * - 当解析源未提供像素尺寸时，原样回退到非空标签；两者均缺时返回空串，绝不写死。
+ */
+fun formatMediaQualitySpec(width: Int, height: Int, quality: String): String {
+    val cleanQuality = quality.trim()
+    if (width > 0 && height > 0) {
+        val dimText = "${width}×${height}"
+        if (cleanQuality.isEmpty() || cleanQuality == dimText) return dimText
+        return if (AcFunStreamSelector.isLabelConsistentWithDimensions(cleanQuality, width, height)) {
+            "$dimText · $cleanQuality"
+        } else {
+            dimText
+        }
+    }
+    return cleanQuality
+}
 
 private fun stripTrailingEllipsis(value: String): String {
     var current = value.trimEnd()

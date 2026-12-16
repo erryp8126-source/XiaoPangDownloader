@@ -223,4 +223,5 @@
     <!-- 藍奏分享預設標題 -->
     <string name="e2_lanzou_default_share_title">藍奏分享</string>
     <string name="e2_lanzou_cloud_default_share_title">藍奏雲分享</string>
+    <string name="e2_lanzou_network_error">藍奏雲網路連線或憑證校驗失敗，請檢查網路後重試</string>
 </resources>

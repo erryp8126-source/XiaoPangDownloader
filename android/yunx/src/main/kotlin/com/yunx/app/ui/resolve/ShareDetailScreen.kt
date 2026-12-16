@@ -194,6 +194,8 @@ fun ShareDetailScreen(
     onRefresh: (() -> Unit)? = null,
     /** 是否正在刷新（下拉刷新指示器状态） */
     refreshing: Boolean = false,
+    /** 打开当前分享所属网盘的原有账号登录页 */
+    onRequestLogin: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val pathNames = viewModel.pathNames
@@ -397,10 +399,18 @@ fun ShareDetailScreen(
                         Spacer(modifier = Modifier.height(6.dp))
                         header()
                     }
-                    // 游客模式（未登录）：列表可用；夸克/UC 可直接下载，其余平台下载/转存需登录 —— 常驻一行说明，避免点了才报错
-                    if (viewModel.isGuest) {
+                    // 游客模式（未登录）：按实际权限三态（未知 / 可下载 / 需登录）展示，并提供原有账号登录直达入口
+                    if (GuestPermissionLogic.shouldShowGuestNotice(viewModel.sharePlatform, viewModel.isGuest)) {
                         Spacer(modifier = Modifier.height(10.dp))
-                        GuestBrowseNotice(viewModel.sharePlatform)
+                        GuestBrowseNotice(
+                            platform = viewModel.sharePlatform,
+                            permission = viewModel.guestDownloadPermission,
+                            showLoginAction = GuestPermissionLogic.shouldOfferLoginEntry(
+                                viewModel.sharePlatform,
+                                viewModel.isGuest
+                            ),
+                            onLogin = onRequestLogin
+                        )
                     }
                 }
             }
@@ -683,40 +693,79 @@ fun ShareDetailScreen(
 }
 
 /**
- * 游客模式提示条：未登录也能浏览分享列表（7 个网盘的列表接口都允许匿名）。
- * 夸克/UC 还能直接下载（夸克约 50MB 以内的小文件、UC 不限大小），其余平台下载与 7 平台转存都要登录
- * —— 见 Agent.md §3.19。
+ * 游客模式提示条：
+ * - [GuestDownloadPermission.UNKNOWN]：权限未知时避免预先承诺一定可下载；
+ * - [GuestDownloadPermission.DOWNLOADABLE]：服务端已放行当前分享的游客下载；
+ * - [GuestDownloadPermission.LOGIN_REQUIRED]：服务端返回需登录或平台本身要求登录后下载；
+ * 右侧提供原有网盘账号登录页直达入口。
  */
 @Composable
-private fun GuestBrowseNotice(platform: SharePlatform) {
+private fun GuestBrowseNotice(
+    platform: SharePlatform,
+    permission: GuestDownloadPermission,
+    showLoginAction: Boolean,
+    onLogin: () -> Unit
+) {
+    val isLoginRequired = permission == GuestDownloadPermission.LOGIN_REQUIRED
+    val containerColor = if (isLoginRequired) {
+        MaterialTheme.colorScheme.secondaryContainer
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerHigh
+    }
+    val contentColor = if (isLoginRequired) {
+        MaterialTheme.colorScheme.onSecondaryContainer
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    val iconTint = if (isLoginRequired) {
+        MaterialTheme.colorScheme.onSecondaryContainer
+    } else {
+        MaterialTheme.colorScheme.primary
+    }
+    val platformDisplayName = stringResource(platform.displayNameRes)
+    val noticeText = when (permission) {
+        GuestDownloadPermission.DOWNLOADABLE ->
+            stringResource(R.string.rs_guest_notice_downloadable, platformDisplayName)
+        GuestDownloadPermission.UNKNOWN ->
+            stringResource(R.string.rs_guest_notice_unknown, platformDisplayName)
+        GuestDownloadPermission.LOGIN_REQUIRED ->
+            stringResource(R.string.rs_guest_notice_login_required, platformDisplayName)
+    }
+
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.medium,
-        color = MaterialTheme.colorScheme.surfaceContainerHigh
+        color = containerColor
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            modifier = Modifier.padding(start = 12.dp, end = if (showLoginAction) 4.dp else 12.dp, top = 6.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Icon(
                 imageVector = Icons.Outlined.Info,
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
+                tint = iconTint,
                 modifier = Modifier.size(16.dp)
             )
             Spacer(Modifier.width(8.dp))
             Text(
-                text = when (platform) {
-                    SharePlatform.QUARK ->
-                        stringResource(R.string.rs_guest_notice_quark)
-                    SharePlatform.UC ->
-                        stringResource(R.string.rs_guest_notice_uc)
-                    else ->
-                        stringResource(R.string.rs_guest_notice_default)
-                },
+                text = noticeText,
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = contentColor,
+                modifier = Modifier.weight(1f)
             )
+            if (showLoginAction) {
+                TextButton(
+                    onClick = onLogin,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.csb_drive_go_login),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
         }
     }
 }

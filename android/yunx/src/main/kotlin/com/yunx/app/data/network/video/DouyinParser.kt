@@ -796,6 +796,7 @@ object DouyinParser : VideoParser {
             )
         val page = loaderData.optJSONObject("video_(id)/page")
             ?: loaderData.optJSONObject("note_(id)/page")
+            ?: loaderData.optJSONObject("slides_(id)/page")
             ?: throw VideoParseException(
                 VideoParseErrorKind.UNKNOWN,
                 AppStrings.get(R.string.em_douyin_no_page)

@@ -1,0 +1,87 @@
+<Window x:Class="XiaoPang.Desktop.FavoritesWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="收藏" Width="500" Height="554" MinWidth="385" MinHeight="380"
+        Background="#F6F9F8" FontFamily="Microsoft YaHei UI, Segoe UI"
+        ShowInTaskbar="False" WindowStartupLocation="CenterOwner"
+        PreviewKeyDown="OnKey">
+    <Grid Margin="24,20">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        <Grid>
+            <TextBlock Text="我的收藏" Foreground="#0F172A" VerticalAlignment="Center" FontSize="21" FontWeight="Bold"/>
+            <Button x:Name="AddCurrent" HorizontalAlignment="Right" Style="{StaticResource CoralPrimaryButton}"
+                    Content="收藏当前链接" Padding="15,10" Click="OnAdd"/>
+        </Grid>
+        <Border Grid.Row="1" CornerRadius="12" Background="White" Margin="0,16,0,12" Padding="14,11">
+            <Grid>
+                <TextBox x:Name="Search" Foreground="#1E293B" BorderThickness="0" Background="Transparent"
+                         FontSize="14" TextChanged="OnQuery" AutomationProperties.Name="搜索收藏"/>
+                <TextBlock x:Name="SearchHint" Text="搜索名称或网站" FontSize="14" Foreground="#64748B" IsHitTestVisible="False"/>
+            </Grid>
+        </Border>
+        <Grid Grid.Row="2">
+            <TextBlock x:Name="Empty" HorizontalAlignment="Center" VerticalAlignment="Center"
+                       TextWrapping="Wrap" TextAlignment="Center" Foreground="#475569" FontSize="14" LineHeight="24"/>
+            <ListBox x:Name="Rows" Background="Transparent" BorderThickness="0" HorizontalContentAlignment="Stretch"
+                     ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Auto">
+                <ListBox.ItemContainerStyle>
+                    <Style TargetType="ListBoxItem">
+                        <Setter Property="Focusable" Value="False"/>
+                        <Setter Property="Template">
+                            <Setter.Value>
+                                <ControlTemplate TargetType="ListBoxItem">
+                                    <ContentPresenter Margin="0,0,0,8"/>
+                                </ControlTemplate>
+                            </Setter.Value>
+                        </Setter>
+                    </Style>
+                </ListBox.ItemContainerStyle>
+                <ListBox.ItemTemplate>
+                    <DataTemplate>
+                        <Border Background="White" CornerRadius="14" Padding="14,12">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel VerticalAlignment="Center" Margin="0,0,8,0">
+                                    <TextBlock Text="{Binding Label}" Foreground="#1E293B" FontWeight="SemiBold" FontSize="14" TextTrimming="CharacterEllipsis"/>
+                                    <TextBlock Text="{Binding Detail}" Foreground="#64748B" Margin="0,4,0,0" TextTrimming="CharacterEllipsis"/>
+                                </StackPanel>
+                                <Button Grid.Column="1" Style="{StaticResource MutedChipButton}" Content="编辑" Click="OnEdit"/>
+                                <Button Grid.Column="2" Style="{StaticResource MutedChipButton}" Content="预览" Margin="8,0,0,0"
+                                        Background="#FFF1ED" Foreground="#AD351D" Click="OnPreview"/>
+                            </Grid>
+                        </Border>
+                    </DataTemplate>
+                </ListBox.ItemTemplate>
+            </ListBox>
+        </Grid>
+        <TextBlock Grid.Row="3" x:Name="Footer" Margin="0,10,0,0" Foreground="#64748B" TextWrapping="Wrap"/>
+        <Border Grid.RowSpan="4" x:Name="Editor" Background="#F6F9F8" Visibility="Collapsed"
+                KeyboardNavigation.TabNavigation="Cycle" KeyboardNavigation.DirectionalNavigation="Contained">
+            <StackPanel VerticalAlignment="Center">
+                <TextBlock x:Name="EditorTitle" FontSize="20" FontWeight="Bold" Foreground="#0F172A"/>
+                <TextBlock x:Name="SourceSite" Foreground="#475569" Margin="0,8,0,20" TextTrimming="CharacterEllipsis"/>
+                <TextBlock Text="名称（选填）" FontSize="13" Foreground="#334155"/>
+                <Border CornerRadius="12" Background="White" Padding="12" Margin="0,8,0,20">
+                    <TextBox x:Name="LinkName" BorderThickness="0" FontSize="15" AutomationProperties.Name="收藏名称"/>
+                </Border>
+                <Grid>
+                    <Button x:Name="Remove" HorizontalAlignment="Left" Style="{StaticResource MutedChipButton}"
+                            Foreground="#B91C1C" Content="移除收藏" Click="OnRemove"/>
+                    <StackPanel HorizontalAlignment="Right" Orientation="Horizontal">
+                        <Button Style="{StaticResource SoftPillButton}" Content="取消" Margin="0,0,8,0" Click="OnCancel"/>
+                        <Button Style="{StaticResource CoralPrimaryButton}" Content="保存" Click="OnSave"/>
+                    </StackPanel>
+                </Grid>
+            </StackPanel>
+        </Border>
+    </Grid>
+</Window>

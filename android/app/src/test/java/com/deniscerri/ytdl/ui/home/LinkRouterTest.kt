@@ -14,7 +14,10 @@ class LinkRouterTest {
     fun matchesYunxVideoParserAndDeepLinksAcrossAllSevenPlatforms() {
         val examples = listOf(
             "9.29 复制打开抖音【口令】 https://v.douyin.com/abc-_D/，打开抖音。9@" to VideoPlatform.DOUYIN,
+            "https://v.douyin.com/6LyZSlqHrC4/" to VideoPlatform.DOUYIN,
             "https://www.douyin.com/video/1234567890123456789" to VideoPlatform.DOUYIN,
+            "https://www.douyin.com/note/7701659885695950747" to VideoPlatform.DOUYIN,
+            "https://www.douyin.com/slides/7701659885695950747?from=share&is_slides=1" to VideoPlatform.DOUYIN,
             "小红书笔记丨口令「A1b2」 https://xhslink.com/a/Sample42 复制这条信息" to VideoPlatform.XHS,
             "https://www.xiaohongshu.com/explore/65abcd0123ff?xsec_token=example" to VideoPlatform.XHS,
             "https://b23.tv/BvSample" to VideoPlatform.BILIBILI,

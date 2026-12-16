@@ -48,8 +48,10 @@
                 </Border>
                 <TextBlock x:Name="TopBrandTitle" Text="小庞下载器" FontSize="14" FontWeight="SemiBold" Foreground="#1E293B" VerticalAlignment="Center"/>
 
+            </StackPanel>
+
                 <!-- 结果页顶栏紧凑换链胶囊 -->
-                <Border x:Name="ResultUrlBar" Visibility="Collapsed" Background="#FFFFFF" CornerRadius="17" Padding="12,3,4,3" Margin="12,0,0,0" Width="460">
+                <Border Grid.Column="1" HorizontalAlignment="Stretch" MaxWidth="460" x:Name="ResultUrlBar" Visibility="Collapsed" Background="#FFFFFF" CornerRadius="17" Padding="12,3,4,3" Margin="12,0,12,0">
                     <Grid>
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*"/>
@@ -67,12 +69,13 @@
                                 FontWeight="SemiBold" Padding="12,5" Click="OnReParseClick" Margin="6,0,0,0"/>
                     </Grid>
                 </Border>
-            </StackPanel>
 
             <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
                 <Button x:Name="TopSaveDirButton" Style="{StaticResource SoftPillButton}" Margin="0,0,8,0" Click="OnPickSaveDirClick">
                     <TextBlock x:Name="TopSaveDirText" Text="📁 XiaoPangDownloads" MaxWidth="220" TextTrimming="CharacterEllipsis"/>
                 </Button>
+                <Button x:Name="FavoritesButton" Style="{StaticResource SoftPillButton}" Margin="0,0,8,0"
+                        Click="OnFavoritesClick" Content="☆ 收藏" ToolTip="收藏当前链接或打开已收藏的作品"/>
                 <Button x:Name="QueueHistoryButton" Style="{StaticResource SoftPillButton}" Margin="0,0,8,0" Click="OnOpenQueueOverlayClick">
                     <TextBlock x:Name="QueueHistoryButtonText" Text="↓ 记录"/>
                 </Button>
@@ -109,7 +112,7 @@
                     </Border>
 
                     <TextBlock Text="小庞下载器" FontSize="26" FontWeight="Bold" Foreground="#0F172A" HorizontalAlignment="Center" Margin="0,0,0,6"/>
-                    <TextBlock Text="贴一条链接，图文原图、实况动图与公开视频直接带走" FontSize="14" Foreground="#64748B" HorizontalAlignment="Center" Margin="0,0,0,30"/>
+                    <TextBlock Text="粘贴或拖入链接，先看看再保存" FontSize="14" Foreground="#64748B" HorizontalAlignment="Center" Margin="0,0,0,30"/>
 
                     <!-- 宽松悬浮粘贴入口 -->
                     <Border Background="#FFFFFF" CornerRadius="18" Padding="16,7,7,7" Width="660" Height="60" Effect="{StaticResource SoftCardShadow}">
@@ -170,7 +173,7 @@
                         <Border Background="#FFFFFF" CornerRadius="12" Padding="10,4" Margin="0,0,12,0">
                             <TextBlock Text="公开视频（默认推荐画质）" FontSize="12" Foreground="#64748B"/>
                         </Border>
-                        <TextBlock Text="引擎、代理与日志已收进右上角「设置」" FontSize="12" Foreground="#94A3B8" VerticalAlignment="Center"/>
+                        <TextBlock Text="按 Enter 预览" FontSize="12" Foreground="#94A3B8" VerticalAlignment="Center"/>
                     </StackPanel>
                 </StackPanel>
             </Grid>
@@ -325,11 +328,19 @@
                         </Border>
 
                         <Grid Grid.Row="2" Margin="0,0,0,10">
-                            <TextBlock x:Name="SelectionCountText" Text="已选 0 / 0 页" FontSize="12" FontWeight="SemiBold" Foreground="#64748B" VerticalAlignment="Center"/>
-                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                                <Button Content="全选" Style="{StaticResource MutedChipButton}" Click="OnDouyinSelectAllClick" Margin="0,0,4,0"/>
-                                <Button Content="取消" Style="{StaticResource MutedChipButton}" Click="OnDouyinUnselectAllClick" Margin="0,0,4,0"/>
-                                <Button x:Name="SelectMotionOnlyButton" Content="仅动图" Style="{StaticResource MutedChipButton}" Visibility="Collapsed" Click="OnDouyinSelectMotionOnlyClick"/>
+                            <StackPanel>
+                                <DockPanel>
+                                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                                        <Button Content="全选" Style="{StaticResource MutedChipButton}" Click="OnDouyinSelectAllClick" Margin="0,0,4,0"/>
+                                        <Button Content="清空" Style="{StaticResource MutedChipButton}" Click="OnDouyinUnselectAllClick"/>
+                                    </StackPanel>
+                                    <TextBlock x:Name="SelectionCountText" FontSize="13" Foreground="#475569" VerticalAlignment="Center"/>
+                                </DockPanel>
+                                <StackPanel x:Name="AssetChoices" Visibility="Collapsed" Orientation="Horizontal" Margin="0,8,0,0">
+                                    <RadioButton x:Name="SaveBoth" Content="全部文件" IsChecked="True" Click="OnSaveKindClick"/>
+                                    <RadioButton x:Name="SaveImages" Content="仅原图" Margin="14,0" Click="OnSaveKindClick"/>
+                                    <RadioButton x:Name="SaveMotions" Content="仅动图" Click="OnSaveKindClick"/>
+                                </StackPanel>
                             </StackPanel>
                         </Grid>
 
@@ -443,10 +454,10 @@
                                 </Grid.ColumnDefinitions>
                                 <StackPanel VerticalAlignment="Center" Margin="0,0,16,0">
                                     <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
-                                        <Border Background="#DCFCE7" CornerRadius="10" Padding="8,2">
+                                        <Border x:Name="YtRecommendedBadge" Background="#DCFCE7" CornerRadius="10" Padding="8,2">
                                             <TextBlock Text="默认推荐画质" FontSize="11.5" FontWeight="SemiBold" Foreground="#15803D"/>
                                         </Border>
-                                        <TextBlock x:Name="YtProxyBadgeText" Text="· 经配置代理" FontSize="11.5" Foreground="#64748B" VerticalAlignment="Center" Margin="8,0,0,0"/>
+                                        <TextBlock x:Name="YtProxyBadgeText" Visibility="Collapsed" FontSize="11.5" Foreground="#64748B" VerticalAlignment="Center" Margin="8,0,0,0"/>
                                     </StackPanel>
                                     <TextBlock x:Name="YtRecommendedLabel" Text="正在选择画质…" FontSize="16" FontWeight="Bold" Foreground="#0F172A"/>
                                     <TextBlock x:Name="YtRecommendedDetail" Text="" FontSize="12" Foreground="#64748B" Margin="0,3,0,0"/>
@@ -515,8 +526,12 @@
                                         <ColumnDefinition Width="Auto"/>
                                         <ColumnDefinition Width="*"/>
                                     </Grid.ColumnDefinitions>
-                                    <Button x:Name="CreateDesktopShortcutButton" Content="创建桌面快捷方式" Style="{StaticResource MutedChipButton}"
+                                    <WrapPanel>
+                                        <Button Content="导入旧版数据" Style="{StaticResource MutedChipButton}"
+                                                Padding="10,4" Margin="0,0,8,0" Click="OnImportLibraryClick"/>
+                                        <Button x:Name="CreateDesktopShortcutButton" Content="创建桌面快捷方式" Style="{StaticResource MutedChipButton}"
                                             Padding="10,4" Click="OnCreateDesktopShortcutClick"/>
+                                    </WrapPanel>
                                     <TextBlock Grid.Column="1" x:Name="ShortcutStatusText" Text="" FontSize="11.5" Foreground="#64748B"
                                                VerticalAlignment="Center" Margin="10,0,0,0" TextTrimming="CharacterEllipsis"/>
                                 </Grid>
@@ -599,7 +614,7 @@
                         </Grid>
 
                         <StackPanel x:Name="ActiveQueueSection" Visibility="Collapsed" Margin="0,0,0,16">
-                            <TextBlock Text="进行中与本次任务" FontSize="13" FontWeight="SemiBold" Foreground="#334155" Margin="0,0,0,8"/>
+                            <TextBlock Text="下载任务" FontSize="13" FontWeight="SemiBold" Foreground="#334155" Margin="0,0,0,8"/>
                             <ItemsControl x:Name="QueueJobsList">
                                 <ItemsControl.ItemTemplate>
                                     <DataTemplate>
@@ -621,11 +636,22 @@
                                                         <TextBlock Text="{Binding Title}" FontSize="13" FontWeight="SemiBold" Foreground="#0F172A"
                                                                    Margin="8,0,0,0" VerticalAlignment="Center" MaxWidth="310" TextTrimming="CharacterEllipsis"/>
                                                     </StackPanel>
-                                                    <TextBlock Text="{Binding StatusText}" FontSize="11.5" Foreground="#64748B" Margin="0,4,0,0" TextTrimming="CharacterEllipsis"/>
+                                                    <TextBlock Text="{Binding StatusText}" ToolTip="{Binding ErrorMessage}" FontSize="11.5" Foreground="#64748B" Margin="0,4,0,0" TextTrimming="CharacterEllipsis"/>
                                                 </StackPanel>
 
                                                 <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                                                    <Button Content="重试" Background="#FEE2E2" Foreground="#DC2626"
+                                                    <Button Content="{Binding PauseLabel}" Tag="{Binding}" Click="OnPauseOrRemoveClick" Margin="0,0,6,0">
+                                                        <Button.Style>
+                                                            <Style TargetType="Button" BasedOn="{StaticResource MutedChipButton}">
+                                                                <Style.Triggers>
+                                                                    <DataTrigger Binding="{Binding State}" Value="Succeeded">
+                                                                        <Setter Property="Visibility" Value="Collapsed"/>
+                                                                    </DataTrigger>
+                                                                </Style.Triggers>
+                                                            </Style>
+                                                        </Button.Style>
+                                                    </Button>
+                                                    <Button Content="{Binding RetryLabel}" Background="#FEE2E2" Foreground="#DC2626"
                                                             Tag="{Binding}" Margin="0,0,6,0" Click="OnRetryQueueJobClick">
                                                         <Button.Style>
                                                             <Style TargetType="Button" BasedOn="{StaticResource MutedChipButton}">

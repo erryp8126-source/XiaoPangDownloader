@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="wrap_content"
+    android:gravity="center_vertical" android:orientation="horizontal">
+
+    <LinearLayout android:id="@+id/openLink"
+        android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"
+        android:gravity="center_vertical" android:orientation="vertical"
+        android:background="?attr/selectableItemBackground" android:focusable="true"
+        android:minHeight="@dimen/studio_control" android:paddingVertical="@dimen/studio_token_space_sm">
+
+        <TextView android:id="@+id/linkName"
+            android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:ellipsize="end" android:maxLines="1" android:textAppearance="@style/StudioBody"
+            android:textColor="?attr/colorOnSurface" />
+        <TextView android:id="@+id/linkDetail"
+            android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:ellipsize="end" android:maxLines="1" android:textAppearance="@style/StudioCaption"
+            android:textColor="?attr/colorOnSurfaceVariant" />
+    </LinearLayout>
+
+    <ImageButton android:id="@+id/editLink" style="@style/StudioHomeIconButton"
+        android:layout_width="@dimen/studio_control" android:layout_height="@dimen/studio_control"
+        android:src="@drawable/ic_edit" android:contentDescription="@string/studio_fav_edit" />
+</LinearLayout>

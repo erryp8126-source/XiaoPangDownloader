@@ -78,7 +78,18 @@
 -keep,allowobfuscation,allowshrinking class com.google.gson.reflect.TypeToken
 -keep,allowobfuscation,allowshrinking class * extends com.google.gson.reflect.TypeToken
 
--keep class com.deniscerri.** { *; }
+# HostStartup is loaded by class name from manifest metadata.
+-keep class com.deniscerri.ytdl.App { *; }
+# AppCompat instantiates this by the literal viewInflaterClass in both day and night themes.
+-keep class com.deniscerri.ytdl.util.IncognitoViewInflater { public <init>(); }
+# Saved JSON, Room migrations, and queued WorkManager jobs outlive upgrades.
+-keep class com.deniscerri.ytdl.database.models.** { *; }
+-keep class com.deniscerri.ytdl.work.** extends androidx.work.ListenableWorker { *; }
+# XML navigation and saved fragment state use class names.
+-keepnames class com.deniscerri.ytdl.** extends androidx.fragment.app.Fragment
+-keepnames class com.deniscerri.ytdl.** extends android.view.View
+# Keep the existing shrink policy for host code while permitting R8 renaming.
+-keep,allowobfuscation class com.deniscerri.** { *; }
 -keep class org.apache.commons.compress.archivers.zip.** { *; }
 
 # Keep `Companion` object fields of serializable classes.
@@ -130,4 +141,3 @@
 -dontwarn com.google.re2j.Pattern
 
 -keepattributes RuntimeVisibleAnnotations,AnnotationDefault
--dontobfuscate

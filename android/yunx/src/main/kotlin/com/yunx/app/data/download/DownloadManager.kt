@@ -811,15 +811,37 @@ class DownloadManager(
                 val safe = DownloadPathPolicy.sanitize(
                     fileName,
                     "download_${System.currentTimeMillis()}"
-                )
-                val destDir = if (safe != null && safe.relativeDirectory.isNotBlank()) {
+                ) ?: throw SecurityException(AppStrings.get(R.string.ed_path_out_of_bounds))
+                val destDir = if (safe.relativeDirectory.isNotBlank()) {
                     File(dir, safe.relativeDirectory)
                 } else {
                     dir
                 }
+                if (destDir.canonicalFile != dir.canonicalFile && !DownloadPathPolicy.isContained(dir, destDir)) {
+                    throw SecurityException(AppStrings.get(R.string.ed_path_out_of_bounds))
+                }
                 // 引擎不会替我们建目录：目录不存在就把任务建在了一个不存在的路径上
                 if (!destDir.exists() && !destDir.mkdirs()) {
                     throw java.io.IOException(AppStrings.get(R.string.ed_engine_create_dir_failed, destDir))
+                }
+                val engineFileName = if (platform == DownloadPlatform.MAGNET) {
+                    ""
+                } else {
+                    val resolvedName = DownloadPathPolicy.reserveNonCollidingFileName(
+                        taskId = id,
+                        destDir = destDir,
+                        baseRoot = dir,
+                        fileName = safe.fileName
+                    )
+                    if (resolvedName != safe.fileName) {
+                        val updatedRelName = if (safe.relativeDirectory.isNotBlank()) {
+                            "${safe.relativeDirectory}/$resolvedName"
+                        } else {
+                            resolvedName
+                        }
+                        runCatching { dao.updateFileName(id, updatedRelName) }
+                    }
+                    resolvedName
                 }
                 GopeedEngine.createTask(
                     url = url,
@@ -828,11 +850,12 @@ class DownloadManager(
                     // 磁力（BT）不吃连接数：那是 http 协议的分片并发参数
                     connections = if (platform == DownloadPlatform.MAGNET) 0 else threadProvider(platform),
                     // 磁力在元数据到手前没有名字：交给引擎自己命名（种子名稍后写回本地记录）
-                    name = if (platform == DownloadPlatform.MAGNET) "" else (safe?.fileName ?: fileName),
+                    name = engineFileName,
                     labels = mapOf("yunxTaskId" to id.toString())
                 )
             }
         } catch (e: Throwable) {
+            DownloadPathPolicy.releaseTaskReservation(id)
             Log.e(TAG, "引擎建任务失败：id=$id ${e.message}", e)
             DownloadDebugLog.record(id, "失败", "引擎建任务失败：${e.message ?: e.javaClass.simpleName}")
             dao.updateStatus(id, DownloadTaskEntity.STATUS_FAILED)
@@ -883,6 +906,7 @@ class DownloadManager(
                     when (status.status) {
                         "done" -> completeEngineTask(task, status.total)
                         "error" -> {
+                            DownloadPathPolicy.releaseTaskReservation(task.id)
                             Log.e(TAG, "引擎任务失败：yunxId=${task.id} engineId=${task.engineTaskId}")
                             DiagnosticLog.error(
                                 DiagnosticLog.DOWNLOAD, "engine_task_failed", code = "ENGINE_ERROR",
@@ -965,12 +989,30 @@ class DownloadManager(
         // ★ 非磁力任务的实际落盘位置 = 引擎目录 + 相对子目录 + 文件名（子目录是作为 saveDir 下发的，
         //   见 startViaEngine）。只用「引擎目录 + 引擎报的名字」拼会丢掉子目录 ⇒ 记录指向一个
         //   不存在的文件，之后「打开 / 删除本地文件」都会找错地方。磁力例外：落盘结构由种子决定。
+        var finalDisplayName = if (isMagnetTask) realName else task.fileName
         val savedPath = if (isMagnetTask) {
             File(dir, realName).absolutePath
         } else {
             val safe = DownloadPathPolicy.sanitize(task.fileName, "download_${task.id}")
             if (safe != null) {
-                File(File(dir, safe.relativeDirectory), safe.fileName).absolutePath
+                val targetDir = if (safe.relativeDirectory.isNotBlank()) File(dir, safe.relativeDirectory) else dir
+                val expectedFile = File(targetDir, safe.fileName)
+                val engineLeaf = detail?.singleFileName?.takeIf { it.isNotBlank() }
+                    ?.let { DownloadPathPolicy.sanitizeName(it) }
+                val actualFile = if (!expectedFile.exists() && detail?.folder != true &&
+                    !engineLeaf.isNullOrBlank() && File(targetDir, engineLeaf).exists()
+                ) {
+                    val actualRel = if (safe.relativeDirectory.isNotBlank()) {
+                        "${safe.relativeDirectory}/$engineLeaf"
+                    } else {
+                        engineLeaf
+                    }
+                    finalDisplayName = syncSavedFileName(task.id, task.fileName, actualRel)
+                    File(targetDir, engineLeaf)
+                } else {
+                    expectedFile
+                }
+                actualFile.absolutePath
             } else {
                 File(dir, realName).absolutePath
             }
@@ -995,15 +1037,15 @@ class DownloadManager(
         if (isMagnetTask && realName != task.fileName) {
             // 磁力：把界面上占位的显示名换成真正的种子名（失败只记日志，不影响已完成状态）。
             // ★ 非磁力不要回写：task.fileName 里带着相对目录，用引擎报的纯文件名覆盖会把目录丢掉。
-            runCatching { dao.updateFileName(task.id, realName) }
-                .onFailure { Log.w(TAG, "回写种子名失败：id=${task.id} ${it.message}") }
+            finalDisplayName = syncSavedFileName(task.id, task.fileName, realName)
         }
         taskEngineIds.remove(task.id)
         releaseEngineTaskMemory(task.id)
+        DownloadPathPolicy.releaseTaskReservation(task.id)
         // 保活收尾 + 结果通知（与内置下载器走同一条前台通知通道）
         if (engineKeepAliveIds.remove(task.id)) onTaskFinished()
         DownloadService.notifyResult(
-            context, task.id, realName,
+            context, task.id, finalDisplayName,
             success = true, promote = showSpeedProvider()
         )
         taskCallbacks.remove(task.id)?.let { cb -> runCatching { cb() } }
@@ -1216,6 +1258,7 @@ class DownloadManager(
         DownloadDebugLog.record(id, "删除", "deleteLocal=$deleteLocal")
         DownloadDebugLog.drop(id)
         // 引擎任务：额外通知引擎删除；本地清理（DB 记录 + 已下载文件）继续走下面的原逻辑
+        DownloadPathPolicy.releaseTaskReservation(id)
         taskEngineIds.remove(id)?.let { engineId ->
             releaseEngineTaskMemory(id)
             // 用户删除：保活收尾（未完成的任务被删掉后，前台服务不该继续挂着）
@@ -1998,16 +2041,17 @@ class DownloadManager(
             hlsFile.delete()
             throw IllegalStateException(AppStrings.get(R.string.ed_no_storage_permission))
         }
-        val savedPath = withContext(Dispatchers.IO) {
-            DownloadSaver.save(context, task.fileName, hlsFile, saveDirProvider())
+        val saved = withContext(Dispatchers.IO) {
+            DownloadSaver.saveDetailed(context, task.fileName, hlsFile, saveDirProvider())
         }
             ?: throw IllegalStateException(AppStrings.get(R.string.ed_save_to_download_dir_failed))
+        val finalName = syncSavedFileName(id, task.fileName, saved.relativeFileName)
         val hlsTotal = dao.get(id)?.totalSize ?: 0L
-        completeWithAvg(id, savedPath, hlsTotal)
-        Log.d(TAG, "hlsDownload: id=$id 下载完成 savedPath=$savedPath size=${hlsFile.length()}")
+        completeWithAvg(id, saved.path, hlsTotal)
+        Log.d(TAG, "hlsDownload: id=$id 下载完成 savedPath=${saved.path} file=$finalName size=${hlsFile.length()}")
         // 终态通知：完成后流体云先显示「下载完成」胶囊，随后转为可划掉的普通通知
         DownloadService.notifyResult(
-            context, id, task.fileName, success = true, promote = showSpeedProvider()
+            context, id, finalName, success = true, promote = showSpeedProvider()
         )
         taskCallbacks.remove(id)?.let { cb -> runCatching { cb() } }
         _stats.update { it - id }
@@ -2077,14 +2121,15 @@ class DownloadManager(
             if (!storagePermissionProvider()) {
                 throw IllegalStateException(AppStrings.get(R.string.ed_no_storage_permission))
             }
-            val savedPath = withContext(Dispatchers.IO) {
-                DownloadSaver.save(context, task.fileName, mergedFile, saveDirProvider())
+            val saved = withContext(Dispatchers.IO) {
+                DownloadSaver.saveDetailed(context, task.fileName, mergedFile, saveDirProvider())
             } ?: throw IllegalStateException(AppStrings.get(R.string.ed_save_to_download_dir_failed))
+            val finalName = syncSavedFileName(id, task.fileName, saved.relativeFileName)
             val total = mergedFile.length()
-            completeWithAvg(id, savedPath, total)
-            Log.d(TAG, "dashMergeDownload: id=$id 合轨完成 savedPath=$savedPath size=$total")
+            completeWithAvg(id, saved.path, total)
+            Log.d(TAG, "dashMergeDownload: id=$id 合轨完成 savedPath=${saved.path} file=$finalName size=$total")
             DownloadService.notifyResult(
-                context, id, task.fileName, success = true, promote = showSpeedProvider()
+                context, id, finalName, success = true, promote = showSpeedProvider()
             )
             taskCallbacks.remove(id)?.let { cb -> runCatching { cb() } }
             _stats.update { it - id }
@@ -2153,14 +2198,15 @@ class DownloadManager(
             if (!storagePermissionProvider()) {
                 throw IllegalStateException(AppStrings.get(R.string.ed_no_storage_permission))
             }
-            val savedPath = withContext(Dispatchers.IO) {
-                DownloadSaver.save(context, task.fileName, audioFile, saveDirProvider())
+            val saved = withContext(Dispatchers.IO) {
+                DownloadSaver.saveDetailed(context, task.fileName, audioFile, saveDirProvider())
             } ?: throw IllegalStateException(AppStrings.get(R.string.ed_save_to_download_dir_failed))
+            val finalName = syncSavedFileName(id, task.fileName, saved.relativeFileName)
             val total = audioFile.length()
-            completeWithAvg(id, savedPath, total)
-            Log.d(TAG, "audioOnlyDownload: id=$id 抽取完成 savedPath=$savedPath size=$total")
+            completeWithAvg(id, saved.path, total)
+            Log.d(TAG, "audioOnlyDownload: id=$id 抽取完成 savedPath=${saved.path} file=$finalName size=$total")
             DownloadService.notifyResult(
-                context, id, task.fileName, success = true, promote = showSpeedProvider()
+                context, id, finalName, success = true, promote = showSpeedProvider()
             )
             taskCallbacks.remove(id)?.let { cb -> runCatching { cb() } }
             _stats.update { it - id }
@@ -2208,14 +2254,15 @@ class DownloadManager(
             if (!storagePermissionProvider()) {
                 throw IllegalStateException(AppStrings.get(R.string.ed_no_storage_permission))
             }
-            val savedPath = withContext(Dispatchers.IO) {
-                DownloadSaver.save(context, task.fileName, mergedFile, saveDirProvider())
+            val saved = withContext(Dispatchers.IO) {
+                DownloadSaver.saveDetailed(context, task.fileName, mergedFile, saveDirProvider())
             } ?: throw IllegalStateException(AppStrings.get(R.string.ed_save_to_download_dir_failed))
+            val finalName = syncSavedFileName(id, task.fileName, saved.relativeFileName)
             val total = mergedFile.length()
-            completeWithAvg(id, savedPath, total)
-            Log.d(TAG, "motionPhotoDownload: id=$id 动图合成完成 savedPath=$savedPath size=$total")
+            completeWithAvg(id, saved.path, total)
+            Log.d(TAG, "motionPhotoDownload: id=$id 动图合成完成 savedPath=${saved.path} file=$finalName size=$total")
             DownloadService.notifyResult(
-                context, id, task.fileName, success = true, promote = showSpeedProvider()
+                context, id, finalName, success = true, promote = showSpeedProvider()
             )
             taskCallbacks.remove(id)?.let { cb -> runCatching { cb() } }
             _stats.update { it - id }
@@ -2427,7 +2474,7 @@ class DownloadManager(
         // 全量 SHA-256（设置项，默认关）：合并这一遍本来就在读所有字节，顺带算掉即可，不额外读盘。
         // ★ 只在「下载调试」开着时才算：摘要只写进调试日志，调试关着算它没有任何去处（设置页也把该开关藏了）
         val fullShaEnabled = settings.downloadDebug && settings.fullFileSha256
-        val savedPath = withContext(Dispatchers.IO) {
+        val (savedPath, actualRelName) = withContext(Dispatchers.IO) {
             val dest = DownloadSaver.openDestination(context, fileName, saveDirProvider())
                 ?: throw IllegalStateException(AppStrings.get(R.string.ed_create_target_failed))
             try {
@@ -2464,7 +2511,7 @@ class DownloadManager(
                     throw IllegalStateException(AppStrings.get(R.string.ed_size_check_failed, total, written))
                 }
                 dest.commit()
-                dest.path
+                dest.path to dest.relativeFileName
             } catch (e: Exception) {
                 // 失败（含 ENOSPC）/取消：删掉半成品，否则残留数据会一直占空间，重试时空间只减不增
                 dest.abort()
@@ -2475,15 +2522,16 @@ class DownloadManager(
                 throw e
             }
         }
+        val finalName = syncSavedFileName(id, fileName, actualRelName)
         completeWithAvg(id, savedPath, total)
-        Log.d(TAG, "finishDownload: id=$id 下载完成 savedPath=$savedPath size=$total")
+        Log.d(TAG, "finishDownload: id=$id 下载完成 savedPath=$savedPath file=$finalName size=$total")
         DiagnosticLog.log(
             DiagnosticLog.DOWNLOAD, "task_complete", taskId = id, status = "completed", size = total,
-            summary = "合并完成 path=$savedPath 分片数=${chunkFiles.size}"
+            summary = "合并完成 path=$savedPath file=$finalName 分片数=${chunkFiles.size}"
         )
         // 终态通知：完成后流体云先显示「下载完成」胶囊，随后转为可划掉的普通通知
         DownloadService.notifyResult(
-            context, id, fileName, success = true, promote = showSpeedProvider()
+            context, id, finalName, success = true, promote = showSpeedProvider()
         )
         taskCallbacks.remove(id)?.let { cb ->
             runCatching { cb() }
@@ -2494,6 +2542,14 @@ class DownloadManager(
             id, "清理临时文件",
             "分片已随合并边写边删；删除分片目录 ${chunkDir.name}（${chunkFiles.size} 片）"
         )
+    }
+
+    private suspend fun syncSavedFileName(id: Long, currentName: String, actualRelName: String): String {
+        val cleaned = actualRelName.trim()
+        if (cleaned.isBlank() || cleaned == currentName) return currentName
+        runCatching { dao.updateFileName(id, cleaned) }
+            .onFailure { Log.w(TAG, "回写实际保存文件名失败：id=$id $cleaned ${it.message}") }
+        return cleaned
     }
 
     /**

@@ -7,6 +7,7 @@ import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
@@ -32,10 +33,17 @@ import com.google.android.material.button.MaterialButton
 import com.google.android.material.card.MaterialCardView
 import com.google.android.material.color.MaterialColors
 import com.google.android.material.floatingactionbutton.FloatingActionButton
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 
 class HistoryPaginatedAdapter(onItemClickListener: OnItemClickListener, activity: Activity) : PagingDataAdapter<HistoryItem, HistoryPaginatedAdapter.ViewHolder>(
@@ -47,6 +55,10 @@ class HistoryPaginatedAdapter(onItemClickListener: OnItemClickListener, activity
     private val activity: Activity
     private val sharedPreferences: SharedPreferences
     var useDownloadCardDesign: Boolean = false
+    private var adapterScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val existenceCache = ConcurrentHashMap<String, CachedExistence>()
+
+    private data class CachedExistence(val present: Boolean, val checkedAtMs: Long)
 
     init {
         checkedItems = mutableSetOf()
@@ -59,10 +71,30 @@ class HistoryPaginatedAdapter(onItemClickListener: OnItemClickListener, activity
 
     class ViewHolder(itemView: View, onItemClickListener: OnItemClickListener?) : RecyclerView.ViewHolder(itemView) {
         val cardView: MaterialCardView
+        var existenceJob: Job? = null
 
         init {
             cardView = itemView.findViewById(R.id.download_card_view)
         }
+    }
+
+    override fun onAttachedToRecyclerView(recyclerView: RecyclerView) {
+        super.onAttachedToRecyclerView(recyclerView)
+        if (adapterScope.coroutineContext[Job]?.isActive != true) {
+            adapterScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        }
+    }
+
+    override fun onDetachedFromRecyclerView(recyclerView: RecyclerView) {
+        super.onDetachedFromRecyclerView(recyclerView)
+        adapterScope.cancel()
+        existenceCache.clear()
+    }
+
+    override fun onViewRecycled(holder: ViewHolder) {
+        super.onViewRecycled(holder)
+        holder.existenceJob?.cancel()
+        holder.existenceJob = null
     }
 
 
@@ -141,35 +173,6 @@ class HistoryPaginatedAdapter(onItemClickListener: OnItemClickListener, activity
 
             // BUTTON ----------------------------------
             val btn = card.findViewById<FloatingActionButton>(R.id.downloads_download_button_type)
-            var filesPresent = true
-
-            //IS IN THE FILE SYSTEM?
-            if (item.downloadPath.all { !File(it).exists() && it.isNotBlank()}) {
-                filesPresent = false
-                thumbnail.colorFilter = ColorMatrixColorFilter(object : ColorMatrix() {
-                    init {
-                        setSaturation(0f)
-                    }
-                })
-                thumbnail.alpha = 0.7f
-                btn.backgroundTintList = MaterialColors.getColorStateList(activity, R.attr.colorSurface, ContextCompat.getColorStateList(activity, android.R.color.transparent)!!)
-            }else{
-                thumbnail.alpha = 1f
-                thumbnail.colorFilter = null
-                btn.backgroundTintList = MaterialColors.getColorStateList(activity, R.attr.colorPrimaryContainer, ContextCompat.getColorStateList(activity, android.R.color.transparent)!!)
-            }
-
-            if (item.type == DownloadType.audio) {
-                if (filesPresent) btn.setImageResource(R.drawable.ic_music_downloaded) else {
-                    btn.setImageResource(R.drawable.ic_music)
-                }
-            } else if (item.type == DownloadType.video) {
-                if (filesPresent) btn.setImageResource(R.drawable.ic_video_downloaded) else btn.setImageResource(R.drawable.ic_video)
-            }else{
-                if (filesPresent) btn.setImageResource(R.drawable.ic_terminal) else btn.setImageResource(R.drawable.baseline_code_off_24)
-            }
-            if (btn.hasOnClickListeners()) btn.setOnClickListener(null)
-            btn.isClickable = filesPresent
 
             if ((checkedItems.contains(item.id) && !inverted) || (!checkedItems.contains(item.id) && inverted)) {
                 card.isChecked = true
@@ -178,21 +181,52 @@ class HistoryPaginatedAdapter(onItemClickListener: OnItemClickListener, activity
                 card.isChecked = false
                 card.strokeWidth = 0
             }
-            val finalFilePresent = filesPresent
-            card.setOnLongClickListener {
-                checkCard(card, item.id, position)
-                true
-            }
-            card.setOnClickListener {
-                if (checkedItems.size > 0 || inverted) {
-                    checkCard(card, item.id, position)
-                } else {
-                    onItemClickListener.onCardClick(item.id, finalFilePresent)
-                }
-            }
 
-            btn.setOnClickListener {
-                onItemClickListener.onButtonClick(item.id, finalFilePresent)
+            bindFilePresence(holder, item) { filesPresent ->
+                if (!filesPresent) {
+                    thumbnail.colorFilter = ColorMatrixColorFilter(object : ColorMatrix() {
+                        init {
+                            setSaturation(0f)
+                        }
+                    })
+                    thumbnail.alpha = 0.7f
+                    btn.backgroundTintList = MaterialColors.getColorStateList(activity, R.attr.colorSurface, ContextCompat.getColorStateList(activity, android.R.color.transparent)!!)
+                } else {
+                    thumbnail.alpha = 1f
+                    thumbnail.colorFilter = null
+                    btn.backgroundTintList = MaterialColors.getColorStateList(activity, R.attr.colorPrimaryContainer, ContextCompat.getColorStateList(activity, android.R.color.transparent)!!)
+                }
+
+                if (item.type == DownloadType.audio) {
+                    if (filesPresent) btn.setImageResource(R.drawable.ic_music_downloaded) else {
+                        btn.setImageResource(R.drawable.ic_music)
+                    }
+                } else if (item.type == DownloadType.video) {
+                    if (filesPresent) btn.setImageResource(R.drawable.ic_video_downloaded) else btn.setImageResource(R.drawable.ic_video)
+                } else {
+                    if (filesPresent) btn.setImageResource(R.drawable.ic_terminal) else btn.setImageResource(R.drawable.baseline_code_off_24)
+                }
+                if (btn.hasOnClickListeners()) btn.setOnClickListener(null)
+                btn.isClickable = filesPresent
+
+                val finalFilePresent = filesPresent
+                card.setOnLongClickListener {
+                    val pos = holder.bindingAdapterPosition.takeIf { it != RecyclerView.NO_POSITION } ?: position
+                    checkCard(card, item.id, pos)
+                    true
+                }
+                card.setOnClickListener {
+                    if (checkedItems.size > 0 || inverted) {
+                        val pos = holder.bindingAdapterPosition.takeIf { it != RecyclerView.NO_POSITION } ?: position
+                        checkCard(card, item.id, pos)
+                    } else {
+                        onItemClickListener.onCardClick(item.id, finalFilePresent)
+                    }
+                }
+
+                btn.setOnClickListener {
+                    onItemClickListener.onButtonClick(item.id, finalFilePresent)
+                }
             }
         } else {
             val thumbnail = card.findViewById<ImageView>(R.id.downloads_image_view)
@@ -229,35 +263,6 @@ class HistoryPaginatedAdapter(onItemClickListener: OnItemClickListener, activity
 
             // BUTTON ----------------------------------
             val btn = card.findViewById<MaterialButton>(R.id.action_button)
-            var filesPresent = true
-
-            //IS IN THE FILE SYSTEM?
-            if (item.downloadPath.all { !File(it).exists() && it.isNotBlank()}) {
-                filesPresent = false
-                thumbnail.colorFilter = ColorMatrixColorFilter(object : ColorMatrix() {
-                    init {
-                        setSaturation(0f)
-                    }
-                })
-                thumbnail.alpha = 0.7f
-                btn.backgroundTintList = MaterialColors.getColorStateList(activity, R.attr.colorSurface, ContextCompat.getColorStateList(activity, android.R.color.transparent)!!)
-            }else{
-                thumbnail.alpha = 1f
-                thumbnail.colorFilter = null
-                btn.backgroundTintList = MaterialColors.getColorStateList(activity, R.attr.colorSurface, ContextCompat.getColorStateList(activity, android.R.color.transparent)!!)
-            }
-
-            if (item.type == DownloadType.audio) {
-                if (filesPresent) btn.setIconResource(R.drawable.ic_music_downloaded) else {
-                    btn.setIconResource(R.drawable.ic_music)
-                }
-            } else if (item.type == DownloadType.video) {
-                if (filesPresent) btn.setIconResource(R.drawable.ic_video_downloaded) else btn.setIconResource(R.drawable.ic_video)
-            }else{
-                if (filesPresent) btn.setIconResource(R.drawable.ic_terminal) else btn.setIconResource(R.drawable.baseline_code_off_24)
-            }
-            if (btn.hasOnClickListeners()) btn.setOnClickListener(null)
-            btn.isClickable = filesPresent
 
             if ((checkedItems.contains(item.id) && !inverted) || (!checkedItems.contains(item.id) && inverted)) {
                 card.isChecked = true
@@ -266,21 +271,85 @@ class HistoryPaginatedAdapter(onItemClickListener: OnItemClickListener, activity
                 card.isChecked = false
                 card.strokeWidth = 0
             }
-            val finalFilePresent = filesPresent
-            card.setOnLongClickListener {
-                checkCard(card, item.id, position)
-                true
-            }
-            card.setOnClickListener {
-                if (checkedItems.size > 0 || inverted) {
-                    checkCard(card, item.id, position)
+
+            bindFilePresence(holder, item) { filesPresent ->
+                if (!filesPresent) {
+                    thumbnail.colorFilter = ColorMatrixColorFilter(object : ColorMatrix() {
+                        init {
+                            setSaturation(0f)
+                        }
+                    })
+                    thumbnail.alpha = 0.7f
+                    btn.backgroundTintList = MaterialColors.getColorStateList(activity, R.attr.colorSurface, ContextCompat.getColorStateList(activity, android.R.color.transparent)!!)
                 } else {
-                    onItemClickListener.onCardClick(item.id, finalFilePresent)
+                    thumbnail.alpha = 1f
+                    thumbnail.colorFilter = null
+                    btn.backgroundTintList = MaterialColors.getColorStateList(activity, R.attr.colorSurface, ContextCompat.getColorStateList(activity, android.R.color.transparent)!!)
+                }
+
+                if (item.type == DownloadType.audio) {
+                    if (filesPresent) btn.setIconResource(R.drawable.ic_music_downloaded) else {
+                        btn.setIconResource(R.drawable.ic_music)
+                    }
+                } else if (item.type == DownloadType.video) {
+                    if (filesPresent) btn.setIconResource(R.drawable.ic_video_downloaded) else btn.setIconResource(R.drawable.ic_video)
+                } else {
+                    if (filesPresent) btn.setIconResource(R.drawable.ic_terminal) else btn.setIconResource(R.drawable.baseline_code_off_24)
+                }
+                if (btn.hasOnClickListeners()) btn.setOnClickListener(null)
+                btn.isClickable = filesPresent
+
+                val finalFilePresent = filesPresent
+                card.setOnLongClickListener {
+                    val pos = holder.bindingAdapterPosition.takeIf { it != RecyclerView.NO_POSITION } ?: position
+                    checkCard(card, item.id, pos)
+                    true
+                }
+                card.setOnClickListener {
+                    if (checkedItems.size > 0 || inverted) {
+                        val pos = holder.bindingAdapterPosition.takeIf { it != RecyclerView.NO_POSITION } ?: position
+                        checkCard(card, item.id, pos)
+                    } else {
+                        onItemClickListener.onCardClick(item.id, finalFilePresent)
+                    }
+                }
+
+                btn.setOnClickListener {
+                    onItemClickListener.onButtonClick(item.id, finalFilePresent)
                 }
             }
+        }
+    }
 
-            btn.setOnClickListener {
-                onItemClickListener.onButtonClick(item.id, finalFilePresent)
+    private fun bindFilePresence(
+        holder: ViewHolder,
+        item: HistoryItem,
+        applyPresentation: (filesPresent: Boolean) -> Unit
+    ) {
+        holder.existenceJob?.cancel()
+        val paths = item.downloadPath.filter { it.isNotBlank() }
+        if (paths.isEmpty()) {
+            applyPresentation(true)
+            return
+        }
+        val cacheKey = paths.joinToString("\n")
+        val now = SystemClock.elapsedRealtime()
+        val cached = existenceCache[cacheKey]
+        val initialPresent = cached?.present ?: true
+        applyPresentation(initialPresent)
+
+        if (cached != null && now - cached.checkedAtMs <= EXISTENCE_CACHE_TTL_MS) {
+            return
+        }
+
+        val itemTag = item.id.toString()
+        holder.existenceJob = adapterScope.launch {
+            val actualPresent = withContext(Dispatchers.IO) {
+                paths.any { FileUtil.exists(it) }
+            }
+            existenceCache[cacheKey] = CachedExistence(actualPresent, SystemClock.elapsedRealtime())
+            if (holder.itemView.tag == itemTag && actualPresent != initialPresent) {
+                applyPresentation(actualPresent)
             }
         }
     }
@@ -356,6 +425,7 @@ class HistoryPaginatedAdapter(onItemClickListener: OnItemClickListener, activity
     }
 
     companion object {
+        private const val EXISTENCE_CACHE_TTL_MS = 2_000L
         private const val TYPE_STANDARD_SINGLE = 0
         private const val TYPE_STANDARD_MULTIPLE = 1
         private const val TYPE_DOWNLOAD_CARD_SINGLE = 2

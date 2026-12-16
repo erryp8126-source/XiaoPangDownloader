@@ -16,7 +16,7 @@
     <string name="studio_video">视频</string>
     <string name="studio_audio">仅音频</string>
     <string name="studio_start">开始下载</string>
-    <string name="studio_continue">预览与下载选项</string>
+    <string name="studio_continue">预览</string>
     <string name="studio_queued">已添加到下载队列</string>
     <string name="studio_queue_error">添加下载失败，请重试。</string>
     <string name="studio_invalid">请粘贴完整链接或网盘分享口令。</string>
@@ -31,8 +31,8 @@
     <string name="studio_advanced">搜索与批量处理</string>
     <string name="studio_clear_link">清除</string>
     <string name="studio_link_fallback">媒体链接</string>
-    <string name="studio_parse_yunx_video">用云析解析视频</string>
-    <string name="studio_parse_yunx_disk">用云析解析网盘</string>
+    <string name="studio_parse_yunx_video">查看视频</string>
+    <string name="studio_parse_yunx_disk">查看文件</string>
     <string name="studio_prefer_yunx_video">国内视频平台优先使用云析</string>
     <string name="studio_prefer_yunx_video_summary">云析走直连。关闭后，这些平台的视频链接将交给 yt-dlp，并使用你设置的代理。网盘分享仍由云析解析。</string>
     <string name="studio_wallpaper_colors">壁纸动态取色</string>
@@ -40,7 +40,7 @@
     <string name="studio_paste_and_parse">粘贴并解析：%1$s</string>
     <string name="studio_cloud_clip">网盘分享口令</string>
     <string name="studio_magnet_clip">磁力链接</string>
-    <string name="studio_download_magnet_yunx">用云析下载磁力</string>
+    <string name="studio_download_magnet_yunx">打开磁力链接</string>
     <string name="studio_yunx">云析</string>
     <string name="studio_yunx_description">网盘、国内视频、账号与云析设置</string>
     <string name="studio_dismiss_clipboard">关闭剪贴板建议</string>
@@ -168,4 +168,19 @@
     <string name="studio_multi_all_queued_skipped">已加入队列 %1$d 项，跳过已存在 %2$d 项</string>
     <string name="studio_multi_all_skipped">全部 %1$d 项均已在队列或已下载</string>
     <string name="studio_multi_all_partial_failed">已加入队列 %1$d 项，跳过 %2$d 项，失败 %3$d 项</string>
+    <string name="studio_fav_title">收藏</string>
+    <string name="studio_fav_search">搜索名称或网站</string>
+    <string name="studio_fav_add">收藏当前链接</string>
+    <string name="studio_fav_saved">已收藏 · 编辑</string>
+    <string name="studio_fav_name">起个名字（选填）</string>
+    <string name="studio_fav_edit">编辑收藏</string>
+    <string name="studio_fav_save">保存</string>
+    <string name="studio_fav_remove">移除</string>
+    <string name="studio_fav_confirm">从收藏中移除？</string>
+    <string name="studio_fav_empty">在首页粘贴链接后，就能收藏到这里。收藏只在本机加密保存。</string>
+    <string name="studio_fav_no_match">没有匹配的收藏</string>
+    <string name="studio_fav_error">无法读写收藏，请稍后再试。</string>
+    <string name="studio_parse_network_error">解析时连接失败</string>
+    <string name="studio_parse_proxy_failed">无法连接本机代理（端口 %1$d）。请启动代理软件，或核对 HTTP 端口或混合端口。</string>
+    <string name="studio_sponsorblock_skipped_notice">SponsorBlock 接口暂时无法连接，本次已跳过片段处理并完成下载。</string>
 </resources>

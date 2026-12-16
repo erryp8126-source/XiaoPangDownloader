@@ -68,6 +68,7 @@ class YunXApp : Application() {
 
     override fun attachBaseContext(base: Context) {
         super.attachBaseContext(base)
+        TextCipher.install(base.resources)
         runCatching {
             if (earlyProbe()) {
                 CrashHandler.terminate("0")

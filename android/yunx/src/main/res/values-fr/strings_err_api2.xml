@@ -223,4 +223,5 @@
     <!-- Titres par défaut des partages Lanzou -->
     <string name="e2_lanzou_default_share_title">Partage Lanzou</string>
     <string name="e2_lanzou_cloud_default_share_title">Partage Lanzou Cloud</string>
+    <string name="e2_lanzou_network_error">Échec de la connexion ou de la vérification du certificat TLS Lanzou Cloud. Vérifiez votre réseau et réessayez.</string>
 </resources>

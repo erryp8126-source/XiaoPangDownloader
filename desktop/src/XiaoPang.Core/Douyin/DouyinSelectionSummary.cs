@@ -5,6 +5,7 @@ public sealed record SelectionCounts(
     int SelectedImageCount,
     int SelectedMotionCount,
     int TotalPageCount,
+    int TotalImageCount,
     int TotalMotionCount)
 {
     public int TotalSelectedFileCount => SelectedImageCount + SelectedMotionCount;
@@ -15,32 +16,24 @@ public sealed record SelectionCounts(
 /// </summary>
 public static class DouyinSelectionSummary
 {
-    public static SelectionCounts Compute(IEnumerable<(bool IsSelected, bool HasMotion)> pages)
+    public static SelectionCounts Compute(IEnumerable<(bool IsSelected, bool HasMotion)> pages) =>
+        Compute(pages.Select(p => (p.IsSelected, true, p.HasMotion)));
+
+    public static SelectionCounts Compute(IEnumerable<(bool IsSelected, bool HasImage, bool HasMotion)> pages)
     {
-        int selPages = 0;
-        int selMotions = 0;
-        int totalPages = 0;
-        int totalMotions = 0;
-
-        foreach (var (isSelected, hasMotion) in pages)
+        int selected = 0, images = 0, motions = 0;
+        int total = 0, totalImages = 0, totalMotions = 0;
+        foreach (var (isSelected, hasImage, hasMotion) in pages)
         {
-            totalPages++;
-            if (hasMotion)
-            {
-                totalMotions++;
-            }
-
-            if (isSelected)
-            {
-                selPages++;
-                if (hasMotion)
-                {
-                    selMotions++;
-                }
-            }
+            total++;
+            if (hasImage) totalImages++;
+            if (hasMotion) totalMotions++;
+            if (!isSelected || (!hasImage && !hasMotion)) continue;
+            selected++;
+            if (hasImage) images++;
+            if (hasMotion) motions++;
         }
-
-        return new SelectionCounts(selPages, selPages, selMotions, totalPages, totalMotions);
+        return new SelectionCounts(selected, images, motions, total, totalImages, totalMotions);
     }
 
     public static string FormatSaveSelectedLabel(SelectionCounts counts)
@@ -60,6 +53,7 @@ public static class DouyinSelectionSummary
             return "勾选右侧页卡即可保存原图与动图";
         }
 
+        if (counts.SelectedImageCount == 0) return $"{counts.SelectedMotionCount} 个 MP4";
         return counts.SelectedMotionCount > 0
             ? $"{counts.SelectedImageCount} 张原图 + {counts.SelectedMotionCount} 个动图 MP4"
             : $"{counts.SelectedImageCount} 张原图";
@@ -67,7 +61,7 @@ public static class DouyinSelectionSummary
 
     public static string FormatSaveAllLabel(SelectionCounts counts)
     {
-        var totalFiles = counts.TotalPageCount + counts.TotalMotionCount;
+        var totalFiles = counts.TotalImageCount + counts.TotalMotionCount;
         return totalFiles <= 0 ? "保存整帖" : $"保存整帖 {totalFiles} 个文件";
     }
 }

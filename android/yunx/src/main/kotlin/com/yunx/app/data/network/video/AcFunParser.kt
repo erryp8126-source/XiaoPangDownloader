@@ -66,7 +66,7 @@ object AcFunParser : VideoParser {
 
         val title = info.str("title")
         val description = info.str("description")
-        val m3u8Url = pickM3u8(info)
+        val stream = pickBestStream(info)
             ?: throw VideoParseException(
                 VideoParseErrorKind.UNKNOWN,
                 AppStrings.get(R.string.em_acfun_no_stream)
@@ -83,36 +83,62 @@ object AcFunParser : VideoParser {
             url = link.url,
             medias = listOf(
                 VideoMedia(
-                    url = m3u8Url,
+                    url = stream.url,
                     kind = VideoMediaKind.VIDEO,
                     fileName = "${fileBase(title, link)}.mp4",
                     isHls = true,
                     headers = mediaHeaders(cookie),
-                    quality = "720P"
+                    quality = stream.qualityLabel,
+                    width = stream.width,
+                    height = stream.height
                 )
             )
         )
     }
 
     /**
-     * 取某一档 m3u8 地址。
-     *
-     * 参考实现读 `currentVideoInfo.ksPlayJson.adaptationSet[0].representation`，直链数组按 4K → 360P
-     * 降序排列，固定取第 4 档（≈720P）；档位不足 4 个时退回首档（画质最高），避免直接抛错。
+     * 从 `currentVideoInfo.ksPlayJson.adaptationSet[*].representation` 中选取画质最高的可播放流，
+     * 并提取其真实宽高与经尺寸核验的清晰度标签（避免固定取下标 3 降低下载质量或将 540×960 错标为 720P）。
      */
-    private fun pickM3u8(info: JSONObject): String? {
+    private fun pickBestStream(info: JSONObject): SelectedAcFunStream? {
         val current = info.optJSONObject("currentVideoInfo") ?: return null
         // ksPlayJson 正常是字符串（要再解析一次），个别版本直接给对象，两种都兜住
         val ksPlay = current.optJSONObject("ksPlayJson")
             ?: runCatching { JSONObject(current.str("ksPlayJson")) }.getOrNull()
             ?: return null
-        val representations = ksPlay.optJSONArray("adaptationSet")
-            ?.optJSONObject(0)
-            ?.optJSONArray("representation") ?: return null
-        val urls = (0 until representations.length()).mapNotNull { i ->
-            representations.optJSONObject(i)?.str("url")?.takeIf { it.isNotBlank() }
+        val adaptationSets = ksPlay.optJSONArray("adaptationSet") ?: return null
+        val candidates = buildList {
+            for (setIndex in 0 until adaptationSets.length()) {
+                val representations = adaptationSets.optJSONObject(setIndex)
+                    ?.optJSONArray("representation") ?: continue
+                for (i in 0 until representations.length()) {
+                    val rep = representations.optJSONObject(i) ?: continue
+                    val backupArray = rep.optJSONArray("backupUrl")
+                    val backups = buildList {
+                        if (backupArray != null) {
+                            for (b in 0 until backupArray.length()) {
+                                backupArray.optString(b)
+                                    .takeIf { it.isNotBlank() && it != "null" }
+                                    ?.let(::add)
+                            }
+                        }
+                    }
+                    add(
+                        AcFunStreamCandidate(
+                            url = rep.str("url"),
+                            backupUrls = backups,
+                            width = rep.optInt("width", 0),
+                            height = rep.optInt("height", 0),
+                            qualityType = rep.str("qualityType"),
+                            qualityLabel = rep.str("qualityLabel"),
+                            avgBitrate = rep.optInt("avgBitrate", 0),
+                            frameRate = rep.optDouble("frameRate", 0.0).takeIf { !it.isNaN() } ?: 0.0
+                        )
+                    )
+                }
+            }
         }
-        return urls.getOrNull(3) ?: urls.firstOrNull()
+        return AcFunStreamSelector.selectBest(candidates)
     }
 
     /** `createTime` 一般是 `2024-12-1`；万一某天变成毫秒/秒时间戳也能兜住 */

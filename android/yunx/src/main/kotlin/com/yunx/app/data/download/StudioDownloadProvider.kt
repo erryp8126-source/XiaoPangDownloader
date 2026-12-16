@@ -83,7 +83,7 @@ class StudioDownloadProvider : ContentProvider() {
             when (method) {
                 StudioDownloadContract.OPEN_FILE -> {
                     if (task.status != DownloadTaskEntity.STATUS_COMPLETED) return@runBlocking null
-                    val intent = savedFileViewIntent(context, task.savePath) ?: return@runBlocking null
+                    val intent = savedFileViewIntent(context, task.savePath, task.fileName) ?: return@runBlocking null
                     Bundle().apply { putParcelable(StudioDownloadContract.INTENT, intent) }
                 }
                 StudioDownloadContract.PAUSE, StudioDownloadContract.CANCEL, StudioDownloadContract.RESUME -> {
@@ -101,13 +101,35 @@ class StudioDownloadProvider : ContentProvider() {
     override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int = 0
 }
 
-internal fun savedFileViewIntent(context: Context, path: String): Intent? {
+internal fun savedFileViewIntent(context: Context, path: String, fileName: String = ""): Intent? {
     if (path.isBlank()) return null
     return runCatching {
-        val uri = if (path.startsWith("content://")) Uri.parse(path)
-        else FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", File(path))
+        val uri: Uri
+        val resolvedName: String
+        if (path.startsWith("content://")) {
+            uri = Uri.parse(path)
+            resolvedName = DownloadSaver.queryUriDisplayName(context, context.contentResolver, uri)
+                ?: fileName.substringAfterLast('/')
+        } else {
+            val file = File(path)
+            if (!file.exists()) return null
+            uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+            resolvedName = file.name.ifBlank { fileName.substringAfterLast('/') }
+        }
+        val providerMime = if (path.startsWith("content://")) {
+            runCatching { context.contentResolver.getType(uri) }.getOrNull()
+                ?.takeIf { it.isNotBlank() && it != "*/*" && it != "application/octet-stream" }
+        } else {
+            null
+        }
+        val fallbackMime = DownloadSaver.mimeOf(resolvedName)
+        val mime = when {
+            providerMime != null -> providerMime
+            fallbackMime != "application/octet-stream" -> fallbackMime
+            else -> "*/*"
+        }
         Intent(Intent.ACTION_VIEW)
-            .setDataAndType(uri, "*/*")
+            .setDataAndType(uri, mime)
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }.getOrNull()
 }

@@ -31,6 +31,27 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class VideoResultLogicTest {
+    @Test
+    fun batchWithMiddleFailureOnlyRetriesMissingMedia() {
+        val keys = listOf("first", "middle", "last")
+        val started = VideoResultDownloadState().onBatchDownloadAllClick(keys)
+        val done = started.state.completeBatch(keys, setOf("first", "last"), all = true)
+        assertNull(done.batchAddedCount)
+        assertTrue(done.inFlightKeys.isEmpty())
+        assertEquals(setOf("first", "last"), done.queuedKeys)
+        assertEquals(listOf("middle"), done.onBatchDownloadAllClick(keys).keysToEnqueue)
+        assertEquals(listOf("middle"), done.filterUnqueuedKeys(keys))
+    }
+
+    @Test
+    fun unsuccessfulSelectionCanRetryAll() {
+        val keys = listOf("first", "last")
+        val state = VideoResultDownloadState(inFlightKeys = keys.toSet())
+        val done = state.completeBatch(keys, emptySet(), all = false)
+        assertEquals(keys, done.filterUnqueuedKeys(keys))
+        assertTrue(done.queuedKeys.isEmpty())
+    }
+
 
     // ------------------------------------------------------------------ 1. 是否显示正文块
 
@@ -173,7 +194,7 @@ class VideoResultLogicTest {
         val batchStart = afterFirst.onBatchDownloadAllClick(listOf(k1, k2, k3))
         assertEquals(listOf(k2, k3), batchStart.keysToEnqueue)
 
-        val afterBatch = batchStart.state.confirmBatchDownloadAll(batchStart.keysToEnqueue, succeededCount = 2)
+        val afterBatch = batchStart.state.completeBatch(batchStart.keysToEnqueue, setOf(k2, k3), all = true)
         assertEquals(2, afterBatch.batchAddedCount)
         assertTrue(afterBatch.isQueued(k1))
         assertTrue(afterBatch.isQueued(k2))
@@ -189,13 +210,31 @@ class VideoResultLogicTest {
     @Test
     fun stringsSheets_matchesKeysAcrossAllFiveYunxLocales() {
         val resRoot = File("src/main/res")
-        val defaults = readAllStringsInFile(File(resRoot, "values/strings_sheets.xml"))
-        assertTrue(defaults.isNotEmpty())
-        for (localeDir in listOf("values-en", "values-b+zh+Hant", "values-ja", "values-fr")) {
-            val translations = readAllStringsInFile(File(resRoot, "$localeDir/strings_sheets.xml"))
-            val problems = StudioStringResources.compare(localeDir, defaults, translations)
-            assertTrue(problems.joinToString("\n"), problems.isEmpty())
+        for (xmlName in listOf("strings_sheets.xml", "strings_resolve.xml", "strings_err_api2.xml")) {
+            val defaults = readAllStringsInFile(File(resRoot, "values/$xmlName"))
+            assertTrue(defaults.isNotEmpty())
+            for (localeDir in listOf("values-en", "values-b+zh+Hant", "values-ja", "values-fr")) {
+                val translations = readAllStringsInFile(File(resRoot, "$localeDir/$xmlName"))
+                val problems = StudioStringResources.compare("$localeDir/$xmlName", defaults, translations)
+                assertTrue(problems.joinToString("\n"), problems.isEmpty())
+            }
         }
+    }
+
+    @Test
+    fun formatMediaQualitySpec_validatesPortraitUltrawideAndMissingDimensions() {
+        // 竖屏真实尺寸 + 一致标签
+        assertEquals("540×960 · 540P", formatMediaQualitySpec(540, 960, "540P"))
+        assertEquals("1080×1920 · 1080P+", formatMediaQualitySpec(1080, 1920, "1080P+"))
+        // 竖屏真实尺寸 + 失真标签（写死 720P 或按高度错算 960P）-> 仅展示可信尺寸
+        assertEquals("540×960", formatMediaQualitySpec(540, 960, "720P"))
+        assertEquals("540×960", formatMediaQualitySpec(540, 960, "960P"))
+        // 21:9 电影宽银幕横屏 1920×800 标 1080P 合法
+        assertEquals("1920×800 · 1080P", formatMediaQualitySpec(1920, 800, "1080P"))
+        // 缺少尺寸元数据时保持既有标签或留空
+        assertEquals("720P", formatMediaQualitySpec(0, 0, "720P"))
+        assertEquals("原图", formatMediaQualitySpec(0, 0, "原图"))
+        assertEquals("", formatMediaQualitySpec(0, 0, "  "))
     }
 
     private fun readAllStringsInFile(file: File): Map<String, String> {
