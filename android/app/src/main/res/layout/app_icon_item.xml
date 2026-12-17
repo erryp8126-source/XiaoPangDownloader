@@ -16,7 +16,7 @@
         android:layout_gravity="center"
         android:padding="10dp"
         app:shapeAppearance="@style/CircleImageView"
-        tools:src="@mipmap/ic_launcher" />
+        tools:src="@mipmap/studio_launcher" />
 
     <TextView
         android:id="@+id/iconName"

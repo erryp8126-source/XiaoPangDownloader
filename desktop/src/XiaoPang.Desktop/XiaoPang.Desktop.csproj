@@ -10,7 +10,7 @@
     <SelfContained>false</SelfContained>
     <AssemblyName>XiaoPang.Desktop</AssemblyName>
     <RootNamespace>XiaoPang.Desktop</RootNamespace>
-    <Version>0.3.0</Version>
+    <Version>0.4.0</Version>
     <AssemblyTitle>小庞下载器</AssemblyTitle>
     <Description>小庞下载器 Windows 桌面版</Description>
     <Product>小庞下载器 Windows 桌面版</Product>

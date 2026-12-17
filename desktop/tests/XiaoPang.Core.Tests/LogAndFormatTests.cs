@@ -77,9 +77,9 @@ public class LogAndFormatTests
         var dlArgs = YtDlpArgumentBuilder.BuildDownloadArguments(
             "https://www.youtube.com/watch?v=jNQXAC9IVRw",
             mergeFmt,
-            @"D:\Antigravity-Projects\解析\XiaoPangDesktop\_reverify_yt_cn\yt-dlp\%(title).80s [%(id)s].%(ext)s",
+            @"C:\Sample\Downloads\yt-dlp\%(title).80s [%(id)s].%(ext)s",
             "http://127.0.0.1:17897",
-            @"D:\tools");
+            @"C:\Sample\tools");
         Assert.Contains("--encoding", dlArgs);
         Assert.Contains("utf-8", dlArgs);
         Assert.Contains("--merge-output-format", dlArgs);

@@ -10,8 +10,9 @@
 - **YTDLnis** — `Copyright (C) deniscerri and contributors`（GPL-3.0）
   - Android 端 `android/app/` 工程及桌面端 `yt-dlp` 清晰度解析/混流设计参考上游架构，详细变更见 `android/CHANGELOG.md` 与 `desktop/NOTICE.md`。
 
-## 外部运行时与第三方工具（仓库源码中不含闭源/大体积二进制）
+## 外部运行时与第三方工具（仓库源码中不含大体积二进制）
 
 - **Microsoft Edge WebView2 Runtime**：Windows 桌面端运行时动态调用系统安装组件。
-- **yt-dlp**（Unlicense）与 **FFmpeg**（LGPL/GPL）：Windows 桌面端于 `desktop/tools/` 或系统 `PATH` 以独立子进程方式调用（可在 GitHub Releases 便携压缩包内获取已打包版本）。
-- **隐私与签名排除说明**：为保护开发者隐私与构建安全，Android 签名配置（`keystore.properties`、`app/*.jks`）、本机 SDK 路径（`local.properties`）以及测试日志/下载缓存均已从本公共仓库中排除。
+- **yt-dlp**（`2026.12.06`，**Unlicense**，来源：`yt-dlp/yt-dlp` GitHub Releases）：Windows 桌面端通过 `desktop/tools/yt-dlp.exe` 或系统 `PATH` 以独立子进程方式调用。
+- **FFmpeg & ffprobe**（`9.1-essentials_build`，**GPL-3.0-or-later**，构建配置含 `--enable-gpl --enable-version3`，来源：`GyanD/codexffmpeg` GitHub Releases）：Windows 桌面端在便携包 `desktop/tools/` 中包含（运行期优先定位 `tools/ffmpeg.exe` 或系统 `PATH`，便携打包脚本通过 `desktop/scripts/fetch-tools.ps1` 下载并校验三者 SHA-256 及保留 `ffmpeg-LICENSE.txt`）。
+- **隐私与签名排除说明**：为保护开发者隐私与构建安全，Android 签名配置（`keystore.properties`、`app/*.jks`）、本机 SDK 路径（`local.properties`）、桌面端 `desktop/tools/*.exe` 以及测试日志/下载缓存均已从本公共仓库中排除。

@@ -67,7 +67,7 @@ object ThemeUtil {
         @DrawableRes val iconResource: Int,
         val activityAlias: String
     ) {
-        object Default : AppIcon(R.string.auto, R.mipmap.ic_launcher, "Default")
+        object Default : AppIcon(R.string.auto, R.mipmap.studio_launcher, "Default")
         object Light : AppIcon(R.string.light, R.mipmap.ic_launcher_light, "LightIcon")
         object Dark : AppIcon(R.string.dark, R.mipmap.ic_launcher_dark, "DarkIcon")
         object Blue : AppIcon(R.string.blue, R.mipmap.ic_launcher_blue, "BlueIcon")

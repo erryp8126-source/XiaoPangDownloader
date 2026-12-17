@@ -28,9 +28,11 @@ import androidx.appcompat.view.ActionMode
 import androidx.appcompat.widget.SearchView
 import androidx.core.content.ContextCompat
 import androidx.core.os.bundleOf
+import androidx.core.view.ViewCompat
 import androidx.core.view.children
 import androidx.core.view.forEach
 import androidx.core.view.isVisible
+import androidx.core.view.updateLayoutParams
 import androidx.fragment.app.Fragment
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
@@ -122,6 +124,19 @@ class HistoryFragment : Fragment(), HistoryPaginatedAdapter.OnItemClickListener{
         if (embedded) {
             topAppBar.navigationIcon = null
             topAppBar.title = ""
+            (topAppBar.parent as? AppBarLayout)?.apply {
+                fitsSystemWindows = false
+                setPadding(0, 0, 0, 0)
+                ViewCompat.setOnApplyWindowInsetsListener(this) { v, insets ->
+                    v.setPadding(0, 0, 0, 0)
+                    insets
+                }
+            }
+            if (resources.configuration.screenHeightDp < 480) {
+                val compactHistoryToolbarPx = (40 * resources.displayMetrics.density).toInt()
+                topAppBar.minimumHeight = compactHistoryToolbarPx
+                topAppBar.updateLayoutParams { height = compactHistoryToolbarPx }
+            }
         } else {
             mainActivity?.hideBottomNavigation()
             topAppBar.setNavigationOnClickListener { mainActivity?.onBackPressedDispatcher?.onBackPressed() }

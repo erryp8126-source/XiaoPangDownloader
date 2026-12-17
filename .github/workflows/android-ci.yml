@@ -1,0 +1,66 @@
+name: Android CI (Check & Debug Build)
+
+permissions:
+  contents: read
+
+on:
+  push:
+    branches:
+      - main
+      - "verify/**"
+    paths:
+      - "android/**"
+      - ".github/workflows/android-ci.yml"
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "android/**"
+      - ".github/workflows/android-ci.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: android-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unit-test-and-debug-build:
+    name: Unit Tests & githubDebug APK
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: "17"
+          distribution: "temurin"
+          cache: "gradle"
+          cache-dependency-path: |
+            android/gradle/wrapper/gradle-wrapper.properties
+            android/gradle/*.toml
+            android/**/*.gradle*
+
+      - name: Run 3-module unit tests & assembleGithubDebug
+        run: |
+          bash ./gradlew :link-parser:test :yunx:testDebugUnitTest :app:testGithubDebugUnitTest :app:assembleGithubDebug --no-daemon --warning-mode summary
+
+      - name: Verify YunX DEX packaging in debug APKs
+        run: |
+          python3 scripts/verify_yunx_apk.py
+
+      - name: Upload debug APK artifact (arm64-v8a)
+        uses: actions/upload-artifact@v4
+        with:
+          name: xiaopang-android-githubDebug-arm64
+          path: android/app/build/outputs/apk/github/debug/*arm64-v8a*.apk
+          if-no-files-found: error
+          retention-days: 7

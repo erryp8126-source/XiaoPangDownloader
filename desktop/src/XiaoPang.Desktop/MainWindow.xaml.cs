@@ -210,7 +210,7 @@ public partial class MainWindow : Window
             : "WebView2：缺失（请安装 WebView2 Runtime）";
         YtDlpStatusText.Text = _envStatus.YtDlpPath is not null
             ? "yt-dlp：已就绪"
-            : "yt-dlp：缺失（请放到 tools\\ 目录）";
+            : "yt-dlp：缺失（请放到 tools\\ 目录或配置 PATH）";
         FfmpegStatusText.Text = _envStatus.FfmpegPath is not null
             ? "FFmpeg：已就绪"
             : "FFmpeg：缺失（混流受限）";
@@ -815,7 +815,7 @@ public partial class MainWindow : Window
     {
         if (_envStatus.YtDlpPath is null)
         {
-            ShowToast("error", "未检测到 yt-dlp.exe，请放入 tools\\ 目录后重试。", null);
+            ShowToast("error", "未检测到 yt-dlp.exe，请放入 tools\\ 目录或配置系统 PATH 后重试。", null);
             return null;
         }
 
@@ -882,7 +882,7 @@ public partial class MainWindow : Window
 
         if (selected.NeedsFfmpegMerge && _envStatus.FfmpegPath is null)
         {
-            ShowToast("warn", "所选画质需要 FFmpeg 混流，请放入 tools\\ffmpeg.exe 或改选直出单流。", null);
+            ShowToast("warn", "所选画质需要 FFmpeg 混流，请放入 tools\\ffmpeg.exe（或配置 PATH）或改选直出单流。", null);
             return;
         }
 
@@ -934,7 +934,7 @@ public partial class MainWindow : Window
     {
         if (selected.NeedsFfmpegMerge && _envStatus.FfmpegPath is null)
         {
-            ShowToast("warn", "所选画质需要 FFmpeg 混流，请放入 tools\\ffmpeg.exe 或改选直出单流。", null);
+            ShowToast("warn", "所选画质需要 FFmpeg 混流，请放入 tools\\ffmpeg.exe（或配置 PATH）或改选直出单流。", null);
             return null;
         }
 

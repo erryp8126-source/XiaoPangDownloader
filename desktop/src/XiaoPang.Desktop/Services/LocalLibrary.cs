@@ -7,8 +7,11 @@ namespace XiaoPang.Desktop.Services;
 
 internal static class LocalLibrary
 {
-    public static string Root => Path.Combine(Environment.GetFolderPath(
-        Environment.SpecialFolder.LocalApplicationData), "XiaoPangDownloader", "data");
+    public static string Root =>
+        Environment.GetEnvironmentVariable("XIAOPANG_DATA_DIR") is { Length: > 0 } custom && !string.IsNullOrWhiteSpace(custom)
+            ? Path.GetFullPath(custom)
+            : Path.Combine(Environment.GetFolderPath(
+                Environment.SpecialFolder.LocalApplicationData), "XiaoPangDownloader", "data");
 
     // Only seed a fresh profile. Deleting a favorite or finishing a task must be permanent.
     public static void Initialize(string root, string legacy)

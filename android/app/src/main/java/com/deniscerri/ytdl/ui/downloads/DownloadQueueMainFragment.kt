@@ -68,12 +68,32 @@ class DownloadQueueMainFragment : Fragment(R.layout.fragment_download_queue_main
     private val pendingActions = mutableSetOf<Long>()
     private val emptyYtdlpPages = mutableSetOf<Page>()
     private var hasYunxRows = false
+    private var yunxCollapsedInCompact = false
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
         toolbar = view.findViewById(R.id.downloads_toolbar)
         tabs = view.findViewById(R.id.download_tablayout)
         pager = view.findViewById(R.id.download_viewpager)
+        if (resources.configuration.screenHeightDp < 480) {
+            val density = resources.displayMetrics.density
+            val compactToolbarPx = (40 * density).toInt()
+            toolbar.minimumHeight = compactToolbarPx
+            toolbar.updateLayoutParams { height = compactToolbarPx }
+            tabs.updateLayoutParams<android.view.ViewGroup.MarginLayoutParams> {
+                height = (36 * density).toInt()
+                bottomMargin = (2 * density).toInt()
+            }
+            val headerPadV = (2 * density).toInt()
+            val yunxHeader = view.findViewById<View>(R.id.studio_yunx_tasks_header)
+            yunxHeader.setPadding(yunxHeader.paddingLeft, headerPadV, yunxHeader.paddingRight, headerPadV)
+            yunxHeader.setOnClickListener {
+                yunxCollapsedInCompact = !yunxCollapsedInCompact
+                renderYunxTasks()
+            }
+            val ytdlpHeader = view.findViewById<View>(R.id.studio_ytdlp_tasks_header)
+            ytdlpHeader.setPadding(ytdlpHeader.paddingLeft, headerPadV, ytdlpHeader.paddingRight, headerPadV)
+        }
         yunxClient = YunxTaskClient(requireContext())
         yunxAdapter = YunxTaskAdapter(::showYunxTaskActions)
         yunxList = view.findViewById<RecyclerView>(R.id.studio_yunx_tasks).apply {
@@ -256,13 +276,19 @@ class DownloadQueueMainFragment : Fragment(R.layout.fragment_download_queue_main
             task.page == page && (page != Page.QUEUED || task.name.contains(queueQuery, ignoreCase = true))
         }
         hasYunxRows = visibleTasks.isNotEmpty()
+        val compactHeight = resources.configuration.screenHeightDp < 480
+        val showYunxList = hasYunxRows && (!compactHeight || !yunxCollapsedInCompact)
         root.findViewById<View>(R.id.studio_yunx_tasks_header).isVisible = hasYunxRows
         root.findViewById<View>(R.id.studio_yunx_tasks_error).isVisible = yunxTasks == null
-        yunxList.isVisible = hasYunxRows
-        if (hasYunxRows) {
+        yunxList.isVisible = showYunxList
+        if (showYunxList) {
             val metrics = resources.displayMetrics
-            val rowHeight = (64 * metrics.density).toInt()
-            val height = minOf(visibleTasks.size.coerceAtMost(3) * rowHeight, (metrics.heightPixels / 4).coerceAtLeast(rowHeight))
+            val height = if (compactHeight) {
+                (48 * metrics.density).toInt()
+            } else {
+                val rowHeight = (64 * metrics.density).toInt()
+                minOf(visibleTasks.size.coerceAtMost(3) * rowHeight, (metrics.heightPixels / 4).coerceAtLeast(rowHeight))
+            }
             if (yunxList.layoutParams.height != height) yunxList.updateLayoutParams { this.height = height }
         }
         yunxAdapter.submitList(visibleTasks)

@@ -1,6 +1,5 @@
 plugins {
     id 'com.android.application'
-    id 'com.google.android.libraries.mapsplatform.secrets-gradle-plugin' version '2.0.1'
     id 'org.jetbrains.kotlin.android'
     id 'com.google.devtools.ksp'
     id "org.jetbrains.kotlin.plugin.serialization" version "2.3.0"
@@ -12,7 +11,7 @@ def properties = new Properties()
 def versionMajor = 1
 def versionMinor = 9
 def versionPatch = 1
-def versionBuild = 30
+def versionBuild = 31
 //WHEN RELEASING BETA KEEP THE SAME VERSION AS LATEST STABLE, SO USERS CAN DOWNGRADE
 def isBeta = false
 
@@ -28,22 +27,57 @@ android {
     namespace 'com.deniscerri.ytdl'
     compileSdk = 36
 
-    try {
-        def propertiesFile = rootProject.file("keystore.properties")
-        if(propertiesFile.text != ""){
-            properties.load(new FileInputStream(propertiesFile))
+    def releaseSigningProps = new Properties()
+    def releaseKeystoreConfigured = false
+    def releaseSigningError = ""
 
-            properties.load(new FileInputStream(propertiesFile))
-            signingConfigs {
-                debug {
-                    storeFile file(properties["signingConfig.storeFile"])
-                    storePassword properties["signingConfig.storePassword"]
-                    keyAlias properties["signingConfig.keyAlias"]
-                    keyPassword properties["signingConfig.keyPassword"]
-                }
+    def propsFile = rootProject.file("keystore.properties")
+    if (propsFile.isFile()) {
+        def rawText = propsFile.getText("UTF-8")
+        if (!rawText.isBlank()) {
+            new java.io.StringReader(rawText).withCloseable { reader ->
+                releaseSigningProps.load(reader)
             }
         }
-    }catch(IOException ignored){}
+    }
+
+    def pickSigningValue = { String propKey, String envKey ->
+        def fromProp = releaseSigningProps.getProperty(propKey)
+        if (fromProp != null && !fromProp.isBlank()) {
+            return fromProp.trim()
+        }
+        def fromEnv = System.getenv(envKey)
+        return (fromEnv != null && !fromEnv.isBlank()) ? fromEnv.trim() : null
+    }
+
+    def releaseStorePath = pickSigningValue("signingConfig.storeFile", "XIAOPANG_SIGNING_STORE_FILE")
+    def releaseStorePassword = pickSigningValue("signingConfig.storePassword", "XIAOPANG_SIGNING_STORE_PASSWORD")
+    def releaseKeyAlias = pickSigningValue("signingConfig.keyAlias", "XIAOPANG_SIGNING_KEY_ALIAS")
+    def releaseKeyPassword = pickSigningValue("signingConfig.keyPassword", "XIAOPANG_SIGNING_KEY_PASSWORD")
+
+    if (releaseStorePath && releaseStorePassword && releaseKeyAlias && releaseKeyPassword) {
+        def resolvedStoreFile = file(releaseStorePath)
+        if (!resolvedStoreFile.isFile()) {
+            resolvedStoreFile = rootProject.file(releaseStorePath)
+        }
+        if (resolvedStoreFile.isFile()) {
+            signingConfigs {
+                release {
+                    storeFile resolvedStoreFile
+                    storePassword releaseStorePassword
+                    keyAlias releaseKeyAlias
+                    keyPassword releaseKeyPassword
+                }
+            }
+            releaseKeystoreConfigured = true
+        } else {
+            releaseSigningError = "Release signing keystore file not found at configured path: ${releaseStorePath}"
+        }
+    } else if (propsFile.isFile() || releaseStorePath || releaseStorePassword || releaseKeyAlias || releaseKeyPassword) {
+        releaseSigningError = "Incomplete Release signing credentials (requires signingConfig.{storeFile,storePassword,keyAlias,keyPassword} in android/keystore.properties or XIAOPANG_SIGNING_* env vars)."
+    } else {
+        releaseSigningError = "Missing Release signing credentials. Configure android/keystore.properties or XIAOPANG_SIGNING_{STORE_FILE,STORE_PASSWORD,KEY_ALIAS,KEY_PASSWORD}; refusing to sign Release with Debug keystore."
+    }
     defaultConfig {
         applicationId "com.deniscerri.ytdl.studio.xiaopang"
         minSdk 24
@@ -76,14 +110,25 @@ android {
             shrinkResources true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
             debuggable false
-            signingConfig signingConfigs.debug
+            if (releaseKeystoreConfigured) {
+                signingConfig signingConfigs.release
+            }
         }
 
         debug {
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
             debuggable true
-            signingConfig signingConfigs.debug
+        }
+    }
+
+    gradle.taskGraph.whenReady { graph ->
+        def runningReleaseBuild = graph.allTasks.any { task ->
+            task.project == project &&
+                task.name =~ /(?i)(assemble|package|bundle|sign|validateSigning).*Release/
+        }
+        if (runningReleaseBuild && !releaseKeystoreConfigured) {
+            throw new GradleException(releaseSigningError)
         }
     }
 

@@ -1,0 +1,59 @@
+name: Desktop CI (Tests & Build)
+
+permissions:
+  contents: read
+
+on:
+  push:
+    branches:
+      - main
+      - "verify/**"
+    paths:
+      - "desktop/**"
+      - ".github/workflows/desktop-ci.yml"
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "desktop/**"
+      - ".github/workflows/desktop-ci.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: desktop-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test-and-publish-check:
+    name: .NET 8 Tests & Framework-Dependent Publish
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: desktop
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up .NET 8 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Restore XiaoPangDesktop solution
+        run: |
+          dotnet restore XiaoPangDesktop.sln --source https://api.nuget.org/v3/index.json -p:NuGetAudit=false
+
+      - name: Run XiaoPang.Core.Tests
+        run: |
+          dotnet test XiaoPangDesktop.sln -c Release --no-restore --verbosity normal
+
+      - name: Publish XiaoPang.Desktop (win-x64 smoke check without secrets)
+        run: |
+          dotnet publish src/XiaoPang.Desktop/XiaoPang.Desktop.csproj -c Release -r win-x64 --self-contained false --no-restore -p:PublishSingleFile=false -p:DebugType=none -p:DebugSymbols=false -p:NuGetAudit=false -o dist/ci-publish
+          if (-not (Test-Path "dist/ci-publish/XiaoPang.Desktop.exe")) { throw "Missing XiaoPang.Desktop.exe" }
+          if (-not (Test-Path "dist/ci-publish/WebView2Loader.dll")) { throw "Missing WebView2Loader.dll" }

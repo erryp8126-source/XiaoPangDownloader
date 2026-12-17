@@ -17,6 +17,4 @@ dependencyResolutionManagement {
 }
 rootProject.name = "YTDLnis"
 
-include ':common', ':app', ':library', ':ffmpeg'
-
-include ':yunx', ':link-parser'
+include ':app', ':yunx', ':link-parser'
