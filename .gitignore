@@ -5,6 +5,7 @@ desktop/dist/
 desktop/data/
 desktop/logs/
 desktop/tools/*.exe
+desktop/tools/*.txt
 desktop/.vs/
 desktop/_accept_*/
 desktop/_p2_*/

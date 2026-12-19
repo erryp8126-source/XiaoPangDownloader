@@ -5,9 +5,9 @@
 ## 运行条件
 
 1. Windows 10 / 11 x64 + **Microsoft Edge WebView2 Runtime** + **.NET 8 Desktop Runtime (x64)**（默认便携包为轻量 `framework-dependent` 绿色目录；传入 `-SelfContained` 可打出内置 .NET 8 运行时的独立包）。
-2. 外部子进程工具：`yt-dlp.exe`（`2026.12.06`，Unlicense）、`ffmpeg.exe` 与 `ffprobe.exe`（`9.1-essentials_build`，GPLv3）。
+2. 外部子进程工具：`yt-dlp.exe`（`2026.12.06`，源码 **Unlicense**，PyInstaller 独立发行包组合作品 **GPL-3.0-or-later / GPLv3+**）、`ffmpeg.exe` 与 `ffprobe.exe`（`9.1-essentials_build`，**GPL-3.0-or-later**）。详情见 [desktop/NOTICE.md](NOTICE.md) 与 `desktop/licenses/`。
    - 直接运行已发布 `XiaoPang.Desktop.exe` 时，支持放置于程序旁 `tools/` 目录或配置系统 `PATH`（`ffprobe.exe` 为可选诊断/打包校验组件）。
-   - 构建便携发布包时，必须先将三者放入 `desktop/tools/`（或通过 `-ToolsDir` 指定目录）。
+   - 构建便携发布包时，必须先将三个工具置于 `desktop/tools/`（或通过 `-ToolsDir` 指定目录），脚本会同步校验并打包 `LICENSE`、`README.md`、`NOTICE.md` 及 `tools/{yt-dlp-LICENSE.txt,yt-dlp-THIRD_PARTY_LICENSES.txt,GPL-3.0.txt,ffmpeg-LICENSE.txt}`；缺失或哈希不匹配时均明确报错中止。
 
 ## 准备工具、单元测试与便携打包
 

@@ -42,6 +42,10 @@ function Resolve-DotNet8Sdk {
     throw "未找到 .NET 8 SDK（已检查 DOTNET_ROOT、PATH、%USERPROFILE%\.dotnet 与系统目录；仅含 Runtime 的主机无法编译）。请安装 .NET 8 SDK 后重试。"
 }
 
+function Get-Sha256Hex([string]$Path) {
+    return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
+}
+
 $dotnetExe = Resolve-DotNet8Sdk
 Write-Host "==> Using .NET 8 SDK: $dotnetExe"
 
@@ -53,6 +57,7 @@ $resolvedToolsDir = if ([string]::IsNullOrWhiteSpace($ToolsDir)) {
     Join-Path $repoRoot $ToolsDir
 }
 
+$repoLicensesDir = Join-Path $repoRoot "licenses"
 $fetchScript = Join-Path $PSScriptRoot "fetch-tools.ps1"
 if (-not (Test-Path -LiteralPath $fetchScript)) {
     throw "缺少工具校验脚本：$fetchScript"
@@ -60,12 +65,12 @@ if (-not (Test-Path -LiteralPath $fetchScript)) {
 
 if ($FetchTools) {
     if ($Offline) {
-        throw "不能同时传入 -Offline 与 -FetchTools；离线模式下请先通过本地目录准备 desktop\tools\{yt-dlp,ffmpeg,ffprobe}.exe。"
+        throw "不能同时传入 -Offline 与 -FetchTools；离线模式下请先通过本地目录准备 desktop\tools\{yt-dlp,ffmpeg,ffprobe}.exe 与许可证材料。"
     }
-    & $fetchScript -ToolsDir $resolvedToolsDir
+    & $fetchScript -ToolsDir $resolvedToolsDir -LicensesDir $repoLicensesDir
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 } else {
-    & $fetchScript -ToolsDir $resolvedToolsDir -VerifyOnly
+    & $fetchScript -ToolsDir $resolvedToolsDir -LicensesDir $repoLicensesDir -VerifyOnly
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
 
@@ -141,15 +146,41 @@ if ($LASTEXITCODE -ne 0) {
     throw "dotnet publish 失败，退出码：$LASTEXITCODE"
 }
 
-# 将已核验工具直接同步至输出 tools\（即使 MSBuild 仅检测到默认目录或传入了自定义 -ToolsDir）
+# 同步已核验工具与第三方许可证材料至输出 tools\（即使传入自定义 -ToolsDir 或本地仅预置三个 .exe）
 $stageToolsDir = Join-Path $stageDir "tools"
 if (-not (Test-Path -LiteralPath $stageToolsDir)) {
     New-Item -ItemType Directory -Path $stageToolsDir -Force | Out-Null
 }
-foreach ($toolName in @("yt-dlp.exe", "ffmpeg.exe", "ffprobe.exe", "ffmpeg-LICENSE.txt")) {
-    $srcTool = Join-Path $resolvedToolsDir $toolName
-    if (Test-Path -LiteralPath $srcTool) {
-        Copy-Item -LiteralPath $srcTool -Destination (Join-Path $stageToolsDir $toolName) -Force
+foreach ($toolBin in @("yt-dlp.exe", "ffmpeg.exe", "ffprobe.exe")) {
+    $srcBin = Join-Path $resolvedToolsDir $toolBin
+    if (-not (Test-Path -LiteralPath $srcBin)) {
+        throw "绿色包构建失败，缺少必需工具二进制：$srcBin"
+    }
+    Copy-Item -LiteralPath $srcBin -Destination (Join-Path $stageToolsDir $toolBin) -Force
+}
+
+$pinnedLicenseMap = [ordered]@{
+    "yt-dlp-LICENSE.txt"             = @{ RepoFile = "yt-dlp-LICENSE.txt"; Sha256 = "7e12e5df4bae12cb21581ba157ced20e1986a0508dd10d0e8a4ab9a4cf94e85c" }
+    "yt-dlp-THIRD_PARTY_LICENSES.txt" = @{ RepoFile = "yt-dlp-THIRD_PARTY_LICENSES.txt"; Sha256 = "510233b06ab5222b087d3384ac82ee3f369fde9991fb71e08175d88b72383584" }
+    "GPL-3.0.txt"                    = @{ RepoFile = "GPL-3.0.txt"; Sha256 = "8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903" }
+    "ffmpeg-LICENSE.txt"             = @{ RepoFile = "GPL-3.0.txt"; Sha256 = "8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903" }
+}
+foreach ($licTarget in $pinnedLicenseMap.Keys) {
+    $spec = $pinnedLicenseMap[$licTarget]
+    $inTools = Join-Path $resolvedToolsDir $licTarget
+    $inRepo = Join-Path $repoLicensesDir $spec.RepoFile
+    $srcLic = if (Test-Path -LiteralPath $inTools) {
+        $inTools
+    } elseif (Test-Path -LiteralPath $inRepo) {
+        $inRepo
+    } else {
+        throw "绿色包构建失败，缺少第三方许可证材料：$licTarget（已检查 $inTools 与 $inRepo）。"
+    }
+    $dstLic = Join-Path $stageToolsDir $licTarget
+    Copy-Item -LiteralPath $srcLic -Destination $dstLic -Force
+    $actualSha = Get-Sha256Hex $dstLic
+    if ($actualSha -ne $spec.Sha256) {
+        throw "绿色包许可证材料 SHA-256 校验失败：$dstLic 期望=$($spec.Sha256)，实际=$actualSha"
     }
 }
 
@@ -162,22 +193,28 @@ foreach ($transientDir in @("data", "logs")) {
     }
 }
 
+Copy-Item -LiteralPath (Join-Path $repoRoot "LICENSE") -Destination (Join-Path $stageDir "LICENSE") -Force
 Copy-Item -LiteralPath (Join-Path $repoRoot "README.md") -Destination (Join-Path $stageDir "README.md") -Force
 Copy-Item -LiteralPath (Join-Path $repoRoot "NOTICE.md") -Destination (Join-Path $stageDir "NOTICE.md") -Force
 
 $requiredFiles = @(
     "XiaoPang.Desktop.exe",
     "WebView2Loader.dll",
+    "LICENSE",
+    "README.md",
+    "NOTICE.md",
     "tools\yt-dlp.exe",
     "tools\ffmpeg.exe",
     "tools\ffprobe.exe",
-    "README.md",
-    "NOTICE.md"
+    "tools\yt-dlp-LICENSE.txt",
+    "tools\yt-dlp-THIRD_PARTY_LICENSES.txt",
+    "tools\GPL-3.0.txt",
+    "tools\ffmpeg-LICENSE.txt"
 )
 foreach ($rel in $requiredFiles) {
     $checkPath = Join-Path $stageDir $rel
     if (-not (Test-Path -LiteralPath $checkPath)) {
-        throw "绿色包校验失败，缺少必需文件：$rel（可先运行 .\scripts\fetch-tools.ps1 获取并校验工具）。"
+        throw "绿色包校验失败，缺少必需文件：$rel（可先运行 .\scripts\fetch-tools.ps1 获取并校验工具与许可证材料）。"
     }
 }
 

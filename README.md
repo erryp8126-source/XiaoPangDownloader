@@ -25,10 +25,10 @@
 
 - **前置环境**：**.NET 8 SDK**（若安装于 `%USERPROFILE%\.dotnet` 而未加入全局 `PATH`，需在当前终端先设置 `$env:DOTNET_ROOT="$env:USERPROFILE\.dotnet"; $env:PATH="$env:DOTNET_ROOT;$env:PATH"`；`package-portable.ps1` 已内建自动探测 `%USERPROFILE%\.dotnet` 能力）。
 - **外部工具准备（不提交大二进制到仓库）**：
-  - `desktop/tools/` 已由 `.gitignore` 忽略，首次打包前请运行可信校验下载脚本获取固定版本并校验 SHA-256：
-    - `yt-dlp.exe` `2026.12.06`（Unlicense，来源：`yt-dlp/yt-dlp` GitHub Release）
-    - `ffmpeg.exe` & `ffprobe.exe` `9.1-essentials_build`（GPLv3，来源：`GyanD/codexffmpeg` GitHub Release）
-  - 运行时直接启动已发布 `.exe` 时，也支持从系统 `PATH` 查找 `yt-dlp.exe` 与 `ffmpeg.exe`；但生成便携压缩包必须将三个文件置于 `desktop/tools/`（或通过 `-ToolsDir` / `-SourceDir` 传入已校验的本地工具目录）。
+  - `desktop/tools/` 中的大体积二进制已由 `.gitignore` 忽略，首次打包前请运行可信校验下载脚本获取固定版本与全部许可证文本，并校验 SHA-256：
+    - `yt-dlp.exe` `2026.12.06`（源码为 **Unlicense**；PyInstaller 独立 `.exe` 含 GPLv3+ 等第三方组件，组合作品为 **GPL-3.0-or-later / GPLv3+**，来源：`yt-dlp/yt-dlp` GitHub Release）
+    - `ffmpeg.exe` & `ffprobe.exe` `9.1-essentials_build`（**GPL-3.0-or-later**，来源：`GyanD/codexffmpeg` GitHub Release）
+  - 运行时直接启动已发布 `.exe` 时，也支持从系统 `PATH` 查找 `yt-dlp.exe` 与 `ffmpeg.exe`；生成便携压缩包时会强制校验三者 SHA-256，并将 `LICENSE`、`README.md`、`NOTICE.md` 与 `tools/{yt-dlp-LICENSE.txt,yt-dlp-THIRD_PARTY_LICENSES.txt,GPL-3.0.txt,ffmpeg-LICENSE.txt}` 一并打包（缺失或校验失败直接中止）。
 
 ```powershell
 cd desktop

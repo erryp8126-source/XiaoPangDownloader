@@ -1,0 +1,3 @@
+# Keep vendored license texts strictly LF so SHA-256 verification matches upstream
+# across Windows checkouts even when core.autocrlf=true.
+desktop/licenses/*.txt text eol=lf
