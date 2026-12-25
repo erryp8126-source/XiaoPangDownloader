@@ -179,6 +179,58 @@ public static class ClipRangeParser
         return string.Create(CultureInfo.InvariantCulture, $"{totalHours:00}:{ts.Minutes:00}:{ts.Seconds:00}{frac}");
     }
 
+    public sealed record NormalizedClipBand(double StartFraction, double WidthFraction, string Label);
+
+    public static NormalizedClipBand? TryComputeNormalizedBand(
+        string? startText,
+        string? endText,
+        double totalDurationSeconds)
+    {
+        if (!double.IsFinite(totalDurationSeconds) || totalDurationSeconds <= 0)
+        {
+            return null;
+        }
+
+        if (!TryParseRange(startText, endText, out var section, out var startSec, out var endSec, out _) ||
+            string.IsNullOrWhiteSpace(section))
+        {
+            return null;
+        }
+
+        double s = Math.Clamp(startSec ?? 0.0, 0.0, totalDurationSeconds);
+        double e = Math.Clamp(endSec ?? totalDurationSeconds, 0.0, totalDurationSeconds);
+        if (e <= s)
+        {
+            return null;
+        }
+
+        double startFrac = s / totalDurationSeconds;
+        double widthFrac = Math.Max(0.01, (e - s) / totalDurationSeconds);
+        widthFrac = Math.Min(widthFrac, 1.0 - startFrac);
+        return new NormalizedClipBand(startFrac, widthFrac, $"{FormatShortTime(s)}–{FormatShortTime(e)}");
+    }
+
+    public static string FormatExportGifButtonLabel(string? startText, string? endText)
+    {
+        if (!TryParseRange(startText, endText, out var section, out var startSec, out var endSec, out _) ||
+            string.IsNullOrWhiteSpace(section))
+        {
+            return "另存为 GIF（当前片段）";
+        }
+
+        var sLabel = FormatShortTime(startSec ?? 0.0);
+        var eLabel = endSec is double ev ? FormatShortTime(ev) : "末尾";
+        return $"导出片段 GIF（{sLabel}–{eLabel}）";
+    }
+
+    private static string FormatShortTime(double seconds)
+    {
+        var ts = TimeSpan.FromSeconds(Math.Max(0, seconds));
+        return ts.TotalHours >= 1
+            ? string.Create(CultureInfo.InvariantCulture, $"{(int)ts.TotalHours}:{ts.Minutes:00}:{ts.Seconds:00}")
+            : string.Create(CultureInfo.InvariantCulture, $"{ts.Minutes:00}:{ts.Seconds:00}");
+    }
+
     private static bool TryParseTime(string text, out double seconds)
     {
         seconds = 0;

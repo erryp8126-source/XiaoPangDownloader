@@ -181,6 +181,16 @@
             android:visibility="gone" />
 
         <com.google.android.material.button.MaterialButton
+            android:id="@+id/studio_send_to_pc"
+            style="@style/StudioHomeTextButton"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/studio_lan_push_send_quick"
+            android:visibility="gone"
+            app:icon="@drawable/outline_arrow_forward_24"
+            app:iconGravity="textStart" />
+
+        <com.google.android.material.button.MaterialButton
             android:id="@+id/studio_counts"
             style="@style/StudioHomeTextButton"
             android:layout_width="match_parent"

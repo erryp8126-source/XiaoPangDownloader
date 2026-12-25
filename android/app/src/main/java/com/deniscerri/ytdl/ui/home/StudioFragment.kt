@@ -147,25 +147,56 @@ class StudioFragment : Fragment(R.layout.fragment_studio) {
             setEditing(false)
         }
 
+        fun multiLinksFor(text: String) = StudioMultiLinkExtractor.extract(
+            text,
+            preferYunxVideo = preferences.getBoolean(LinkRouter.PREFER_YUNX_VIDEO, true)
+        )
+
         fun renderInput() {
             val input = ui.studioUrl.text.toString()
             val route = routeInput(input)
-            ui.studioTypes.isVisible = route is LinkRouter.Result.YtDlp
+            val multi = if (route is LinkRouter.Result.Invalid && route.reason == LinkRouter.Reason.MultipleLinks) {
+                multiLinksFor(input)
+            } else emptyList()
+            val isMultiBatch = multi.size >= 2
+
+            ui.studioTypes.isVisible = route is LinkRouter.Result.YtDlp || isMultiBatch
             ui.studioOptions.isVisible = route is LinkRouter.Result.YtDlp
-            ui.studioSubmit.setText(when (route) {
-                is LinkRouter.Result.Yunx.Video -> R.string.studio_parse_yunx_video
-                is LinkRouter.Result.Yunx.NetDisk -> R.string.studio_parse_yunx_disk
-                is LinkRouter.Result.Yunx.Magnet -> R.string.studio_download_magnet_yunx
-                else -> R.string.studio_start
-            })
-            ui.studioSubmit.setIconResource(if (route is LinkRouter.Result.Yunx) R.drawable.ic_link else R.drawable.ic_down)
+            val paired = DesktopLanPushClient.loadPairedEndpoint(view.context)
+            val pushUrl = DesktopLanPushLogic.extractMediaUrl(input)
+            ui.studioSendToPc.isVisible = paired != null && pushUrl != null && !isMultiBatch
+
+            if (isMultiBatch) {
+                ui.studioSubmit.text = getString(R.string.studio_multi_link_action, multi.size)
+                ui.studioSubmit.setIconResource(R.drawable.ic_down)
+            } else {
+                ui.studioSubmit.setText(when (route) {
+                    is LinkRouter.Result.Yunx.Video -> R.string.studio_parse_yunx_video
+                    is LinkRouter.Result.Yunx.NetDisk -> R.string.studio_parse_yunx_disk
+                    is LinkRouter.Result.Yunx.Magnet -> R.string.studio_download_magnet_yunx
+                    else -> R.string.studio_start
+                })
+                ui.studioSubmit.setIconResource(if (route is LinkRouter.Result.Yunx) R.drawable.ic_link else R.drawable.ic_down)
+            }
             ui.studioInputAction.setText(if (input.isEmpty()) R.string.studio_paste else R.string.studio_clear_link)
         }
 
         fun submit(review: Boolean) {
             if (nav.currentDestination?.id != R.id.homeFragment || submission.state.value.busy) return
-            val route = routeInput(ui.studioUrl.text.toString())
+            val rawInput = ui.studioUrl.text.toString()
+            val route = routeInput(rawInput)
             if (route is LinkRouter.Result.Invalid) {
+                if (route.reason == LinkRouter.Reason.MultipleLinks) {
+                    val multi = multiLinksFor(rawInput)
+                    if (multi.size >= 2) {
+                        view.context.getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(view.windowToken, 0)
+                        val type = if (ui.studioAudio.isChecked) DownloadType.audio else DownloadType.video
+                        StudioMultiLinkDialog(view.context, viewLifecycleOwner, multi, type, downloads) { msg ->
+                            if (isAdded) Snackbar.make(view, msg, Snackbar.LENGTH_LONG).show()
+                        }.show()
+                        return
+                    }
+                }
                 showError(route.reason.message())
                 return
             }
@@ -192,7 +223,11 @@ class StudioFragment : Fragment(R.layout.fragment_studio) {
             ui.studioUrl.setText(text)
             ui.studioUrl.setSelection(text.length)
             when (val route = routeInput(text)) {
-                is LinkRouter.Result.Invalid -> showError(route.reason.message())
+                is LinkRouter.Result.Invalid -> {
+                    if (route.reason != LinkRouter.Reason.MultipleLinks || multiLinksFor(text).size < 2) {
+                        showError(route.reason.message())
+                    }
+                }
                 is LinkRouter.Result.YtDlp -> summarizeLink()
                 is LinkRouter.Result.Yunx -> Unit
             }
@@ -243,6 +278,30 @@ class StudioFragment : Fragment(R.layout.fragment_studio) {
         }
         ui.studioSubmit.setOnClickListener { submit(review = false) }
         ui.studioOptions.setOnClickListener { submit(review = true) }
+        ui.studioSendToPc.setOnClickListener {
+            val endpoint = DesktopLanPushClient.loadPairedEndpoint(view.context) ?: return@setOnClickListener
+            val mediaUrl = DesktopLanPushLogic.extractMediaUrl(ui.studioUrl.text.toString()) ?: return@setOnClickListener
+            ui.studioSendToPc.isEnabled = false
+            ui.studioSendToPc.setText(R.string.studio_lan_push_sending)
+            viewLifecycleOwner.lifecycleScope.launch {
+                try {
+                    val status = DesktopLanPushClient.sendLink(endpoint, mediaUrl)
+                    val msgRes = when (status) {
+                        DesktopLanPushLogic.PushStatus.SENT -> R.string.studio_lan_push_sent
+                        DesktopLanPushLogic.PushStatus.TOKEN_INVALID -> R.string.studio_lan_push_err_token
+                        DesktopLanPushLogic.PushStatus.BAD_LINK -> R.string.studio_lan_push_err_link_invalid
+                        DesktopLanPushLogic.PushStatus.SERVER_ERROR,
+                        DesktopLanPushLogic.PushStatus.NETWORK_ERROR -> R.string.studio_lan_push_err_connect
+                    }
+                    if (isAdded) Snackbar.make(view, msgRes, Snackbar.LENGTH_LONG).show()
+                } finally {
+                    if (isAdded) {
+                        ui.studioSendToPc.isEnabled = true
+                        ui.studioSendToPc.setText(R.string.studio_lan_push_send_quick)
+                    }
+                }
+            }
+        }
         ui.studioUrl.setOnEditorActionListener { _, action, _ ->
             action == EditorInfo.IME_ACTION_GO && ui.studioSubmit.performClick()
         }
@@ -275,6 +334,7 @@ class StudioFragment : Fragment(R.layout.fragment_studio) {
         lanShortcutRow.setOnClickListener {
             StudioLanPushDialog(view.context, viewLifecycleOwner, ui.studioUrl.text.toString()) {
                 lanDetailView.text = lanShortcutSubtitle()
+                renderInput()
             }.show()
         }
         ui.studioShortcuts.addView(lanShortcutRow)

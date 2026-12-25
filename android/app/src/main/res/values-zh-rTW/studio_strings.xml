@@ -227,4 +227,19 @@
     <string name="studio_lan_push_err_link_invalid">請先輸入或貼上有效的 http(s) 連結。</string>
     <string name="studio_lan_push_err_token">配對口令已失效，請在電腦端重新複製入口並更新配對。</string>
     <string name="studio_lan_push_err_connect">無法連線至電腦小龐，請確認同一區域網路、桌面端已開啟接收且防火牆已放行。</string>
+    <string name="studio_lan_push_send_quick">一鍵傳送到已配對電腦</string>
+    <string name="studio_lan_push_send_short">傳到電腦</string>
+    <string name="studio_x_photo_preview_hint">點擊全螢幕檢視原圖</string>
+    <string name="studio_x_photo_tap_zoom">點圖放大</string>
+    <string name="studio_x_photo_open_gallery">檢視圖片</string>
+    <string name="studio_multi_link_action">處理 %1$d 條連結</string>
+    <string name="studio_multi_link_title">偵測到多條連結</string>
+    <string name="studio_multi_link_summary">已辨識 %1$d 條有效連結，可勾選後批次加入佇列或存入收藏夾。</string>
+    <string name="studio_multi_link_enqueue">批次加入下載 (%1$d)</string>
+    <string name="studio_multi_link_save_fav">全部存入收藏</string>
+    <string name="studio_multi_link_fav_saved">已將 %1$d 條連結存入收藏夾（自動去重）</string>
+    <string name="studio_multi_link_fav_exists">所選連結已在收藏夾中</string>
+    <string name="studio_multi_link_yunx_only_hint">所選連結均為雲析平台，請點選「全部存入收藏」或逐條開啟解析。</string>
+    <string name="studio_multi_link_enqueue_summary">已加入佇列 %1$d 條，略過重複 %2$d 條，失敗 %3$d 條</string>
+    <string name="studio_multi_link_enqueue_summary_yunx">已入佇列 %1$d 條，略過 %2$d 條，失敗 %3$d 條（另有 %4$d 條雲析連結未入佇列）</string>
 </resources>

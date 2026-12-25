@@ -225,6 +225,12 @@
                             </Border>
 
                             <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                                <Button x:Name="CopyCurrentImageButton" Content="复制原图" Style="{StaticResource MutedChipButton}"
+                                        Padding="9,4" FontSize="11.5" Margin="0,0,6,0" Click="OnCopyCurrentImageClick"
+                                        ToolTip="复制当前页原图到剪贴板，可直接粘贴发送 (Ctrl+C)"/>
+                                <Button x:Name="SaveCurrentPageButton" Content="仅存当前页" Style="{StaticResource MutedChipButton}"
+                                        Padding="9,4" FontSize="11.5" Margin="0,0,8,0" Click="OnSaveCurrentPageClick"
+                                        ToolTip="直接保存当前预览的这一页，不影响其他页勾选状态"/>
                                 <Button x:Name="PrevPageButton" Content="‹" Style="{StaticResource MutedChipButton}" Width="28" Height="26" Padding="0" FontSize="15" FontWeight="SemiBold" Foreground="#334155" Click="OnPrevPageClick"/>
                                 <TextBlock x:Name="PageCounterText" Text="1 / 3" FontSize="12.5" FontWeight="SemiBold" Foreground="#475569" VerticalAlignment="Center" Margin="8,0"/>
                                 <Button x:Name="NextPageButton" Content="›" Style="{StaticResource MutedChipButton}" Width="28" Height="26" Padding="0" FontSize="15" FontWeight="SemiBold" Foreground="#334155" Click="OnNextPageClick"/>
@@ -241,7 +247,8 @@
                                 </Grid.ColumnDefinitions>
 
                                 <Border Grid.Column="0" x:Name="ImagePlayerCard" Background="#1A2230" CornerRadius="12" ClipToBounds="True"
-                                        HorizontalAlignment="Center" VerticalAlignment="Center">
+                                        HorizontalAlignment="Center" VerticalAlignment="Center" Cursor="Hand"
+                                        ToolTip="双击全屏放大查看原图细节" MouseLeftButtonDown="OnImageStageMouseDown">
                                     <Grid>
                                         <Image x:Name="LargeImagePreview" Stretch="Uniform"/>
                                         <Border Background="#990F172A" CornerRadius="10" Padding="8,3" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="10" IsHitTestVisible="False">
@@ -584,6 +591,10 @@
                             <StackPanel Grid.Row="1" Margin="14,6,14,0">
                                 <Slider x:Name="VideoSeek" Style="{StaticResource MediaSlider}" Minimum="0" Maximum="1" IsEnabled="False" IsMoveToPointEnabled="True"
                                         ValueChanged="OnVideoSeek" AutomationProperties.Name="播放进度" Foreground="#FF7059"/>
+                                <Grid x:Name="ClipRangeBarTrack" Height="5" Margin="4,0,4,3" Visibility="Collapsed" IsHitTestVisible="False" SizeChanged="OnClipRangeBarTrackSizeChanged">
+                                    <Border Background="#2AFFFFFF" CornerRadius="2.5"/>
+                                    <Border x:Name="ClipRangeHighlightBar" HorizontalAlignment="Left" Background="#FF7059" CornerRadius="2.5"/>
+                                </Grid>
                                 <DockPanel LastChildFill="False" Margin="0,2,0,0">
                                     <Button x:Name="VideoPlay" Style="{StaticResource PlayerKey}" Content="&#xE768;" Click="OnVideoPlay" ToolTip="播放 / 暂停 (空格)" AutomationProperties.Name="播放或暂停"/>
                                     <TextBlock x:Name="VideoClock" Foreground="#F3F9F5" VerticalAlignment="Center" Margin="8,0" FontFamily="Segoe UI" FontSize="14" Text="00:00 / --:--"/>
@@ -1067,6 +1078,34 @@
                         </ItemsControl>
                     </StackPanel>
                 </ScrollViewer>
+            </Border>
+        </Grid>
+
+        <!-- 4. 原图全屏缩放灯箱浮层（双击预览图打开，滚轮缩放 / 拖拽平移 / Esc 关闭） -->
+        <Grid x:Name="ImageLightboxOverlay" Grid.Row="0" Grid.RowSpan="3" Visibility="Collapsed" Background="#E60F172A"
+              MouseWheel="OnLightboxMouseWheel">
+            <Grid x:Name="LightboxViewport" Background="Transparent" ClipToBounds="True"
+                  MouseLeftButtonDown="OnLightboxViewportMouseDown"
+                  MouseMove="OnLightboxViewportMouseMove"
+                  MouseLeftButtonUp="OnLightboxViewportMouseUp">
+                <Image x:Name="LightboxImage" Stretch="Uniform" RenderTransformOrigin="0.5,0.5"
+                       HorizontalAlignment="Center" VerticalAlignment="Center" Margin="32,56,32,32">
+                    <Image.RenderTransform>
+                        <TransformGroup>
+                            <ScaleTransform x:Name="LightboxScaleTransform" ScaleX="1" ScaleY="1"/>
+                            <TranslateTransform x:Name="LightboxTranslateTransform" X="0" Y="0"/>
+                        </TransformGroup>
+                    </Image.RenderTransform>
+                </Image>
+            </Grid>
+            <Border HorizontalAlignment="Center" VerticalAlignment="Top" Margin="0,14,0,0"
+                    Background="#CC1E293B" CornerRadius="16" Padding="12,6">
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <TextBlock x:Name="LightboxInfoText" Text="100%" Foreground="#F8FAFC" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                    <Button Content="重置缩放" Style="{StaticResource MutedChipButton}" Padding="10,4" Margin="0,0,6,0" Click="OnLightboxResetClick"/>
+                    <Button Content="复制原图" Style="{StaticResource MutedChipButton}" Padding="10,4" Margin="0,0,6,0" Click="OnCopyCurrentImageClick"/>
+                    <Button Content="关闭 (Esc)" Style="{StaticResource CoralPrimaryButton}" Padding="12,4" FontSize="12" Click="OnCloseLightboxClick"/>
+                </StackPanel>
             </Border>
         </Grid>
     </Grid>

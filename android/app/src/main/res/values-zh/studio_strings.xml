@@ -227,4 +227,19 @@
     <string name="studio_lan_push_err_link_invalid">请先输入或粘贴有效的 http(s) 链接。</string>
     <string name="studio_lan_push_err_token">配对口令已失效，请在电脑端重新复制入口并更新配对。</string>
     <string name="studio_lan_push_err_connect">无法连接电脑小庞，请确认同一局域网、桌面端已开启接收且防火墙已放行。</string>
+    <string name="studio_lan_push_send_quick">一键发送到已配对电脑</string>
+    <string name="studio_lan_push_send_short">发到电脑</string>
+    <string name="studio_x_photo_preview_hint">点击全屏查看原图</string>
+    <string name="studio_x_photo_tap_zoom">点图放大</string>
+    <string name="studio_x_photo_open_gallery">查看图片</string>
+    <string name="studio_multi_link_action">处理 %1$d 条链接</string>
+    <string name="studio_multi_link_title">检测到多条链接</string>
+    <string name="studio_multi_link_summary">已识别 %1$d 条有效链接，可勾选后批量入队或存入收藏夹。</string>
+    <string name="studio_multi_link_enqueue">批量加入下载 (%1$d)</string>
+    <string name="studio_multi_link_save_fav">全部存入收藏</string>
+    <string name="studio_multi_link_fav_saved">已将 %1$d 条链接存入收藏夹（自动去重）</string>
+    <string name="studio_multi_link_fav_exists">所选链接已在收藏夹中</string>
+    <string name="studio_multi_link_yunx_only_hint">所选链接均为云析平台，请点「全部存入收藏」或逐条打开解析。</string>
+    <string name="studio_multi_link_enqueue_summary">已加入队列 %1$d 条，跳过重复 %2$d 条，失败 %3$d 条</string>
+    <string name="studio_multi_link_enqueue_summary_yunx">已入队 %1$d 条，跳过 %2$d 条，失败 %3$d 条（另有 %4$d 条云析链接未入队）</string>
 </resources>

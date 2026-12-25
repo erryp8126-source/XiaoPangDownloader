@@ -42,6 +42,8 @@ import com.deniscerri.ytdl.database.viewmodel.ResultViewModel
 import com.deniscerri.ytdl.receiver.ShareActivity
 import com.deniscerri.ytdl.ui.BaseActivity
 import com.deniscerri.ytdl.ui.more.cookies.WebViewActivity
+import com.deniscerri.ytdl.util.DesktopLanPushClient
+import com.deniscerri.ytdl.util.DesktopLanPushLogic
 import com.deniscerri.ytdl.util.UiUtil
 import com.deniscerri.ytdl.util.XPhotoFallbackClient
 import com.deniscerri.ytdl.util.XPhotoFallbackParser
@@ -150,6 +152,37 @@ class DownloadBottomSheetDialog : BottomSheetDialogFragment() {
         }
 
         view.findViewById<View>(R.id.result_back).setOnClickListener { dismiss() }
+        val sendToPcBtn = view.findViewById<MaterialButton>(R.id.bottomsheet_send_to_pc)
+        val pairedEndpoint = DesktopLanPushClient.loadPairedEndpoint(requireContext())
+        val sendableUrl = DesktopLanPushLogic.extractMediaUrl(result.url)
+        if (pairedEndpoint != null && sendableUrl != null) {
+            sendToPcBtn.isVisible = true
+            sendToPcBtn.setOnClickListener {
+                sendToPcBtn.isEnabled = false
+                sendToPcBtn.setText(R.string.studio_lan_push_sending)
+                lifecycleScope.launch {
+                    val status = DesktopLanPushClient.sendLink(pairedEndpoint, sendableUrl)
+                    val appCtx = context?.applicationContext
+                    if (status == DesktopLanPushLogic.PushStatus.SENT) {
+                        resultViewModel.cancelUpdateItemData()
+                        formatViewModel.cancelUpdateFormats()
+                        if (appCtx != null) {
+                            Toast.makeText(appCtx, R.string.studio_lan_push_sent, Toast.LENGTH_LONG).show()
+                        }
+                        dismissAllowingStateLoss()
+                    } else {
+                        val errRes = when (status) {
+                            DesktopLanPushLogic.PushStatus.TOKEN_INVALID -> R.string.studio_lan_push_err_token
+                            DesktopLanPushLogic.PushStatus.BAD_LINK -> R.string.studio_lan_push_err_link_invalid
+                            else -> R.string.studio_lan_push_err_connect
+                        }
+                        if (appCtx != null) Toast.makeText(appCtx, errRes, Toast.LENGTH_LONG).show()
+                        sendToPcBtn.isEnabled = true
+                        sendToPcBtn.setText(R.string.studio_lan_push_send_short)
+                    }
+                }
+            }
+        }
         dialog.setOnShowListener {
             val sheet = view.parent as View
             sheet.layoutParams = sheet.layoutParams.apply { height = ViewGroup.LayoutParams.MATCH_PARENT }

@@ -40,6 +40,7 @@ public partial class MainWindow : Window
     private readonly YtDlpUpdaterService _ytDlpUpdater;
     private readonly GifExportService _gifExportService;
     private readonly LanLinkReceiverService _lanReceiver;
+    private readonly DesktopBalloonNotifier _balloonNotifier;
     private readonly string _settingsPath;
     private AppSettings _settings;
     private readonly string _historyPath;
@@ -82,6 +83,14 @@ public partial class MainWindow : Window
     private PreviewViewMode _requestedViewMode = PreviewViewMode.SideBySide;
     private string? _installedYtDlpVersion;
     private bool _isUpdatingYtDlp;
+    private int _batchSessionTotal;
+    private int _batchSessionCompleted;
+    private string? _activeJobLiveStatus;
+    private DateTime _lastQueuePillRefreshUtc = DateTime.MinValue;
+    private double _lightboxScale = 1.0;
+    private bool _lightboxDragging;
+    private Point _lightboxDragOrigin;
+    private Point _lightboxTranslateOrigin;
 
     private string UserDataToolsDir => Path.Combine(_dataRoot, "tools");
 
@@ -120,6 +129,7 @@ public partial class MainWindow : Window
         _lanReceiver = new LanLinkReceiverService(
             url => Dispatcher.BeginInvoke(() => HandleExternalLaunchUrl(url, sourceLabel: "手机局域网投送")),
             _logger);
+        _balloonNotifier = new DesktopBalloonNotifier(this);
 
         _settingsPath = Path.Combine(dataRoot, "settings.json");
         _settings = AppSettingsStore.Load(_settingsPath);
@@ -1637,6 +1647,10 @@ public partial class MainWindow : Window
         }
 
         _pendingQueue.Enqueue(job);
+        if (_isProcessingQueue)
+        {
+            _batchSessionTotal++;
+        }
         RefreshQueueAndHistoryChrome();
         if (!_isProcessingQueue)
         {
@@ -1653,6 +1667,13 @@ public partial class MainWindow : Window
         }
 
         _isProcessingQueue = true;
+        _batchSessionTotal = _pendingQueue.Count;
+        _batchSessionCompleted = 0;
+        _activeJobLiveStatus = null;
+        int batchSucceeded = 0;
+        int batchFailed = 0;
+        string? lastBatchTitle = null;
+        string? lastBatchDir = null;
         RefreshQueueAndHistoryChrome();
         try
         {
@@ -1664,6 +1685,7 @@ public partial class MainWindow : Window
                 _activeDownload = active;
                 job.State = DownloadTaskState.Running;
                 job.ErrorMessage = string.Empty;
+                _activeJobLiveStatus = job.StatusText;
                 RefreshQueueAndHistoryChrome();
 
                 try
@@ -1675,19 +1697,27 @@ public partial class MainWindow : Window
                     var entry = await execute(status =>
                     {
                         if (job.State != DownloadTaskState.Running) return;
-                        if (Dispatcher.CheckAccess())
+                        void Apply()
                         {
                             job.StatusText = status;
+                            _activeJobLiveStatus = status;
+                            var now = DateTime.UtcNow;
+                            if ((now - _lastQueuePillRefreshUtc).TotalMilliseconds >= 180)
+                            {
+                                _lastQueuePillRefreshUtc = now;
+                                RefreshQueueAndHistoryChrome();
+                            }
                         }
-                        else
-                        {
-                            Dispatcher.BeginInvoke(() => job.StatusText = status);
-                        }
+                        if (Dispatcher.CheckAccess()) Apply();
+                        else Dispatcher.BeginInvoke(Apply);
                     });
 
                     job.State = DownloadTaskState.Succeeded;
                     job.OutputDirectory = entry.OutputDirectory;
                     job.StatusText = $"已完成 · {entry.Summary}";
+                    batchSucceeded++;
+                    lastBatchTitle = entry.Title;
+                    lastBatchDir = entry.OutputDirectory;
 
                     RecordHistoryEntry(entry);
                     try { _pendingStore.Forget(job.Request); }
@@ -1701,6 +1731,7 @@ public partial class MainWindow : Window
                 }
                 catch (Exception ex)
                 {
+                    batchFailed++;
                     job.State = DownloadTaskState.Failed;
                     job.ErrorMessage = XiaoPang.Core.Logging.LogSanitizer.SanitizeLine(ex.Message);
                     var jobUsesProxy = job.Request.Gallery is null
@@ -1733,6 +1764,8 @@ public partial class MainWindow : Window
                 finally
                 {
                     _activeDownload = null;
+                    _activeJobLiveStatus = null;
+                    _batchSessionCompleted++;
                     RefreshQueueAndHistoryChrome();
                 }
             }
@@ -1740,7 +1773,19 @@ public partial class MainWindow : Window
         finally
         {
             _isProcessingQueue = false;
+            _batchSessionTotal = 0;
+            _batchSessionCompleted = 0;
+            _activeJobLiveStatus = null;
             RefreshQueueAndHistoryChrome();
+            if (!_exitAfterStop && batchSucceeded > 0 && (!IsActive || WindowState == WindowState.Minimized))
+            {
+                var summaryMsg = batchSucceeded == 1 && !string.IsNullOrWhiteSpace(lastBatchTitle)
+                    ? $"已完成：{lastBatchTitle}（点击打开保存目录）"
+                    : batchFailed > 0
+                        ? $"队列已完成：成功 {batchSucceeded} 项，失败 {batchFailed} 项（点击打开保存目录）"
+                        : $"队列全部完成：共 {batchSucceeded} 项已保存（点击打开保存目录）";
+                _balloonNotifier.ShowCompleted("小庞下载器 · 下载完成", summaryMsg, lastBatchDir ?? _saveRootDir);
+            }
             if (_exitAfterStop) _ = Dispatcher.BeginInvoke(Close);
         }
     }
@@ -1773,7 +1818,13 @@ public partial class MainWindow : Window
         int failedCount = _queueJobs.Count(j => j.State == DownloadTaskState.Failed);
         int finishedCount = _queueJobs.Count(j => j.State == DownloadTaskState.Succeeded);
 
-        QueueHistoryButtonText.Text = DownloadQueueLogic.FormatTopPillLabel(activeCount, _historyEntries.Count, failedCount);
+        QueueHistoryButtonText.Text = DownloadQueueLogic.FormatTopPillLabelWithProgress(
+            activeCount,
+            _batchSessionCompleted,
+            _batchSessionTotal,
+            _historyEntries.Count,
+            failedCount,
+            _activeJobLiveStatus);
         var waiting = _queueJobs.Count(j => j.State == DownloadTaskState.Suspended);
         if (waiting > 0 && activeCount == 0) QueueHistoryButtonText.Text = $"↓ 待恢复 {waiting}";
         ActiveQueueSection.Visibility = _queueJobs.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -1916,7 +1967,165 @@ public partial class MainWindow : Window
         PreviewResolutionText.Text = resText.Contains('×', StringComparison.Ordinal) ? resText : string.Empty;
         ImageStageBadge.Text = page.HasImage ? $"静图 {page.ImageFormatLabel}" : "视频封面";
         LargeImagePreview.Source = page.PreviewBitmap ?? page.ThumbnailBitmap;
+        CopyCurrentImageButton.IsEnabled = page.HasImage;
+        SaveCurrentPageButton.IsEnabled = page.HasImage || page.HasMotion;
+        if (ImageLightboxOverlay.Visibility == Visibility.Visible && LargeImagePreview.Source is BitmapSource bs)
+        {
+            LightboxImage.Source = bs;
+        }
         ApplyPreviewLayout(page);
+    }
+
+    private async void OnCopyCurrentImageClick(object sender, RoutedEventArgs e)
+    {
+        if (DouyinPagesList.SelectedItem is not DouyinPageItem page || !page.HasImage)
+        {
+            ShowToast("warn", "当前页暂无可复制的静图。", null);
+            return;
+        }
+
+        try
+        {
+            var bmp = page.PreviewBitmap;
+            if (bmp is null && _currentDouyinResult is { } res)
+            {
+                bmp = await _douyinService.LoadPreviewBitmapAsync(
+                    page,
+                    res.MediaHeaders,
+                    res.UseProxyForMedia && YtProxyEnabledBox.IsChecked == true,
+                    YtProxyAddressBox.Text.Trim(),
+                    _envStatus.FfmpegPath,
+                    CancellationToken.None);
+                page.PreviewBitmap = bmp;
+            }
+            bmp ??= page.ThumbnailBitmap;
+            if (bmp is null)
+            {
+                ShowToast("warn", "图片尚未加载完成，请稍后再试。", null);
+                return;
+            }
+            Clipboard.SetImage(bmp);
+            ShowToast("success", $"已复制第 {page.PageIndex} 页原图到剪贴板，可直接粘贴发送。", null);
+        }
+        catch (Exception ex)
+        {
+            _logger.Warn("GALLERY/COPY", $"复制原图失败：{ex.Message}");
+            ShowToast("error", "复制原图到剪贴板失败，请稍后重试。", null);
+        }
+    }
+
+    private void OnSaveCurrentPageClick(object sender, RoutedEventArgs e)
+    {
+        if (_isBusy || _currentDouyinResult is null || DouyinPagesList.SelectedItem is not DouyinPageItem page)
+        {
+            return;
+        }
+
+        var single = SelectedAssets(page);
+        if (!single.HasImage && !single.HasMotion)
+        {
+            ShowToast("warn", "当前页没有可保存的媒体文件。", null);
+            return;
+        }
+
+        EnqueueDouyinSave(new[] { single }, forceOverwrite: false);
+    }
+
+    private void OnImageStageMouseDown(object sender, MouseButtonEventArgs e)
+    {
+        if (e.ClickCount != 2) return;
+        if (LargeImagePreview.Source is not BitmapSource src) return;
+        OpenImageLightbox(src);
+        e.Handled = true;
+    }
+
+    private void OpenImageLightbox(BitmapSource source)
+    {
+        LightboxImage.Source = source;
+        ResetLightboxTransform();
+        ImageLightboxOverlay.Visibility = Visibility.Visible;
+    }
+
+    private void ResetLightboxTransform()
+    {
+        _lightboxScale = 1.0;
+        LightboxScaleTransform.ScaleX = 1.0;
+        LightboxScaleTransform.ScaleY = 1.0;
+        LightboxTranslateTransform.X = 0;
+        LightboxTranslateTransform.Y = 0;
+        UpdateLightboxInfoText();
+    }
+
+    private void UpdateLightboxInfoText()
+    {
+        var pageText = DouyinPagesList.SelectedItem is DouyinPageItem p ? $"第 {p.PageIndex} 页 · " : string.Empty;
+        LightboxInfoText.Text = $"{pageText}{(int)Math.Round(_lightboxScale * 100)}%";
+    }
+
+    private void OnLightboxMouseWheel(object sender, MouseWheelEventArgs e)
+    {
+        if (ImageLightboxOverlay.Visibility != Visibility.Visible) return;
+        double factor = e.Delta > 0 ? 1.2 : (1.0 / 1.2);
+        _lightboxScale = Math.Clamp(_lightboxScale * factor, 1.0, 5.0);
+        LightboxScaleTransform.ScaleX = _lightboxScale;
+        LightboxScaleTransform.ScaleY = _lightboxScale;
+        if (_lightboxScale <= 1.01)
+        {
+            LightboxTranslateTransform.X = 0;
+            LightboxTranslateTransform.Y = 0;
+        }
+        UpdateLightboxInfoText();
+        e.Handled = true;
+    }
+
+    private void OnLightboxViewportMouseDown(object sender, MouseButtonEventArgs e)
+    {
+        if (e.ClickCount == 2)
+        {
+            if (_lightboxScale > 1.05) ResetLightboxTransform();
+            else
+            {
+                _lightboxScale = 2.0;
+                LightboxScaleTransform.ScaleX = 2.0;
+                LightboxScaleTransform.ScaleY = 2.0;
+                UpdateLightboxInfoText();
+            }
+            e.Handled = true;
+            return;
+        }
+
+        if (_lightboxScale > 1.05)
+        {
+            _lightboxDragging = true;
+            _lightboxDragOrigin = e.GetPosition(LightboxViewport);
+            _lightboxTranslateOrigin = new Point(LightboxTranslateTransform.X, LightboxTranslateTransform.Y);
+            LightboxViewport.CaptureMouse();
+            e.Handled = true;
+        }
+    }
+
+    private void OnLightboxViewportMouseMove(object sender, MouseEventArgs e)
+    {
+        if (!_lightboxDragging) return;
+        var pos = e.GetPosition(LightboxViewport);
+        LightboxTranslateTransform.X = _lightboxTranslateOrigin.X + (pos.X - _lightboxDragOrigin.X);
+        LightboxTranslateTransform.Y = _lightboxTranslateOrigin.Y + (pos.Y - _lightboxDragOrigin.Y);
+    }
+
+    private void OnLightboxViewportMouseUp(object sender, MouseButtonEventArgs e)
+    {
+        if (!_lightboxDragging) return;
+        _lightboxDragging = false;
+        LightboxViewport.ReleaseMouseCapture();
+    }
+
+    private void OnLightboxResetClick(object sender, RoutedEventArgs e) => ResetLightboxTransform();
+
+    private void OnCloseLightboxClick(object sender, RoutedEventArgs e)
+    {
+        _lightboxDragging = false;
+        LightboxViewport.ReleaseMouseCapture();
+        ImageLightboxOverlay.Visibility = Visibility.Collapsed;
     }
 
     private void ApplyPreviewLayout(DouyinPageItem? page)
@@ -2186,6 +2395,7 @@ public partial class MainWindow : Window
 
     private void OnWindowClosed(object? sender, EventArgs e)
     {
+        _balloonNotifier.Dispose();
         _lanReceiver.Dispose();
         StopVideoPreview();
         CancelGalleryPreviewTasks();
@@ -2196,6 +2406,13 @@ public partial class MainWindow : Window
 
     private async void OnWindowPreviewKeyDown(object sender, KeyEventArgs e)
     {
+        if (e.Key == Key.Escape && ImageLightboxOverlay.Visibility == Visibility.Visible)
+        {
+            OnCloseLightboxClick(sender, e);
+            e.Handled = true;
+            return;
+        }
+
         if (HandlePreviewKey(e)) { e.Handled = true; return; }
         if (e.Key == Key.Escape)
         {
@@ -2212,6 +2429,16 @@ public partial class MainWindow : Window
                 e.Handled = true;
                 return;
             }
+        }
+
+        if (e.Key == Key.C && Keyboard.Modifiers == ModifierKeys.Control &&
+            Keyboard.FocusedElement is not TextBox &&
+            _pageState == AppPageState.DouyinResult &&
+            DouyinPagesList.SelectedItem is DouyinPageItem { HasImage: true })
+        {
+            OnCopyCurrentImageClick(sender, new RoutedEventArgs());
+            e.Handled = true;
+            return;
         }
 
         if (e.Key == Key.Enter)

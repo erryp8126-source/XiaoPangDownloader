@@ -3,9 +3,11 @@ package com.deniscerri.ytdl.util
 import android.content.ContentValues
 import android.content.Context
 import android.media.MediaScannerConnection
+import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import androidx.core.content.FileProvider
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -30,6 +32,7 @@ object XPhotoFallbackClient {
         val savedCount: Int,
         val totalCount: Int,
         val savedNames: List<String>,
+        val savedUris: List<Uri> = emptyList(),
         val folderDisplay: String = "Pictures/$FOLDER_SUBDIR",
     )
 
@@ -56,20 +59,23 @@ object XPhotoFallbackClient {
         selected: List<XPhotoFallbackParser.XPhotoItem>,
     ): SavePhotosResult = withContext(Dispatchers.IO) {
         val savedNames = mutableListOf<String>()
+        val savedUris = mutableListOf<Uri>()
         for (photo in selected) {
             val desiredName = XPhotoFallbackParser.buildSuggestedFileName(post, photo)
-            val savedName = runCatching {
+            val saved = runCatching {
                 val bytes = downloadBytesWithSingleTransientRetry(photo.url)
                 saveImageBytes(context, desiredName, bytes)
             }.getOrNull()
-            if (savedName != null) {
-                savedNames.add(savedName)
+            if (saved != null) {
+                savedNames.add(saved.first)
+                savedUris.add(saved.second)
             }
         }
         SavePhotosResult(
             savedCount = savedNames.size,
             totalCount = selected.size,
             savedNames = savedNames,
+            savedUris = savedUris,
         )
     }
 
@@ -130,7 +136,7 @@ object XPhotoFallbackClient {
         throw lastError ?: IOException("Failed to download X photo")
     }
 
-    private fun saveImageBytes(context: Context, desiredName: String, bytes: ByteArray): String {
+    private fun saveImageBytes(context: Context, desiredName: String, bytes: ByteArray): Pair<String, Uri> {
         val mime = FileNameCollisionPolicy.mimeOfCore(desiredName).ifBlank { "image/jpeg" }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val resolver = context.contentResolver
@@ -154,7 +160,7 @@ object XPhotoFallbackClient {
                     put(MediaStore.Images.Media.IS_PENDING, 0)
                 }
                 resolver.update(uri, publish, null, null)
-                return finalName
+                return finalName to uri
             } catch (e: Exception) {
                 runCatching { resolver.delete(uri, null, null) }
                 throw e
@@ -176,7 +182,10 @@ object XPhotoFallbackClient {
                 out.flush()
             }
             MediaScannerConnection.scanFile(context, arrayOf(target.absolutePath), arrayOf(mime), null)
-            return finalName
+            val uri = runCatching {
+                FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", target)
+            }.getOrElse { Uri.fromFile(target) }
+            return finalName to uri
         }
     }
 

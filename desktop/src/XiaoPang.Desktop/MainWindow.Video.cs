@@ -368,6 +368,36 @@ public partial class MainWindow
             ClipRangeHintText.Text = "留空下载完整视频；填入后按时段截取（支持 SS / MM:SS）";
             ClipRangeHintText.Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x64, 0x74, 0x8B));
         }
+        UpdateClipRangeVisuals();
+    }
+
+    private void OnClipRangeBarTrackSizeChanged(object sender, SizeChangedEventArgs e) => UpdateClipRangeVisuals();
+
+    private void UpdateClipRangeVisuals()
+    {
+        if (ExportVideoGifButton is not null && ExportVideoGifButton.IsEnabled)
+        {
+            ExportVideoGifButton.Content = ClipRangeParser.FormatExportGifButtonLabel(ClipStartBox?.Text, ClipEndBox?.Text);
+        }
+
+        if (ClipRangeBarTrack is null || ClipRangeHighlightBar is null) return;
+        double totalDur = _timelineDurationSeconds > 0
+            ? _timelineDurationSeconds
+            : (VideoSeek?.Maximum is > 1.0 ? VideoSeek.Maximum : (_currentYtInfo?.DurationSeconds ?? 0.0));
+        var band = ClipRangeParser.TryComputeNormalizedBand(ClipStartBox?.Text, ClipEndBox?.Text, totalDur);
+        if (band is null)
+        {
+            ClipRangeBarTrack.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        ClipRangeBarTrack.Visibility = Visibility.Visible;
+        double trackWidth = ClipRangeBarTrack.ActualWidth;
+        if (trackWidth > 4)
+        {
+            ClipRangeHighlightBar.Margin = new Thickness(band.StartFraction * trackWidth, 0, 0, 0);
+            ClipRangeHighlightBar.Width = Math.Max(6, band.WidthFraction * trackWidth);
+        }
     }
 
     private async void OnExportVideoGifClick(object sender, RoutedEventArgs e)
@@ -453,8 +483,8 @@ public partial class MainWindow
             {
                 try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true); } catch { }
             }
-            ExportVideoGifButton.Content = prevLabel;
             ExportVideoGifButton.IsEnabled = true;
+            UpdateClipRangeVisuals();
         }
     }
 
@@ -537,6 +567,7 @@ public partial class MainWindow
 
         VideoPlayer.Volume = VideoVolume.Value;
         VideoClock.Text = "00:00 / " + (info.DurationSeconds is > 0 ? Clock(info.DurationSeconds.Value) : "--:--");
+        UpdateClipRangeVisuals();
         bool playable = info.Formats.Any(f => !f.IsAudioOnly);
         StartPreview.IsEnabled = VideoPlay.IsEnabled = playable;
         PreviewHint.Text = !playable ? "该内容没有可预览的视频" :
@@ -942,6 +973,7 @@ public partial class MainWindow
         _videoTimer.Tick += OnVideoTick;
         _videoTimer.Start();
         SetPlaying(true);
+        UpdateClipRangeVisuals();
         OnVideoTick(null, EventArgs.Empty);
     }
 

@@ -300,4 +300,34 @@ public sealed class IterationV05Tests
         Assert.Throws<ArgumentException>(() => MiniQrCodeGenerator.Encode(""));
         Assert.Throws<ArgumentOutOfRangeException>(() => MiniQrCodeGenerator.Encode(new string('X', MiniQrCodeGenerator.MaxUtf8Bytes + 1)));
     }
+
+    [Fact]
+    public void QueueLiveProgressPillAndClipRangeBandHelpersFormatAccurately()
+    {
+        Assert.Equal("64%", DownloadQueueLogic.ExtractLiveProgressHint("[download]  64.2% of 12.40MiB at 3.20MiB/s ETA 00:02"));
+        Assert.Equal("2/5", DownloadQueueLogic.ExtractLiveProgressHint("正在保存第 2/5 页…"));
+        Assert.Null(DownloadQueueLogic.ExtractLiveProgressHint("排队等待下载…"));
+
+        Assert.Equal(
+            "↓ 下载 1/3 · 64%",
+            DownloadQueueLogic.FormatTopPillLabelWithProgress(activeCount: 3, batchCompleted: 0, batchTotal: 3, historyCount: 10, failedCount: 0, activeStatusText: "[download] 64.2% of 10MiB"));
+        Assert.Equal(
+            "↓ 下载中 · 2/5",
+            DownloadQueueLogic.FormatTopPillLabelWithProgress(activeCount: 1, batchCompleted: 0, batchTotal: 1, historyCount: 10, failedCount: 0, activeStatusText: "正在保存第 2/5 页…"));
+        Assert.Equal(
+            "↓ 记录 10",
+            DownloadQueueLogic.FormatTopPillLabelWithProgress(activeCount: 0, batchCompleted: 0, batchTotal: 0, historyCount: 10, failedCount: 0, activeStatusText: null));
+
+        var band = XiaoPang.Core.YtDlp.ClipRangeParser.TryComputeNormalizedBand("00:10", "00:30", 100.0);
+        Assert.NotNull(band);
+        Assert.Equal(0.10, band!.StartFraction, 3);
+        Assert.Equal(0.20, band.WidthFraction, 3);
+        Assert.Equal("00:10–00:30", band.Label);
+        Assert.Null(XiaoPang.Core.YtDlp.ClipRangeParser.TryComputeNormalizedBand("", "", 100.0));
+        Assert.Null(XiaoPang.Core.YtDlp.ClipRangeParser.TryComputeNormalizedBand("00:30", "00:10", 100.0));
+
+        Assert.Equal("导出片段 GIF（00:10–00:30）", XiaoPang.Core.YtDlp.ClipRangeParser.FormatExportGifButtonLabel("10", "30"));
+        Assert.Equal("导出片段 GIF（00:05–末尾）", XiaoPang.Core.YtDlp.ClipRangeParser.FormatExportGifButtonLabel("5", ""));
+        Assert.Equal("另存为 GIF（当前片段）", XiaoPang.Core.YtDlp.ClipRangeParser.FormatExportGifButtonLabel("", ""));
+    }
 }

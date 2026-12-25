@@ -227,4 +227,19 @@
     <string name="studio_lan_push_err_link_invalid">Paste an HTTP/HTTPS link first.</string>
     <string name="studio_lan_push_err_token">Pairing token expired. Copy the new entry URL from Desktop.</string>
     <string name="studio_lan_push_err_connect">Cannot reach PC. Check same Wi-Fi, Desktop receiver, and Firewall.</string>
+    <string name="studio_lan_push_send_quick">Send directly to paired PC</string>
+    <string name="studio_lan_push_send_short">Send to PC</string>
+    <string name="studio_x_photo_preview_hint">Tap to inspect full-size photo</string>
+    <string name="studio_x_photo_tap_zoom">Tap image to zoom</string>
+    <string name="studio_x_photo_open_gallery">View photo</string>
+    <string name="studio_multi_link_action">Process %1$d links</string>
+    <string name="studio_multi_link_title">Multiple links detected</string>
+    <string name="studio_multi_link_summary">Found %1$d valid links. Choose items to queue or favorite.</string>
+    <string name="studio_multi_link_enqueue">Queue downloads (%1$d)</string>
+    <string name="studio_multi_link_save_fav">Save to favorites</string>
+    <string name="studio_multi_link_fav_saved">Saved %1$d link(s) to favorites</string>
+    <string name="studio_multi_link_fav_exists">Selected links are already in favorites</string>
+    <string name="studio_multi_link_yunx_only_hint">Selected links belong to YunX platforms. Save to favorites or open one at a time.</string>
+    <string name="studio_multi_link_enqueue_summary">Queued %1$d, skipped %2$d existing, failed %3$d</string>
+    <string name="studio_multi_link_enqueue_summary_yunx">Queued %1$d, skipped %2$d, failed %3$d (%4$d YunX links skipped)</string>
 </resources>
