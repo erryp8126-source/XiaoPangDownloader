@@ -3,15 +3,19 @@ using System.Collections.Specialized;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Microsoft.Win32;
 using XiaoPang.Core.Douyin;
 using XiaoPang.Core.Downloads;
+using XiaoPang.Core.Integration;
 using XiaoPang.Core.Network;
 using XiaoPang.Core.Platforms;
 using XiaoPang.Core.Settings;
@@ -33,6 +37,9 @@ public partial class MainWindow : Window
     private readonly DouyinDesktopService _douyinService;
     private readonly MultiPlatformGalleryService _multiPlatformService;
     private readonly YtDlpDesktopService _ytDlpService;
+    private readonly YtDlpUpdaterService _ytDlpUpdater;
+    private readonly GifExportService _gifExportService;
+    private readonly LanLinkReceiverService _lanReceiver;
     private readonly string _settingsPath;
     private AppSettings _settings;
     private readonly string _historyPath;
@@ -51,6 +58,8 @@ public partial class MainWindow : Window
     private string _saveRootDir;
     private string _lastSavedDir = string.Empty;
     private Action? _pendingToastAction;
+    private Action? _pendingSecondaryToastAction;
+    private string? _pendingToastDetail;
     private string? _lastHandledClipboardUrl;
     private ClipboardSuggestion? _pendingClipboardSuggestion;
     private DouyinParseResult? _currentDouyinResult;
@@ -71,12 +80,27 @@ public partial class MainWindow : Window
     private int _motionLoopCount;
     private AppPageState _pageState = AppPageState.Home;
     private PreviewViewMode _requestedViewMode = PreviewViewMode.SideBySide;
+    private string? _installedYtDlpVersion;
+    private bool _isUpdatingYtDlp;
+
+    private string UserDataToolsDir => Path.Combine(_dataRoot, "tools");
+
+    private (string? JsRuntimeArg, string? CookiesFilePath) GetActiveYtDlpExtras()
+    {
+        var jsArg = _envStatus?.JsRuntime?.ToYtDlpArgument();
+        var cookies = _settings.YtDlpCookiesFilePath?.Trim();
+        var validCookies = !string.IsNullOrWhiteSpace(cookies) && File.Exists(cookies) ? cookies : null;
+        return (jsArg, validCookies);
+    }
 
     public MainWindow() : this(LocalLibrary.Root) { }
 
     internal MainWindow(string dataRoot)
     {
         InitializeComponent();
+#if XIAOPANG_R4_VERIFY
+        ConfigureHeadlessVerifyIfRequested();
+#endif
         _dataRoot = dataRoot;
         _pendingStore = new PendingDownloadStore(Path.Combine(dataRoot, "pending"));
         _logger = new AppLogger();
@@ -91,6 +115,11 @@ public partial class MainWindow : Window
         _douyinService = new DouyinDesktopService(_logger);
         _multiPlatformService = new MultiPlatformGalleryService(_logger);
         _ytDlpService = new YtDlpDesktopService(_logger);
+        _ytDlpUpdater = new YtDlpUpdaterService(_logger);
+        _gifExportService = new GifExportService(_logger);
+        _lanReceiver = new LanLinkReceiverService(
+            url => Dispatcher.BeginInvoke(() => HandleExternalLaunchUrl(url, sourceLabel: "手机局域网投送")),
+            _logger);
 
         _settingsPath = Path.Combine(dataRoot, "settings.json");
         _settings = AppSettingsStore.Load(_settingsPath);
@@ -166,12 +195,47 @@ public partial class MainWindow : Window
         CheckClipboardForSuggestion();
 
         var args = Environment.GetCommandLineArgs();
+#if XIAOPANG_R4_VERIFY
+        if (args.Contains("--verify-r4", StringComparer.OrdinalIgnoreCase))
+        {
+            await RunR4AutomatedVerificationAsync(args);
+            return;
+        }
+#endif
         if (args.Contains("--verify-e2e", StringComparer.OrdinalIgnoreCase))
         {
             await RunAutomatedEndToEndVerificationAsync(args);
             return;
         }
         LoadPendingJobs();
+        _ = RefreshYtDlpVersionAsync();
+        SyncLanReceiverWithSettings();
+    }
+
+    internal void HandleExternalLaunchUrl(string url, string sourceLabel = "外部链接")
+    {
+        if (string.IsNullOrWhiteSpace(url)) return;
+
+        if (WindowState == WindowState.Minimized)
+        {
+            WindowState = WindowState.Normal;
+        }
+        Activate();
+        Topmost = true;
+        Topmost = false;
+
+        if (_isBusy)
+        {
+            var captured = url;
+            ShowToast("info", $"收到来自{sourceLabel}的链接（当前正忙），可点击立即解析。", null, "立即解析",
+                () => { if (!_isBusy) { LinkInputBox.Text = captured; _ = StartParseInputAsync(captured); } });
+            return;
+        }
+
+        SettingsOverlay.Visibility = Visibility.Collapsed;
+        QueueOverlay.Visibility = Visibility.Collapsed;
+        LinkInputBox.Text = url;
+        _ = StartParseInputAsync(url);
     }
 
     private void LoadPendingJobs()
@@ -203,17 +267,23 @@ public partial class MainWindow : Window
 
     private void RefreshEnvironmentStatus()
     {
-        _envStatus = ToolLocator.InspectEnvironment();
+        _envStatus = ToolLocator.InspectEnvironment(UserDataToolsDir);
 
         Wv2StatusText.Text = _envStatus.HasWebView2
             ? $"WebView2：{_envStatus.WebView2VersionOrHint}"
             : "WebView2：缺失（请安装 WebView2 Runtime）";
+        var ytVerPart = string.IsNullOrWhiteSpace(_installedYtDlpVersion) ? "" : $" {_installedYtDlpVersion}";
+        var ytSrcPart = _envStatus.YtDlpIsUserUpdated ? "（用户更新版）" : "";
         YtDlpStatusText.Text = _envStatus.YtDlpPath is not null
-            ? "yt-dlp：已就绪"
+            ? $"yt-dlp：已就绪{ytVerPart}{ytSrcPart}"
             : "yt-dlp：缺失（请放到 tools\\ 目录或配置 PATH）";
         FfmpegStatusText.Text = _envStatus.FfmpegPath is not null
             ? "FFmpeg：已就绪"
-            : "FFmpeg：缺失（混流受限）";
+            : "FFmpeg：缺失（混流、截取与 GIF 导出受限）";
+        JsRuntimeStatusText.Text = _envStatus.JsRuntime is not null
+            ? $"JS 运行时：已就绪（{_envStatus.JsRuntime.DisplayName}）"
+            : "JS 运行时：未检测到（YouTube 建议安装 Deno / Node.js）";
+        RevertYtDlpButton.Visibility = _envStatus.YtDlpIsUserUpdated ? Visibility.Visible : Visibility.Collapsed;
 
         var sysProxyDesc = _envStatus.SystemProxyEnabled
             ? $"系统代理开（{_envStatus.SystemProxyServer}）"
@@ -238,6 +308,22 @@ public partial class MainWindow : Window
         {
             YtProxyEnabledBox.IsChecked = _settings.YtDlpProxyEnabled;
             YtProxyAddressBox.Text = AppSettings.ResolveEffectiveProxyAddress(_settings, _envStatus.SystemProxyEnabled, hostPort);
+            var ch = YtDlpUpdaterLogic.ParseChannel(_settings.YtDlpUpdateChannel);
+            YtDlpUpdateChannelCombo.SelectedIndex = ch == YtDlpUpdateChannel.Nightly ? 1 : 0;
+            ArchiveModeCombo.SelectedIndex = SaveArchivePolicy.ParseMode(_settings.SaveArchiveMode) switch
+            {
+                SaveArchiveMode.ByPlatform => 1,
+                SaveArchiveMode.ByPlatformAndAuthor => 2,
+                SaveArchiveMode.ByDateAndTitle => 3,
+                _ => 0
+            };
+            LanReceiverToggle.IsChecked = _settings.LanReceiverEnabled;
+            LanPortBox.Text = (_settings.LanReceiverPort is > 1024 and <= 65535
+                ? _settings.LanReceiverPort
+                : LanLinkReceiverLogic.DefaultPort).ToString();
+            UpdateCookiesStatusUi();
+            UpdateProtocolRegistrationUi();
+            UpdateLanReceiverUi();
 
             UpdateSaveDirLabels();
         }
@@ -248,8 +334,42 @@ public partial class MainWindow : Window
         _logger.Info(
             "ENV",
             $"WebView2={_envStatus.WebView2VersionOrHint} | yt-dlp={_envStatus.YtDlpPath ?? "<missing>"} | " +
-            $"ffmpeg={_envStatus.FfmpegPath ?? "<missing>"} | sysProxy={(_envStatus.SystemProxyEnabled ? _envStatus.SystemProxyServer : "off")} | " +
+            $"ffmpeg={_envStatus.FfmpegPath ?? "<missing>"} | jsRuntime={_envStatus.JsRuntime?.DisplayName ?? "<none>"} | " +
+            $"sysProxy={(_envStatus.SystemProxyEnabled ? _envStatus.SystemProxyServer : "off")} | " +
             $"tun={(_envStatus.TunAdapterActive ? _envStatus.ActiveTunNames : "off")}");
+    }
+
+    private async Task RefreshYtDlpVersionAsync()
+    {
+        var ver = await YtDlpUpdaterService.GetInstalledVersionAsync(_envStatus?.YtDlpPath);
+        if (!IsLoaded || string.IsNullOrWhiteSpace(ver)) return;
+        _installedYtDlpVersion = ver;
+        var ytSrcPart = _envStatus?.YtDlpIsUserUpdated == true ? "（用户更新版）" : "";
+        YtDlpStatusText.Text = $"yt-dlp：已就绪 {ver}{ytSrcPart}";
+    }
+
+    private void UpdateCookiesStatusUi()
+    {
+        var path = _settings.YtDlpCookiesFilePath?.Trim();
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            CookiesFileText.Text = "未设置（游客模式）";
+            CookiesStatusText.Text = "可选导入 Netscape 格式 cookies.txt（绝不写入日志，仅用于 yt-dlp）。";
+            CookiesStatusText.Foreground = new SolidColorBrush(Color.FromRgb(0x64, 0x74, 0x8B));
+        }
+        else if (File.Exists(path))
+        {
+            CookiesFileText.Text = Path.GetFileName(path);
+            CookiesFileText.ToolTip = path;
+            CookiesStatusText.Text = "已启用（仅传递给 yt-dlp，不会写入日志）。";
+            CookiesStatusText.Foreground = new SolidColorBrush(Color.FromRgb(0x15, 0x80, 0x3D));
+        }
+        else
+        {
+            CookiesFileText.Text = "文件不存在";
+            CookiesStatusText.Text = "原 Cookies 文件已移动或删除，当前自动回退游客模式。";
+            CookiesStatusText.Foreground = new SolidColorBrush(Color.FromRgb(0xB4, 0x53, 0x09));
+        }
     }
 
     private void UpdateSaveDirLabels()
@@ -267,6 +387,7 @@ public partial class MainWindow : Window
 
     private void SwitchPageState(AppPageState state)
     {
+        if (state != AppPageState.VideoResult && _pageState == AppPageState.VideoResult) ClearVideoResults();
         _pageState = state;
         HomeView.Visibility = state == AppPageState.Home ? Visibility.Visible : Visibility.Collapsed;
         DouyinResultView.Visibility = state == AppPageState.DouyinResult ? Visibility.Visible : Visibility.Collapsed;
@@ -422,16 +543,54 @@ public partial class MainWindow : Window
         ClipboardBanner.Visibility = Visibility.Collapsed;
     }
 
-    private bool CanAcceptLink(DragEventArgs e) =>
-        !_isBusy && SettingsOverlay.Visibility != Visibility.Visible && QueueOverlay.Visibility != Visibility.Visible
-        && e.Data.GetData(DataFormats.UnicodeText) is string text && DouyinLinkUtils.ExtractFirstUrl(text) != null;
+    private bool CanAcceptLink(DragEventArgs e)
+    {
+        if (_isBusy || SettingsOverlay.Visibility == Visibility.Visible || QueueOverlay.Visibility == Visibility.Visible)
+        {
+            return false;
+        }
+
+        if (e.Data.GetData(DataFormats.UnicodeText) is string text && DouyinLinkUtils.ExtractFirstUrl(text) != null)
+        {
+            return true;
+        }
+
+        if (e.Data.GetData(DataFormats.FileDrop) is string[] files && files.Length > 0)
+        {
+            return files.Any(f => f.EndsWith(".txt", StringComparison.OrdinalIgnoreCase) && File.Exists(f));
+        }
+
+        return false;
+    }
 
     private async void OnLinkDrop(object sender, DragEventArgs e)
     {
         e.Handled = true;
         if (!CanAcceptLink(e)) return;
-        LinkInputBox.Text = (string)e.Data.GetData(DataFormats.UnicodeText);
-        await StartParseInputAsync(LinkInputBox.Text);
+
+        if (e.Data.GetData(DataFormats.FileDrop) is string[] files && files.Length > 0)
+        {
+            var txt = files.FirstOrDefault(f => f.EndsWith(".txt", StringComparison.OrdinalIgnoreCase) && File.Exists(f));
+            if (txt is not null)
+            {
+                var info = new FileInfo(txt);
+                if (info.Length > 256 * 1024)
+                {
+                    ShowToast("warn", "拖入的文本文件过大（超过 256 KB），请拆分后再导入。", null);
+                    return;
+                }
+                var content = await File.ReadAllTextAsync(txt);
+                LinkInputBox.Text = content;
+                await StartParseInputAsync(content);
+                return;
+            }
+        }
+
+        if (e.Data.GetData(DataFormats.UnicodeText) is string text)
+        {
+            LinkInputBox.Text = text;
+            await StartParseInputAsync(text);
+        }
     }
 
     private async Task StartParseInputAsync(string input)
@@ -442,7 +601,17 @@ public partial class MainWindow : Window
             return;
         }
 
-        var url = DouyinLinkUtils.ExtractFirstUrl(input);
+        var extractedLinks = BatchLinkExtractor.ExtractUniqueLinks(input);
+        var effectiveInput = input;
+        List<ExtractedLink>? extraLinks = null;
+        if (extractedLinks.Count >= 2)
+        {
+            effectiveInput = extractedLinks[0].Url;
+            extraLinks = extractedLinks.Skip(1).ToList();
+        }
+
+        if (_pageState == AppPageState.VideoResult) SwitchPageState(AppPageState.Home);
+        var url = DouyinLinkUtils.ExtractFirstUrl(effectiveInput);
         if (url is not null)
         {
             _lastHandledClipboardUrl = url;
@@ -451,16 +620,16 @@ public partial class MainWindow : Window
         ClipboardBanner.Visibility = Visibility.Collapsed;
         _pendingClipboardSuggestion = null;
         ResultToastBar.Visibility = Visibility.Collapsed;
-        ResultLinkBox.Text = url ?? input;
+        ResultLinkBox.Text = url ?? effectiveInput;
 
-        var detectedPlatform = PlatformLinkDetector.TryDetect(input);
+        var detectedPlatform = PlatformLinkDetector.TryDetect(effectiveInput);
         if (detectedPlatform?.Platform == GalleryPlatform.Douyin)
         {
-            await ExecuteDouyinParseAsync(input);
+            await ExecuteDouyinParseAsync(effectiveInput);
         }
         else if (detectedPlatform is not null)
         {
-            await ExecuteMultiPlatformGalleryParseAsync(detectedPlatform, input);
+            await ExecuteMultiPlatformGalleryParseAsync(detectedPlatform, effectiveInput);
         }
         else
         {
@@ -471,6 +640,190 @@ public partial class MainWindow : Window
             }
 
             await ExecuteYtDlpQueryAsync(url);
+        }
+
+        if (extraLinks is { Count: > 0 } && IsLoaded)
+        {
+            var captured = extraLinks;
+            ShowToast(
+                "info",
+                $"检测到共 {captured.Count + 1} 条链接，其余 {captured.Count} 条可直接加入后台队列或存为收藏。",
+                null,
+                $"全部入队 ({captured.Count})",
+                () => EnqueueBatchLinks(captured),
+                secondaryActionLabel: "存为收藏",
+                secondaryActionCallback: () => SaveBatchFavorites(captured));
+        }
+    }
+
+    private void EnqueueBatchLinks(IReadOnlyList<ExtractedLink> links)
+    {
+        int queued = 0;
+        foreach (var link in links)
+        {
+            var detected = PlatformLinkDetector.TryDetect(link.Url);
+            var urlHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(link.Url)))[..12];
+            var request = new PendingDownload(
+                Title: $"批量任务 · {link.DisplayCategory}",
+                Summary: "后台自动解析并保存",
+                Url: link.Url,
+                WorkId: $"batch-{urlHash}",
+                SaveRoot: _saveRootDir,
+                Gallery: detected?.Platform,
+                Pages: [],
+                Format: null);
+            var job = new DownloadQueueJob
+            {
+                Request = request,
+                StatusText = "排队等待自动解析…",
+                ExecuteAsync = report => ExecuteBatchLinkDownloadAsync(request, report)
+            };
+            if (EnqueueDownloadJob(job))
+            {
+                queued++;
+            }
+        }
+
+        if (queued > 0)
+        {
+            ShowToast("success", $"已将 {queued} 条链接加入后台队列，点击右上角「↓ 记录」查看进度。", null);
+        }
+    }
+
+    private async Task<DownloadHistoryEntry> ExecuteBatchLinkDownloadAsync(
+        PendingDownload request,
+        Action<string> reportStatus)
+    {
+        var detected = PlatformLinkDetector.TryDetect(request.Url);
+        if (detected?.Platform == GalleryPlatform.Douyin)
+        {
+            if (!_envStatus.HasWebView2)
+            {
+                throw new InvalidOperationException(_envStatus.WebView2VersionOrHint);
+            }
+            reportStatus("正在直连解析抖音作品…");
+            var result = await Dispatcher.InvokeAsync(() =>
+                _douyinService.ParseAsync(HiddenWebView, request.Url, QueueToken)).Task.Unwrap();
+            return await SaveAllParsedGalleryPagesAsync(request, result, reportStatus);
+        }
+
+        if (detected is not null)
+        {
+            var platformName = GalleryPlatformMeta.GetDisplayName(detected.Platform);
+            reportStatus($"正在解析{platformName}作品…");
+            var (useProxy, proxyAddr) = Dispatcher.Invoke(() =>
+                (GalleryPlatformMeta.UsesConfiguredProxy(detected.Platform) && YtProxyEnabledBox.IsChecked == true,
+                 YtProxyAddressBox.Text.Trim()));
+            string? cookieHeader = null;
+            if (!GalleryPlatformMeta.UsesConfiguredProxy(detected.Platform) && _envStatus.HasWebView2)
+            {
+                cookieHeader = await Dispatcher.InvokeAsync(() =>
+                    _douyinService.GetCookieHeaderForUrlAsync(HiddenWebView, detected.Url, QueueToken)).Task.Unwrap();
+            }
+            var result = await _multiPlatformService.ParseAsync(
+                detected, useProxy, proxyAddr, QueueToken,
+                ffmpegPath: _envStatus.FfmpegPath,
+                previewCacheDir: _douyinService.PreviewCacheDir,
+                cookieHeader: cookieHeader);
+            return await SaveAllParsedGalleryPagesAsync(request, result, reportStatus);
+        }
+
+        if (_envStatus.YtDlpPath is null)
+        {
+            throw new FileNotFoundException("未检测到 yt-dlp.exe，无法下载批量视频任务。", "yt-dlp.exe");
+        }
+
+        var (ytUseProxy, ytProxyAddr) = Dispatcher.Invoke(() =>
+            (YtProxyEnabledBox.IsChecked == true, YtProxyAddressBox.Text.Trim()));
+        var (jsArg, cookiesFile) = GetActiveYtDlpExtras();
+        reportStatus("正在解析视频推荐画质…");
+        IReadOnlyList<YtDlpVideoInfo> videos;
+        try
+        {
+            videos = await _ytDlpService.QueryFormatsAsync(
+                request.Url, ytUseProxy, ytProxyAddr, _envStatus.YtDlpPath,
+                QueueToken, jsRuntimeArg: jsArg, cookiesFilePath: cookiesFile);
+        }
+        catch (Exception ex) when (XStatusGalleryParser.IsNoVideoInTweetError(ex.Message) &&
+                                   XStatusGalleryParser.TryExtractStatusId(request.Url, out var statusId))
+        {
+            reportStatus("检测到 X 纯图帖，正在提取原图…");
+            var xResult = await _multiPlatformService.ParseXStatusAsync(
+                statusId, request.Url, ytUseProxy, ytProxyAddr, QueueToken);
+            return await SaveAllParsedGalleryPagesAsync(request, xResult, reportStatus);
+        }
+
+        var info = videos[0];
+        var selected = YtDlpRecommendationPicker.SelectRecommendedFormat(info.Formats, _envStatus.FfmpegPath != null)
+            ?? throw new InvalidOperationException("未找到可用视频画质格式。");
+        var videoRequest = request with
+        {
+            Title = string.IsNullOrWhiteSpace(info.Title) ? info.Id : info.Title,
+            Summary = selected.ConciseLabel,
+            WorkId = info.Id,
+            Gallery = null,
+            Format = selected,
+            PlaylistIndex = info.PlaylistIndex
+        };
+        return await DownloadVideoAsync(videoRequest, reportStatus);
+    }
+
+    private async Task<DownloadHistoryEntry> SaveAllParsedGalleryPagesAsync(
+        PendingDownload request,
+        DouyinParseResult result,
+        Action<string> reportStatus)
+    {
+        var pages = result.Pages
+            .Select(p => new DouyinPageItem(p.PageIndex, p.ImageUrl, p.MotionUrl))
+            .Where(p => p.HasImage || p.HasMotion)
+            .ToList();
+        if (pages.Count == 0)
+        {
+            throw new InvalidOperationException("未提取到可保存的图文或动图内容。");
+        }
+        var choices = pages.Select(p => new PageChoice(p.PageIndex, p.HasImage, p.HasMotion)).ToArray();
+        var fileCount = pages.Sum(p => (p.HasImage ? 1 : 0) + (p.HasMotion ? 1 : 0));
+        var resolvedRequest = request with
+        {
+            Title = string.IsNullOrWhiteSpace(result.Title) ? result.WorkId : result.Title,
+            Summary = $"共 {pages.Count} 页 · {fileCount} 个文件",
+            WorkId = result.WorkId,
+            Gallery = result.Platform,
+            Pages = choices
+        };
+        return await SaveGalleryAsync(resolvedRequest, result, pages, reportStatus);
+    }
+
+    private void SaveBatchFavorites(IReadOnlyList<ExtractedLink> links)
+    {
+        try
+        {
+            var store = new FavoriteStore(Path.Combine(_dataRoot, "favorites.v1"));
+            int added = 0;
+            store.Update(current =>
+            {
+                var next = current.ToList();
+                foreach (var link in links)
+                {
+                    if (next.Any(x => string.Equals(x.Target, link.Url, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        continue;
+                    }
+                    var fav = FavoriteLink.FromInput(link.Url, link.DisplayCategory);
+                    if (fav is not null)
+                    {
+                        next = fav.SaveTo(next);
+                        added++;
+                    }
+                }
+                return next;
+            });
+            ShowToast("success", added > 0 ? $"已将 {added} 条链接存入收藏夹（自动去重）。" : "这些链接已在收藏夹中。", null);
+        }
+        catch (Exception ex)
+        {
+            _logger.Warn("FAVORITES", ex.Message);
+            ShowToast("error", "保存批量收藏失败，请重试。", null);
         }
     }
 
@@ -494,7 +847,8 @@ public partial class MainWindow : Window
         catch (Exception ex)
         {
             _logger.Error("DIRECT/WV2", $"抖音解析失败：{ex.Message}");
-            ShowFailure(ex);
+            ShowFailure(ex, new DownloadFeedbackContext(UsesProxy: false, CanRetry: false, CanReparse: true),
+                onReparse: () => { if (!_isBusy) _ = StartParseInputAsync(input); });
             return null;
         }
         finally
@@ -509,19 +863,29 @@ public partial class MainWindow : Window
         var platformName = GalleryPlatformMeta.GetDisplayName(detected.Platform);
         SetBusy(true, $"正在解析{platformName}作品…");
         ShowParseProgress($"正在解析{platformName}图文 / 实况…");
+        var useProxy = GalleryPlatformMeta.UsesConfiguredProxy(detected.Platform) && YtProxyEnabledBox.IsChecked == true;
         try
         {
             ResetGalleryStageState();
-            var useProxy = GalleryPlatformMeta.UsesConfiguredProxy(detected.Platform) && YtProxyEnabledBox.IsChecked == true;
             var proxyAddr = YtProxyAddressBox.Text.Trim();
-            var result = await _multiPlatformService.ParseAsync(detected, useProxy, proxyAddr);
+            string? cookieHeader = null;
+            if (!GalleryPlatformMeta.UsesConfiguredProxy(detected.Platform) && _envStatus.HasWebView2)
+            {
+                cookieHeader = await _douyinService.GetCookieHeaderForUrlAsync(HiddenWebView, detected.Url);
+            }
+            var result = await _multiPlatformService.ParseAsync(
+                detected, useProxy, proxyAddr,
+                ffmpegPath: _envStatus.FfmpegPath,
+                previewCacheDir: _douyinService.PreviewCacheDir,
+                cookieHeader: cookieHeader);
             await PopulateGalleryResultAsync(result, DouyinLinkUtils.ExtractFirstUrl(input) ?? detected.Url);
             return result;
         }
         catch (Exception ex)
         {
             _logger.Error("GALLERY/PARSE", $"{platformName}解析失败：{ex.Message}");
-            ShowFailure(ex);
+            ShowFailure(ex, new DownloadFeedbackContext(UsesProxy: useProxy, CanRetry: false, CanReparse: true),
+                onReparse: () => { if (!_isBusy) _ = StartParseInputAsync(input); });
             return null;
         }
         finally
@@ -771,13 +1135,17 @@ public partial class MainWindow : Window
 
     private void ShowYtFormats(YtDlpVideoInfo info, bool useProxy)
     {
+        StopVideoPreview();
         _currentYtInfo = info;
+        _ytFormats.Clear();
+        YtFormatsList.Visibility = Visibility.Collapsed;
+        ToggleMoreFormatsButton.Content = "选择画质与格式  ▾";
 
         YtTitleText.Text = info.Title;
-        var durText = info.DurationSeconds is { } sec ? $"{TimeSpan.FromSeconds(sec):mm\\:ss}" : "未知时长";
-        var uploader = string.IsNullOrWhiteSpace(info.Uploader) ? "未知作者" : info.Uploader;
-        YtMetaText.Text = $"{uploader} · {durText} · 共 {info.Formats.Count} 档可用画质";
-        YtProxyBadgeText.Text = useProxy ? $"· 走代理 {YtProxyAddressBox.Text.Trim()}" : "· 直连";
+        var duration = info.DurationSeconds is > 0 ? $" · {Clock(info.DurationSeconds.Value)}" : "";
+        var uploader = string.IsNullOrWhiteSpace(info.Uploader) ? "视频" : info.Uploader;
+        YtMetaText.Text = $"{uploader}{duration} · {info.Formats.Count} 种格式";
+        YtProxyBadgeText.Text = useProxy ? "· 代理" : "· 直连";
 
         foreach (var f in info.Formats)
         {
@@ -790,37 +1158,42 @@ public partial class MainWindow : Window
 
         var available = _recommendedYtFormat is not null;
         ToggleMoreFormatsButton.Visibility = available ? Visibility.Visible : Visibility.Collapsed;
+        ToggleFormatDetailsButton.Visibility = available ? Visibility.Visible : Visibility.Collapsed;
         YtRecommendedBadge.Visibility = ToggleMoreFormatsButton.Visibility;
-        YtDownloadButton.IsEnabled = available;
+        YtFormatTechDetails.Visibility = Visibility.Collapsed;
+        ToggleFormatDetailsButton.Content = "更多信息 ▾";
+
         if (_recommendedYtFormat is not null)
         {
-            YtFormatsList.SelectedItem = _recommendedYtFormat;
-            YtRecommendedLabel.Text = YtDlpRecommendationPicker.FormatRecommendedTitle(_recommendedYtFormat);
-            YtRecommendedDetail.Text = $"{_recommendedYtFormat.MergeDisplay} · {_recommendedYtFormat.CodecSummary}";
-            YtDownloadButton.Content = YtDlpRecommendationPicker.FormatDownloadButtonLabel(_recommendedYtFormat, isRecommended: true);
-            YtProgressText.Text = "已自动选定推荐画质，点击右侧即可保存，或展开切换其它清晰度。";
+            YtProgressText.Text = "预览画质与下载选择相互独立。";
         }
         else
         {
             YtRecommendedLabel.Text = "未找到可下载格式";
             YtRecommendedDetail.Text = string.Empty;
-            YtDownloadButton.Content = "暂无可用画质";
+            YtFormatTechDetails.Text = string.Empty;
+            YtRecommendedCard.ToolTip = null;
             YtProgressText.Text = "请检查链接或登录状态后重试。";
         }
 
         SwitchPageState(AppPageState.VideoResult);
+        YtFormatsList.SelectedItem = _activeClip?.Choice ?? _recommendedYtFormat;
+        UpdateVideoDownloadActions();
+        PreparePreview(info);
     }
 
     private async Task<YtDlpVideoInfo?> ExecuteYtDlpQueryAsync(string url)
     {
         if (_envStatus.YtDlpPath is null)
         {
-            ShowToast("error", "未检测到 yt-dlp.exe，请放入 tools\\ 目录或配置系统 PATH 后重试。", null);
+            ShowToast("error", "未检测到 yt-dlp.exe，请放入 tools\\ 目录或配置系统 PATH 后重试。", null,
+                "检查工具", () => SettingsOverlay.Visibility = Visibility.Visible);
             return null;
         }
 
         SetBusy(true, "正在读取视频画质…");
         ShowParseProgress("正在读取公开视频推荐画质…");
+        var useProxy = YtProxyEnabledBox.IsChecked == true;
         try
         {
             _ytFormats.Clear();
@@ -828,19 +1201,41 @@ public partial class MainWindow : Window
             _recommendedYtFormat = null;
             _currentYtUrl = url;
             YtDownloadButton.IsEnabled = false;
+            SecondaryVideoDownloadButton.Visibility = Visibility.Collapsed;
             YtFormatsList.Visibility = Visibility.Collapsed;
-            ToggleMoreFormatsButton.Content = "切换其它画质 ▾";
             YtProgressText.Text = "正在选择推荐画质…";
 
-            var useProxy = YtProxyEnabledBox.IsChecked == true;
-            var info = await _ytDlpService.QueryFormatsAsync(url, useProxy, YtProxyAddressBox.Text, _envStatus.YtDlpPath);
-            ShowYtFormats(info, useProxy);
-            return info;
+            var (jsArg, cookiesFile) = GetActiveYtDlpExtras();
+            var videos = await _ytDlpService.QueryFormatsAsync(
+                url, useProxy, YtProxyAddressBox.Text, _envStatus.YtDlpPath,
+                jsRuntimeArg: jsArg, cookiesFilePath: cookiesFile);
+            if (!IsLoaded) return null;
+            LoadVideoClips(videos);
+            return videos[0];
         }
         catch (Exception ex)
         {
+            if (XStatusGalleryParser.IsNoVideoInTweetError(ex.Message) &&
+                XStatusGalleryParser.TryExtractStatusId(url, out var statusId))
+            {
+                try
+                {
+                    ShowParseProgress("检测到 X 纯图帖，正在提取高清原图…");
+                    ResetGalleryStageState();
+                    var xResult = await _multiPlatformService.ParseXStatusAsync(
+                        statusId, url, useProxy, YtProxyAddressBox.Text.Trim());
+                    await PopulateGalleryResultAsync(xResult, url);
+                    return null;
+                }
+                catch (Exception xEx)
+                {
+                    _logger.Warn("X/PHOTO", $"X 图文回退解析失败：{xEx.Message}");
+                }
+            }
+
             _logger.Error("PROXY/YTDLP", ex.Message);
-            ShowFailure(ex);
+            ShowFailure(ex, new DownloadFeedbackContext(UsesProxy: useProxy, CanRetry: false, CanReparse: true),
+                onReparse: () => { if (!_isBusy) _ = StartParseInputAsync(url); });
             return null;
         }
         finally
@@ -850,11 +1245,18 @@ public partial class MainWindow : Window
         }
     }
 
+    private void OnToggleFormatDetailsClick(object sender, RoutedEventArgs e)
+    {
+        var open = YtFormatTechDetails.Visibility != Visibility.Visible;
+        YtFormatTechDetails.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+        ToggleFormatDetailsButton.Content = open ? "收起信息 ▴" : "更多信息 ▾";
+    }
+
     private void OnToggleMoreFormatsClick(object sender, RoutedEventArgs e)
     {
         var open = YtFormatsList.Visibility != Visibility.Visible;
         YtFormatsList.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
-        ToggleMoreFormatsButton.Content = open ? "收起其它画质 ▴" : "切换其它画质 ▾";
+        ToggleMoreFormatsButton.Content = open ? "收起画质与格式  ▴" : "选择画质与格式  ▾";
     }
 
     private void OnYtFormatSelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -864,42 +1266,28 @@ public partial class MainWindow : Window
             return;
         }
 
-        var isRec = ReferenceEquals(selected, _recommendedYtFormat);
-        YtRecommendedLabel.Text = YtDlpRecommendationPicker.FormatRecommendedTitle(selected);
-        YtRecommendedDetail.Text = $"{selected.MergeDisplay} · {selected.CodecSummary}";
-        YtDownloadButton.Content = YtDlpRecommendationPicker.FormatDownloadButtonLabel(selected, isRec);
+        if (_activeClip != null) _activeClip.Choice = selected;
+        var isRec = selected == _recommendedYtFormat;
+        YtRecommendedBadge.Text = isRec ? "推荐" : "已选";
+        YtRecommendedLabel.Text = selected.ConciseLabel;
+        YtRecommendedDetail.Text = selected.FriendlyHint;
+        YtFormatTechDetails.Text = selected.TechnicalDetails;
+        YtRecommendedCard.ToolTip = selected.TechnicalDetails;
+        UpdateVideoDownloadActions();
     }
 
-    private void OnYtDownloadClick(object sender, RoutedEventArgs e)
-    {
-        if (_isBusy || _currentYtInfo is null || string.IsNullOrWhiteSpace(_currentYtUrl)) return;
-        var selected = (YtFormatsList.SelectedItem as YtDlpFormatOption) ?? _recommendedYtFormat;
-        if (selected is null)
-        {
-            ShowToast("warn", "请先选择一档清晰度。", null);
-            return;
-        }
-
-        if (selected.NeedsFfmpegMerge && _envStatus.FfmpegPath is null)
-        {
-            ShowToast("warn", "所选画质需要 FFmpeg 混流，请放入 tools\\ffmpeg.exe（或配置 PATH）或改选直出单流。", null);
-            return;
-        }
-
-        PersistSettings();
-        EnqueueYtDlpDownload(_currentYtUrl, _currentYtInfo, selected, forceOverwrite: false);
-    }
-
-    private void EnqueueYtDlpDownload(
+    private bool EnqueueYtDlpDownload(
         string url,
         YtDlpVideoInfo info,
         YtDlpFormatOption selected,
-        bool forceOverwrite)
+        bool forceOverwrite,
+        bool showToast = true,
+        string? downloadSection = null)
     {
-        if (!forceOverwrite)
+        if (!forceOverwrite && string.IsNullOrWhiteSpace(downloadSection))
         {
             var (isDup, existingFile, existingDir) = DownloadDuplicateChecker.CheckYtDlpVideo(
-                VideoIdentity.Source(url),
+                VideoIdentity.Source(url, info.PlaylistIndex),
                 selected.FormatSelector,
                 _historyEntries,
                 File.Exists);
@@ -911,14 +1299,21 @@ public partial class MainWindow : Window
                     $"该画质已下载过：{Path.GetFileName(existingFile)}",
                     existingDir,
                     "仍重新下载",
-                    () => EnqueueYtDlpDownload(url, info, selected, forceOverwrite: true));
-                return;
+                    () => EnqueueYtDlpDownload(url, info, selected, forceOverwrite: true, downloadSection: downloadSection));
+                return false;
             }
         }
 
+        var summary = string.IsNullOrWhiteSpace(downloadSection)
+            ? selected.ConciseLabel
+            : $"{selected.ConciseLabel} · 片段 {downloadSection.TrimStart('*')}";
         var request = new PendingDownload(
-            string.IsNullOrWhiteSpace(info.Title) ? info.Id : info.Title, selected.DisplayLabel,
-            url, info.Id, _saveRootDir, null, [], selected);
+            string.IsNullOrWhiteSpace(info.Title) ? info.Id : info.Title, summary,
+            url, info.Id, _saveRootDir, null, [], selected)
+        {
+            PlaylistIndex = info.PlaylistIndex,
+            DownloadSection = string.IsNullOrWhiteSpace(downloadSection) ? null : downloadSection.Trim()
+        };
         var job = new DownloadQueueJob
         {
             Request = request,
@@ -926,8 +1321,10 @@ public partial class MainWindow : Window
             ExecuteAsync = report => DownloadVideoAsync(request, report)
         };
 
-        if (!EnqueueDownloadJob(job)) return;
-        ShowToast("success", $"已加入下载队列：{job.Title}（{selected.DisplayLabel}）", null);
+        if (!EnqueueDownloadJob(job)) return false;
+        if (showToast)
+            ShowToast("success", $"已加入下载队列：{job.Title}（{summary}）", null);
+        return true;
     }
 
     private async Task<string?> ExecuteYtDlpDownloadAsync(string url, YtDlpFormatOption selected)
@@ -942,8 +1339,11 @@ public partial class MainWindow : Window
         YtDownloadButton.Content = "正在下载…";
         try
         {
-            var ytOutDir = Path.Combine(_saveRootDir, "yt-dlp");
+            var archiveMode = SaveArchivePolicy.ParseMode(_settings.SaveArchiveMode);
+            var siteHost = Uri.TryCreate(_currentYtInfo?.WebpageUrl, UriKind.Absolute, out var wu) ? wu.Host : null;
+            var ytOutDir = SaveArchivePolicy.ResolveVideoDirectory(_saveRootDir, archiveMode, _currentYtInfo?.Uploader, siteHost);
             var useProxy = YtProxyEnabledBox.IsChecked == true;
+            var (jsArg, cookiesFile) = GetActiveYtDlpExtras();
             var file = await _ytDlpService.DownloadFormatAsync(
                 url,
                 selected,
@@ -952,7 +1352,11 @@ public partial class MainWindow : Window
                 YtProxyAddressBox.Text,
                 _envStatus.YtDlpPath,
                 _envStatus.FfmpegPath,
-                line => Dispatcher.Invoke(() => YtProgressText.Text = line));
+                line => Dispatcher.Invoke(() => YtProgressText.Text = line),
+                playlistIndex: _currentYtInfo?.PlaylistIndex,
+                expectedId: _currentYtInfo?.Id,
+                jsRuntimeArg: jsArg,
+                cookiesFilePath: cookiesFile);
 
             YtProgressText.Text = $"已保存：{file}";
             var outFolder = Path.GetDirectoryName(file) ?? ytOutDir;
@@ -1058,12 +1462,15 @@ public partial class MainWindow : Window
     {
         var selected = request.Format!;
         var url = request.Url;
-        var ytOutDir = Path.Combine(request.SaveRoot, "yt-dlp");
+        var archiveMode = SaveArchivePolicy.ParseMode(_settings.SaveArchiveMode);
+        var siteHost = Uri.TryCreate(_currentYtInfo?.WebpageUrl ?? url, UriKind.Absolute, out var wu) ? wu.Host : null;
+        var ytOutDir = SaveArchivePolicy.ResolveVideoDirectory(request.SaveRoot, archiveMode, _currentYtInfo?.Uploader, siteHost);
         var useProxy = YtProxyEnabledBox.IsChecked == true;
         var proxyAddr = YtProxyAddressBox.Text.Trim();
         var ytDlpPath = _envStatus.YtDlpPath;
         var ffmpegPath = _envStatus.FfmpegPath;
         reportStatus($"正在下载：{selected.DisplayLabel}");
+        var (jsArg, cookiesFile) = GetActiveYtDlpExtras();
         var file = await _ytDlpService.DownloadFormatAsync(
             url,
             selected,
@@ -1075,14 +1482,21 @@ public partial class MainWindow : Window
             line => Dispatcher.BeginInvoke(() =>
             {
                 reportStatus(line);
-                if (_currentYtUrl == url)
+                if (_currentYtUrl == url && request.PlaylistIndex == _currentYtInfo?.PlaylistIndex)
                 {
                     YtProgressText.Text = line;
                 }
-            }), QueueToken, request.Id);
+            }),
+            QueueToken,
+            request.Id,
+            request.PlaylistIndex,
+            request.WorkId,
+            jsRuntimeArg: jsArg,
+            cookiesFilePath: cookiesFile,
+            downloadSectionArg: request.DownloadSection);
 
         var outFolder = Path.GetDirectoryName(file) ?? ytOutDir;
-        if (_currentYtUrl == url)
+        if (_currentYtUrl == url && request.PlaylistIndex == _currentYtInfo?.PlaylistIndex)
         {
             YtProgressText.Text = $"已保存：{file}";
         }
@@ -1106,13 +1520,14 @@ public partial class MainWindow : Window
         IReadOnlyList<DouyinPageItem> pagesToSave, Action<string> reportStatus)
     {
         var platformKey = GalleryPlatformMeta.GetKey(result.Platform);
+        var archiveMode = SaveArchivePolicy.ParseMode(_settings.SaveArchiveMode);
         var report = await _douyinService.SavePagesAsync(
             result,
             pagesToSave,
             request.SaveRoot,
             QueueToken,
             (idx, total, _) => Dispatcher.BeginInvoke(() => reportStatus($"正在保存第 {idx}/{total} 页…")),
-            YtProxyAddressBox.Text.Trim(), request, _pendingStore.Save);
+            YtProxyAddressBox.Text.Trim(), request, _pendingStore.Save, archiveMode);
 
         if (ReferenceEquals(result, _currentDouyinResult))
         {
@@ -1142,14 +1557,25 @@ public partial class MainWindow : Window
     private async Task<DownloadHistoryEntry> ResumeDownloadAsync(PendingDownload request, Action<string> report)
     {
         if (request.Format != null) return await DownloadVideoAsync(request, report);
+        if (request.Pages.Length == 0) return await ExecuteBatchLinkDownloadAsync(request, report);
 
         report("正在刷新作品链接…");
         var detected = PlatformLinkDetector.TryDetect(request.Url);
         if (detected == null || detected.Platform != request.Gallery) throw new InvalidDataException("请重新解析原链接。");
         var proxy = GalleryPlatformMeta.UsesConfiguredProxy(detected.Platform) && YtProxyEnabledBox.IsChecked == true;
+        string? cookieHeader = null;
+        if (detected.Platform != GalleryPlatform.Douyin &&
+            !GalleryPlatformMeta.UsesConfiguredProxy(detected.Platform) &&
+            _envStatus.HasWebView2)
+        {
+            cookieHeader = await _douyinService.GetCookieHeaderForUrlAsync(HiddenWebView, detected.Url, QueueToken);
+        }
         var result = detected.Platform == GalleryPlatform.Douyin
             ? await _douyinService.ParseAsync(HiddenWebView, request.Url, QueueToken)
-            : await _multiPlatformService.ParseAsync(detected, proxy, YtProxyAddressBox.Text.Trim(), QueueToken);
+            : await _multiPlatformService.ParseAsync(detected, proxy, YtProxyAddressBox.Text.Trim(), QueueToken,
+                ffmpegPath: _envStatus.FfmpegPath,
+                previewCacheDir: _douyinService.PreviewCacheDir,
+                cookieHeader: cookieHeader);
         if (result.WorkId != request.WorkId || result.Platform != request.Gallery)
             throw new InvalidDataException("作品已变更，请重新解析。");
 
@@ -1277,9 +1703,32 @@ public partial class MainWindow : Window
                 {
                     job.State = DownloadTaskState.Failed;
                     job.ErrorMessage = XiaoPang.Core.Logging.LogSanitizer.SanitizeLine(ex.Message);
-                    job.StatusText = DownloadFeedback.Describe(ex);
+                    var jobUsesProxy = job.Request.Gallery is null
+                        ? YtProxyEnabledBox.IsChecked == true
+                        : GalleryPlatformMeta.UsesConfiguredProxy(job.Request.Gallery.Value) && YtProxyEnabledBox.IsChecked == true;
+                    var advice = DownloadFeedback.Advise(ex, new DownloadFeedbackContext(
+                        UsesProxy: jobUsesProxy,
+                        CanRetry: job.CanRetry,
+                        CanReparse: !string.IsNullOrWhiteSpace(job.Request.Url)));
+                    job.StatusText = advice.Message;
                     _logger.Error("QUEUE", $"任务「{job.Title}」失败：{ex.Message}");
-                    ShowFailure(ex);
+                    var failedJob = job;
+                    ShowFailure(
+                        ex,
+                        new DownloadFeedbackContext(
+                            UsesProxy: jobUsesProxy,
+                            CanRetry: failedJob.CanRetry,
+                            CanReparse: !string.IsNullOrWhiteSpace(failedJob.Request.Url)),
+                        onRetry: () =>
+                        {
+                            if (failedJob.State == DownloadTaskState.Failed && _queueJobs.Contains(failedJob))
+                                EnqueueDownloadJob(failedJob);
+                        },
+                        onReparse: () =>
+                        {
+                            if (!_isBusy && !string.IsNullOrWhiteSpace(failedJob.Request.Url))
+                                _ = StartParseInputAsync(failedJob.Request.Url);
+                        });
                 }
                 finally
                 {
@@ -1659,6 +2108,43 @@ public partial class MainWindow : Window
         UpdateMotionTimeDisplay();
     }
 
+    private async void OnExportMotionGifClick(object sender, RoutedEventArgs e)
+    {
+        if (DouyinPagesList.SelectedItem is not DouyinPageItem page || !page.HasMotion || !page.HasLocalMotion || string.IsNullOrWhiteSpace(page.LocalMotionFile))
+        {
+            ShowToast("warn", "当前页暂无可导出的本地动图。", null);
+            return;
+        }
+
+        if (_envStatus.FfmpegPath is null)
+        {
+            ShowToast("warn", "导出 GIF 需要 FFmpeg，请在设置中检查下载工具。", null,
+                "检查工具", () => SettingsOverlay.Visibility = Visibility.Visible);
+            return;
+        }
+
+        ExportMotionGifButton.IsEnabled = false;
+        var prevContent = ExportMotionGifButton.Content;
+        ExportMotionGifButton.Content = "导出中…";
+        try
+        {
+            var outDir = Path.Combine(_saveRootDir, "gif");
+            var desiredName = GifExportPlanner.SuggestGifFileName(_currentDouyinResult?.Title, page.PageIndex);
+            var saved = await _gifExportService.ExportToGifAsync(
+                page.LocalMotionFile, outDir, desiredName, _envStatus.FfmpegPath, new GifExportOptions());
+            ShowToast("success", $"已导出 GIF：{Path.GetFileName(saved)}", outDir);
+        }
+        catch (Exception ex)
+        {
+            ShowFailure(ex, new DownloadFeedbackContext(UsesProxy: false, CanRetry: false, CanReparse: false));
+        }
+        finally
+        {
+            ExportMotionGifButton.Content = prevContent;
+            ExportMotionGifButton.IsEnabled = true;
+        }
+    }
+
     private void OnMotionSliderDragStarted(object sender, MouseButtonEventArgs e) => _isSeekingMotion = true;
 
     private void OnMotionSliderDragCompleted(object sender, MouseButtonEventArgs e)
@@ -1700,6 +2186,8 @@ public partial class MainWindow : Window
 
     private void OnWindowClosed(object? sender, EventArgs e)
     {
+        _lanReceiver.Dispose();
+        StopVideoPreview();
         CancelGalleryPreviewTasks();
         _motionTimer.Stop();
         MotionMediaPlayer.Stop();
@@ -1708,6 +2196,7 @@ public partial class MainWindow : Window
 
     private async void OnWindowPreviewKeyDown(object sender, KeyEventArgs e)
     {
+        if (HandlePreviewKey(e)) { e.Handled = true; return; }
         if (e.Key == Key.Escape)
         {
             if (QueueOverlay.Visibility == Visibility.Visible)
@@ -1808,6 +2297,21 @@ public partial class MainWindow : Window
         _settings.YtDlpProxyAddress = YtProxyAddressBox.Text.Trim();
         _settings.MotionMuted = MotionMuteBox.IsChecked == true;
         _settings.PreferredMotionViewMode = _requestedViewMode.ToString();
+        _settings.YtDlpUpdateChannel = YtDlpUpdateChannelCombo.SelectedIndex == 1
+            ? nameof(YtDlpUpdateChannel.Nightly)
+            : nameof(YtDlpUpdateChannel.Stable);
+        _settings.SaveArchiveMode = ArchiveModeCombo.SelectedIndex switch
+        {
+            1 => nameof(SaveArchiveMode.ByPlatform),
+            2 => nameof(SaveArchiveMode.ByPlatformAndAuthor),
+            3 => nameof(SaveArchiveMode.ByDateAndTitle),
+            _ => nameof(SaveArchiveMode.Flat)
+        };
+        _settings.LanReceiverEnabled = LanReceiverToggle.IsChecked == true;
+        if (int.TryParse(LanPortBox.Text.Trim(), out var parsedPort) && parsedPort is > 1024 and <= 65535)
+        {
+            _settings.LanReceiverPort = parsedPort;
+        }
 
         if (includeWindowBounds)
         {
@@ -1834,7 +2338,301 @@ public partial class MainWindow : Window
     private void OnOpenSettingsClick(object sender, RoutedEventArgs e)
     {
         ShortcutStatusText.Text = string.Empty;
+        UpdateProtocolRegistrationUi();
+        UpdateLanReceiverUi();
         SettingsOverlay.Visibility = Visibility.Visible;
+        _ = RefreshYtDlpVersionAsync();
+    }
+
+    private void OnArchiveModeChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_isInitializing) return;
+        SaveSettingsFromCurrentUi(includeWindowBounds: false);
+    }
+
+    private void OnOpenSiteLoginClick(object sender, RoutedEventArgs e)
+    {
+        if (!_envStatus.HasWebView2)
+        {
+            ShowToast("warn", _envStatus.WebView2VersionOrHint, null);
+            return;
+        }
+
+        var loginWin = new SiteLoginWindow(_douyinService) { Owner = this };
+        loginWin.ShowDialog();
+    }
+
+    private void UpdateProtocolRegistrationUi()
+    {
+        var registered = ProtocolRegistrar.IsRegistered();
+        RegisterProtocolButton.Content = registered ? "已注册 · 取消协议" : "注册 xiaopang:// 协议";
+        ProtocolStatusText.Text = registered
+            ? "已注册当前用户 xiaopang:// 协议，搭配油猴脚本即可在浏览器一键发送链接。"
+            : "注册当前用户协议（无需管理员权限）后，可在浏览器点一键按钮直接唤起小庞。";
+    }
+
+    private void OnToggleProtocolRegistrationClick(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            if (ProtocolRegistrar.IsRegistered())
+            {
+                ProtocolRegistrar.Unregister();
+            }
+            else
+            {
+                ProtocolRegistrar.RegisterCurrentExecutable();
+            }
+            UpdateProtocolRegistrationUi();
+        }
+        catch (Exception ex)
+        {
+            ProtocolStatusText.Text = $"操作失败：{ex.Message}";
+        }
+    }
+
+    private void OnExportUserscriptClick(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var scriptDir = Path.Combine(_saveRootDir, "scripts");
+            Directory.CreateDirectory(scriptDir);
+            var scriptPath = Path.Combine(scriptDir, "xiaopang-send-to-desktop.user.js");
+            File.WriteAllText(scriptPath, XiaoPangUriProtocol.BuildUserscript(), new System.Text.UTF8Encoding(false));
+            ProtocolStatusText.Text = $"已导出油猴脚本：{scriptPath}（拖进 Tampermonkey / Violentmonkey 即可安装）";
+            ShowToast("success", "已导出油猴一键送链脚本", scriptDir);
+        }
+        catch (Exception ex)
+        {
+            ProtocolStatusText.Text = $"导出失败：{ex.Message}";
+        }
+    }
+
+    private void SyncLanReceiverWithSettings()
+    {
+        if (_settings.LanReceiverEnabled)
+        {
+            var port = _settings.LanReceiverPort is > 1024 and <= 65535
+                ? _settings.LanReceiverPort
+                : LanLinkReceiverLogic.DefaultPort;
+            try
+            {
+                _lanReceiver.Start(port);
+            }
+            catch (Exception ex)
+            {
+                _logger.Warn("LAN", $"启动局域网收链服务失败：{ex.Message}");
+                _settings.LanReceiverEnabled = false;
+                var prev = _isInitializing;
+                _isInitializing = true;
+                LanReceiverToggle.IsChecked = false;
+                _isInitializing = prev;
+                LanStatusText.Text = $"启动失败（端口 {port} 可能被占用）：{ex.Message}";
+                return;
+            }
+        }
+        else
+        {
+            _lanReceiver.Stop();
+        }
+        UpdateLanReceiverUi();
+    }
+
+    private void UpdateLanReceiverUi()
+    {
+        var running = _lanReceiver.IsRunning;
+        LanCopyUrlButton.IsEnabled = running;
+        LanRotateTokenButton.IsEnabled = running;
+        LanPortBox.IsEnabled = !running;
+        if (!running)
+        {
+            LanStatusText.Text = "默认关闭；开启后仅在同一局域网凭随机配对口令接收手机浏览器发来的链接。";
+            LanQrBorder.Visibility = Visibility.Collapsed;
+            LanQrImage.Source = null;
+            return;
+        }
+
+        var ips = LanLinkReceiverService.GetLocalLanIpv4Addresses();
+        var primaryIp = ips.FirstOrDefault() ?? "127.0.0.1";
+        var fullUrl = LanLinkReceiverLogic.FormatLanAddress(primaryIp, _lanReceiver.ListeningPort, _lanReceiver.PairingToken);
+        var maskedToken = _lanReceiver.PairingToken.Length >= 6 ? _lanReceiver.PairingToken[..6] + "…" : "***";
+        LanStatusText.Text = $"监听中：http://{primaryIp}:{_lanReceiver.ListeningPort}/?token={maskedToken}（扫码或点「复制手机入口」）";
+
+        try
+        {
+            LanQrImage.Source = RenderQrBitmap(fullUrl);
+            LanQrBorder.Visibility = Visibility.Visible;
+        }
+        catch (Exception ex)
+        {
+            _logger.Warn("LAN/QR", $"生成配对二维码失败：{ex.Message}");
+            LanQrBorder.Visibility = Visibility.Collapsed;
+            LanQrImage.Source = null;
+        }
+    }
+
+    private static BitmapSource RenderQrBitmap(string text, int scale = 4, int quietZoneModules = 4)
+    {
+        var modules = MiniQrCodeGenerator.Encode(text);
+        int size = modules.GetLength(0);
+        int totalModules = size + quietZoneModules * 2;
+        int pixelSize = totalModules * scale;
+        var pixels = new byte[pixelSize * pixelSize * 4];
+
+        for (int i = 0; i < pixels.Length; i += 4)
+        {
+            pixels[i] = 255;     // B
+            pixels[i + 1] = 255; // G
+            pixels[i + 2] = 255; // R
+            pixels[i + 3] = 255; // A
+        }
+
+        for (int r = 0; r < size; r++)
+        {
+            for (int c = 0; c < size; c++)
+            {
+                if (!modules[r, c]) continue;
+                int py0 = (r + quietZoneModules) * scale;
+                int px0 = (c + quietZoneModules) * scale;
+                for (int dy = 0; dy < scale; dy++)
+                {
+                    int rowOffset = (py0 + dy) * pixelSize * 4;
+                    for (int dx = 0; dx < scale; dx++)
+                    {
+                        int idx = rowOffset + (px0 + dx) * 4;
+                        pixels[idx] = 42;      // B (#0F172A)
+                        pixels[idx + 1] = 23;  // G
+                        pixels[idx + 2] = 15;  // R
+                        pixels[idx + 3] = 255; // A
+                    }
+                }
+            }
+        }
+
+        var wb = new WriteableBitmap(pixelSize, pixelSize, 96, 96, PixelFormats.Bgra32, null);
+        wb.WritePixels(new Int32Rect(0, 0, pixelSize, pixelSize), pixels, pixelSize * 4, 0);
+        wb.Freeze();
+        return wb;
+    }
+
+    private void OnLanReceiverToggleChanged(object sender, RoutedEventArgs e)
+    {
+        if (_isInitializing) return;
+        SaveSettingsFromCurrentUi(includeWindowBounds: false);
+        SyncLanReceiverWithSettings();
+    }
+
+    private void OnCopyLanUrlClick(object sender, RoutedEventArgs e)
+    {
+        if (!_lanReceiver.IsRunning) return;
+        var ip = LanLinkReceiverService.GetLocalLanIpv4Addresses().FirstOrDefault() ?? "127.0.0.1";
+        var fullUrl = LanLinkReceiverLogic.FormatLanAddress(ip, _lanReceiver.ListeningPort, _lanReceiver.PairingToken);
+        Clipboard.SetText(fullUrl);
+        LanStatusText.Text = $"已复制完整手机入口链接到剪贴板（{ip}:{_lanReceiver.ListeningPort}）。";
+    }
+
+    private void OnRotateLanTokenClick(object sender, RoutedEventArgs e)
+    {
+        if (!_lanReceiver.IsRunning) return;
+        _lanReceiver.RotateToken();
+        UpdateLanReceiverUi();
+        LanStatusText.Text += "（口令已刷新，旧入口失效）";
+    }
+
+    private void OnPickCookiesFileClick(object sender, RoutedEventArgs e)
+    {
+        var dialog = new OpenFileDialog
+        {
+            Title = "选择 Netscape 格式 cookies.txt",
+            Filter = "Cookies 文本 (*.txt)|*.txt|所有文件 (*.*)|*.*",
+            CheckFileExists = true
+        };
+        if (dialog.ShowDialog(this) != true) return;
+
+        if (!ClipRangeParser.ValidateCookiesFile(dialog.FileName, out var error))
+        {
+            CookiesStatusText.Text = error ?? "Cookies 文件无效。";
+            CookiesStatusText.Foreground = new SolidColorBrush(Color.FromRgb(0xDC, 0x26, 0x26));
+            return;
+        }
+
+        _settings.YtDlpCookiesFilePath = dialog.FileName;
+        UpdateCookiesStatusUi();
+        SaveSettingsFromCurrentUi(includeWindowBounds: false);
+    }
+
+    private void OnClearCookiesFileClick(object sender, RoutedEventArgs e)
+    {
+        _settings.YtDlpCookiesFilePath = null;
+        UpdateCookiesStatusUi();
+        SaveSettingsFromCurrentUi(includeWindowBounds: false);
+    }
+
+    private void OnYtDlpChannelChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_isInitializing) return;
+        SaveSettingsFromCurrentUi(includeWindowBounds: false);
+    }
+
+    private async void OnUpdateYtDlpClick(object sender, RoutedEventArgs e)
+    {
+        if (_isUpdatingYtDlp) return;
+        _isUpdatingYtDlp = true;
+        UpdateYtDlpButton.IsEnabled = false;
+        RevertYtDlpButton.IsEnabled = false;
+        try
+        {
+            var channel = YtDlpUpdateChannelCombo.SelectedIndex == 1
+                ? YtDlpUpdateChannel.Nightly
+                : YtDlpUpdateChannel.Stable;
+            var useProxy = YtProxyEnabledBox.IsChecked == true;
+            var result = await _ytDlpUpdater.CheckAndUpdateAsync(
+                channel,
+                _installedYtDlpVersion,
+                useProxy,
+                YtProxyAddressBox.Text.Trim(),
+                UserDataToolsDir,
+                msg => Dispatcher.Invoke(() => YtDlpUpdateStatusText.Text = msg));
+
+            YtDlpUpdateStatusText.Text = result.Message;
+            YtDlpUpdateStatusText.Foreground = new SolidColorBrush(Color.FromRgb(0x15, 0x80, 0x3D));
+            if (result.Updated)
+            {
+                _installedYtDlpVersion = result.Version;
+                RefreshEnvironmentStatus();
+                await RefreshYtDlpVersionAsync();
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.Warn("UPDATER", ex.Message);
+            YtDlpUpdateStatusText.Text = $"更新失败：{ex.Message}";
+            YtDlpUpdateStatusText.Foreground = new SolidColorBrush(Color.FromRgb(0xDC, 0x26, 0x26));
+        }
+        finally
+        {
+            UpdateYtDlpButton.IsEnabled = true;
+            RevertYtDlpButton.IsEnabled = true;
+            _isUpdatingYtDlp = false;
+        }
+    }
+
+    private async void OnRevertYtDlpClick(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var removed = YtDlpUpdaterService.RevertUserUpdatedBinary(UserDataToolsDir);
+            _installedYtDlpVersion = null;
+            RefreshEnvironmentStatus();
+            await RefreshYtDlpVersionAsync();
+            YtDlpUpdateStatusText.Text = removed ? "已恢复使用内置 yt-dlp。" : "当前未使用用户更新版。";
+            YtDlpUpdateStatusText.Foreground = new SolidColorBrush(Color.FromRgb(0x64, 0x74, 0x8B));
+        }
+        catch (Exception ex)
+        {
+            YtDlpUpdateStatusText.Text = $"恢复失败：{ex.Message}";
+            YtDlpUpdateStatusText.Foreground = new SolidColorBrush(Color.FromRgb(0xDC, 0x26, 0x26));
+        }
     }
 
     private void OnCloseSettingsClick(object sender, RoutedEventArgs e)
@@ -2136,22 +2934,88 @@ public partial class MainWindow : Window
     {
         var act = _pendingToastAction;
         _pendingToastAction = null;
+        _pendingSecondaryToastAction = null;
         ToastActionButton.Visibility = Visibility.Collapsed;
+        ToastSecondaryActionButton.Visibility = Visibility.Collapsed;
         act?.Invoke();
+    }
+
+    private void OnToastSecondaryActionClick(object sender, RoutedEventArgs e)
+    {
+        var act = _pendingSecondaryToastAction;
+        _pendingToastAction = null;
+        _pendingSecondaryToastAction = null;
+        ToastActionButton.Visibility = Visibility.Collapsed;
+        ToastSecondaryActionButton.Visibility = Visibility.Collapsed;
+        act?.Invoke();
+    }
+
+    private void OnToastDetailsClick(object sender, RoutedEventArgs e)
+    {
+        if (string.IsNullOrWhiteSpace(_pendingToastDetail)) return;
+        MessageBox.Show(this, _pendingToastDetail, "错误详情", MessageBoxButton.OK, MessageBoxImage.Information);
     }
 
     private void OnDismissToastClick(object sender, RoutedEventArgs e)
     {
         _pendingToastAction = null;
+        _pendingSecondaryToastAction = null;
+        _pendingToastDetail = null;
         ToastActionButton.Visibility = Visibility.Collapsed;
+        ToastSecondaryActionButton.Visibility = Visibility.Collapsed;
+        ToastDetailsButton.Visibility = Visibility.Collapsed;
         ResultToastBar.Visibility = Visibility.Collapsed;
     }
 
-    private void ShowFailure(Exception error)
+    private void OpenSettingsAndFocusProxy()
     {
-        var detail = XiaoPang.Core.Logging.LogSanitizer.SanitizeLine(error.Message);
-        ShowToast("error", DownloadFeedback.Describe(error), null, "查看详情",
-            () => MessageBox.Show(this, detail, "错误详情", MessageBoxButton.OK, MessageBoxImage.Information));
+        ShortcutStatusText.Text = string.Empty;
+        SettingsOverlay.Visibility = Visibility.Visible;
+        YtProxyAddressBox.Focus();
+        YtProxyAddressBox.SelectAll();
+    }
+
+    private void ShowFailure(Exception error) =>
+        ShowFailure(error, new DownloadFeedbackContext(UsesProxy: false, CanRetry: false, CanReparse: false));
+
+    private void ShowFailure(
+        Exception error,
+        DownloadFeedbackContext context,
+        Action? onRetry = null,
+        Action? onReparse = null)
+    {
+        var advice = DownloadFeedback.Advise(error, context);
+        Action? action = advice.PrimaryAction switch
+        {
+            DownloadFailureActionKind.Retry when onRetry is not null => onRetry,
+            DownloadFailureActionKind.Reparse when onReparse is not null => onReparse,
+            DownloadFailureActionKind.CheckProxy when context.UsesProxy => OpenSettingsAndFocusProxy,
+            DownloadFailureActionKind.OpenSettings => () =>
+            {
+                ShortcutStatusText.Text = string.Empty;
+                SettingsOverlay.Visibility = Visibility.Visible;
+            },
+            DownloadFailureActionKind.ChangeSaveDirectory => () => OnPickSaveDirClick(this, new RoutedEventArgs()),
+            DownloadFailureActionKind.ViewDetails => () =>
+                MessageBox.Show(this, advice.SafeDetail, "错误详情", MessageBoxButton.OK, MessageBoxImage.Information),
+            _ => () => MessageBox.Show(this, advice.SafeDetail, "错误详情", MessageBoxButton.OK, MessageBoxImage.Information)
+        };
+
+        var primaryLabel = advice.PrimaryAction switch
+        {
+            DownloadFailureActionKind.Retry when onRetry is null => "查看详情",
+            DownloadFailureActionKind.Reparse when onReparse is null => "查看详情",
+            _ => advice.PrimaryActionLabel
+        };
+        var showSeparateDetail = advice.ShowDetailsAction && primaryLabel != "查看详情";
+
+        ShowToast(
+            "error",
+            advice.Message,
+            null,
+            primaryLabel,
+            action,
+            showSeparateDetail ? advice.SafeDetail : null);
     }
 
     private void ShowToast(
@@ -2159,7 +3023,10 @@ public partial class MainWindow : Window
         string message,
         string? outputDir,
         string? actionLabel = null,
-        Action? actionCallback = null)
+        Action? actionCallback = null,
+        string? detailText = null,
+        string? secondaryActionLabel = null,
+        Action? secondaryActionCallback = null)
     {
         BottomStatusText.Text = message;
 
@@ -2173,6 +3040,22 @@ public partial class MainWindow : Window
         {
             ToastActionButton.Visibility = Visibility.Collapsed;
         }
+
+        _pendingSecondaryToastAction = secondaryActionCallback;
+        if (!string.IsNullOrWhiteSpace(secondaryActionLabel) && secondaryActionCallback is not null)
+        {
+            ToastSecondaryActionButton.Content = secondaryActionLabel;
+            ToastSecondaryActionButton.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            ToastSecondaryActionButton.Visibility = Visibility.Collapsed;
+        }
+
+        _pendingToastDetail = detailText;
+        ToastDetailsButton.Visibility = !string.IsNullOrWhiteSpace(detailText)
+            ? Visibility.Visible
+            : Visibility.Collapsed;
 
         if (!string.IsNullOrWhiteSpace(outputDir))
         {
@@ -2191,6 +3074,13 @@ public partial class MainWindow : Window
                 ResultToastBar.BorderBrush = new SolidColorBrush((Color)ColorConverter.ConvertFromString("#86EFAC"));
                 BottomStatusDot.Fill = new SolidColorBrush((Color)ColorConverter.ConvertFromString("#16A34A"));
                 BottomStatusText.Foreground = new SolidColorBrush((Color)ColorConverter.ConvertFromString("#166534"));
+                break;
+
+            case "info":
+                ResultToastBar.Background = new SolidColorBrush((Color)ColorConverter.ConvertFromString("#EFF6FF"));
+                ResultToastBar.BorderBrush = new SolidColorBrush((Color)ColorConverter.ConvertFromString("#93C5FD"));
+                BottomStatusDot.Fill = new SolidColorBrush((Color)ColorConverter.ConvertFromString("#2563EB"));
+                BottomStatusText.Foreground = new SolidColorBrush((Color)ColorConverter.ConvertFromString("#1E40AF"));
                 break;
 
             case "warn":
@@ -2228,6 +3118,7 @@ public partial class MainWindow : Window
         ReParseButton.IsEnabled = !busy;
         ClipboardParseButton.IsEnabled = !busy;
         UpdateSelectionAndSaveButtons();
+        if (_pageState == AppPageState.VideoResult) UpdateVideoDownloadActions();
         Title = !string.IsNullOrEmpty(statusTitle)
             ? $"小庞下载器 — {statusTitle}"
             : "小庞下载器";
@@ -2307,6 +3198,7 @@ public partial class MainWindow : Window
                 if (info is not null && info.Formats.Count > 0)
                 {
                     var chosen = _recommendedYtFormat ?? info.Formats[0];
+                    var (jsArg, cookiesFile) = GetActiveYtDlpExtras();
                     var downloaded = await _ytDlpService.DownloadFormatAsync(
                         ytdlpUrl,
                         chosen,
@@ -2315,7 +3207,11 @@ public partial class MainWindow : Window
                         YtProxyAddressBox.Text,
                         _envStatus.YtDlpPath,
                         _envStatus.FfmpegPath,
-                        line => Dispatcher.Invoke(() => YtProgressText.Text = line));
+                        line => Dispatcher.Invoke(() => YtProgressText.Text = line),
+                        playlistIndex: info.PlaylistIndex,
+                        expectedId: info.Id,
+                        jsRuntimeArg: jsArg,
+                        cookiesFilePath: cookiesFile);
 
                     ytdlpReport = new
                     {

@@ -4,12 +4,25 @@
 
 ## 目录结构
 
-- **[desktop/](desktop/)** — Windows x64 桌面端（`v0.4.0`，C# / .NET 8 / WPF / WebView2）
-  - **极简轻量布局**：首页突出粘贴入口与剪贴板新链接轻提示；结果页以最大面积展示画廊/对比预览舞台，含实况动图支持「并排对比 / 仅看动图 / 仅看静图」与进度控制；普通视频默认自动推荐画质一键下载。
-  - **多平台与大图集加固**：支持 **抖音（WebView2 直连解析）**、**小红书 / 微博 / 快手 / Pixiv 图文** 及 **公开视频（yt-dlp 走可配置本机代理）**；30+ 页大图集采用列表虚拟化、`160px` 缩略图、并发限流与主舞台高清图 LRU 缓存控制内存占用。
-  - **轻量队列、历史防重与持久化**：后台顺序队列（`↓ 记录`）、最近 200 条脱敏历史记录、链接收藏夹、崩溃/重启未完成任务恢复、扩展名保留重名策略（`文件 (1).ext`）、本地文件防重与一键重下；保存目录、代理地址、静音/视图偏好与窗口尺寸持久化至 `data/settings.json`（支持 `XIAOPANG_DATA_DIR` 环境变量覆盖）。
-- **[android/](android/)** — Android 客户端（`v1.9.1.31`，Kotlin / Jetpack）
-  - 集成云析（`yunx`）国内多平台图文/实况解析（含 SSR/Hook 优选选图、动态照片合成）、拾流 `yt-dlp` 多结果卡片列表、链接收藏夹、统一重名保留扩展名命名（MediaStore / SAF / `yt-dlp`）、蓝奏云加密文件夹与挑战回退加固、SponsorBlock 仅网络故障单次降级、R8/并发与横屏自适应修复、API 24+ 多密度小庞与主题变体图标支持。
+- **[desktop/](desktop/)** — Windows x64 桌面端（`v0.5.0`，C# / .NET 8 / WPF / WebView2）
+  - **极简轻量布局与视频分段预览**：首页突出粘贴入口、拖入文本/链接与剪贴板轻提示；结果页以最大面积展示画廊/对比预览舞台，含实况动图支持「并排对比 / 仅看动图 / 仅看静图」与一键导出高画质 GIF；公开视频支持自动推荐画质、多视频勾选批量下载、长分轨 25s 分段预览、片段时段截取（`--download-sections`）及当前片段另存为 GIF。
+  - **多平台图文、X 纯图回退与 Pixiv 动图**：支持 **抖音（WebView2 直连）**、**小红书 / 微博 / 快手**、**Pixiv（含 Ugoira 动图 FFmpeg 合成 MP4）**、**X / Twitter 视频/GIF 及纯图帖高清原图自动回退**、以及 **公开视频（`yt-dlp` 走可配置本机代理）**；30+ 页大图集采用列表虚拟化与主舞台 LRU 内存控制。
+  - **引擎保鲜、登录态与高效送链**：自动探测 JS 运行时（`Deno / Node.js / QuickJS`）并透传 `--js-runtimes` 适配新版 YouTube；内置官方 `SHA2-256SUMS` 校验的 `yt-dlp` 一键更新与内置回退；可选导入 Netscape `cookies.txt` 与独立 WebView2 站点登录窗口（随时一键清除）；支持注册当前用户 `xiaopang://` 协议 + 导出油猴送链脚本、局域网手机浏览器配对投送、以及预设目录归档模板（平铺 / 按平台 / 按平台与作者 / 按月份）。
+  - **轻量队列、历史防重与持久化**：后台顺序队列（`↓ 记录`）、最近 200 条脱敏历史、链接收藏夹（多链接粘贴/拖入 `.txt` 一键批量入队或存为收藏）、崩溃/重启未完成任务恢复、扩展名保留重名策略（`文件 (1).ext`）；设置持久化至 `data/settings.json`（支持 `XIAOPANG_DATA_DIR` 覆盖）。
+- **[android/](android/)** — Android 客户端（`v1.9.1.32`，Kotlin / Jetpack）
+  - 集成云析（`yunx`）国内多平台图文/实况解析（含 SSR/Hook 优选选图、动态照片合成）、拾流 `yt-dlp` 多结果卡片列表与全屏滑页预览（直复用已解析格式零二次回源、GIF 自动循环与安全头白名单、动图卡片一键「存为 GIF」）、X 纯图帖高清原图自动回退（FxTwitter / VxTwitter）、局域网一键「发送到电脑小庞」、链接收藏夹、统一重名保留扩展名命名（MediaStore / SAF / `yt-dlp`）、蓝奏云加密文件夹与挑战回退加固、SponsorBlock 仅网络故障单次降级、R8/并发与横屏自适应修复、API 24+ 多密度小庞与主题变体图标支持。
+
+## 平台能力矩阵
+
+| 平台 / 能力 | Windows 桌面端（`desktop/`） | Android 客户端（`android/`） | 默认网络路径 |
+| :--- | :---: | :---: | :--- |
+| 抖音图文 / 实况动图 | ✅ WebView2 预览对比 + 导出 GIF | ✅ 无头 WebView + Motion Photo 合成 | 直连 |
+| 小红书 / 微博 / 快手图文与实况 | ✅ 预览 + 批量勾选保存 | ✅ 云析多平台解析 | 直连 |
+| Pixiv 插画 / 漫画 / 动图 Ugoira | ✅ 原图 + Ugoira FFmpeg 合成 MP4/GIF | ✅ 云析原图下载 | 可配本机代理 |
+| X / Twitter 视频 / GIF / 纯图帖 | ✅ 视频/多 GIF 预览 + 纯图原图回退 | ✅ 多结果卡片（含存为 GIF）+ 零回源预览 + 纯图原图回退 | 可配本机代理 |
+| YouTube / B站 / `yt-dlp` 站点 | ✅ 分段预览 + 片段截取 + JS 运行时 | ✅ 卡片列表 + 选画质 + SponsorBlock 降级 | 可配本机代理 |
+| 蓝奏云 / UC / 夸克公开分享 | — | ✅ 云析网盘目录浏览与下载 | 直连 |
+| 快捷送链与防过期 | ✅ `xiaopang://` 油猴脚本 / 局域网二维码收链 / `yt-dlp` 自更新 | ✅ 系统分享菜单 / 原生「发送到电脑小庞」/ 引擎管理 | 本机 / 按需代理 |
 
 ## 下载与运行（Windows 绿色便携包）
 
@@ -26,7 +39,7 @@
 - **前置环境**：**.NET 8 SDK**（若安装于 `%USERPROFILE%\.dotnet` 而未加入全局 `PATH`，需在当前终端先设置 `$env:DOTNET_ROOT="$env:USERPROFILE\.dotnet"; $env:PATH="$env:DOTNET_ROOT;$env:PATH"`；`package-portable.ps1` 已内建自动探测 `%USERPROFILE%\.dotnet` 能力）。
 - **外部工具准备（不提交大二进制到仓库）**：
   - `desktop/tools/` 中的大体积二进制已由 `.gitignore` 忽略，首次打包前请运行可信校验下载脚本获取固定版本与全部许可证文本，并校验 SHA-256：
-    - `yt-dlp.exe` `2026.12.06`（源码为 **Unlicense**；PyInstaller 独立 `.exe` 含 GPLv3+ 等第三方组件，组合作品为 **GPL-3.0-or-later / GPLv3+**，来源：`yt-dlp/yt-dlp` GitHub Release）
+    - `yt-dlp.exe` `2026.12.12`（源码为 **Unlicense**；PyInstaller 独立 `.exe` 含 GPLv3+ 等第三方组件，组合作品为 **GPL-3.0-or-later / GPLv3+**，来源：`yt-dlp/yt-dlp` GitHub Release）
     - `ffmpeg.exe` & `ffprobe.exe` `9.1-essentials_build`（**GPL-3.0-or-later**，来源：`GyanD/codexffmpeg` GitHub Release）
   - 运行时直接启动已发布 `.exe` 时，也支持从系统 `PATH` 查找 `yt-dlp.exe` 与 `ffmpeg.exe`；生成便携压缩包时会强制校验三者 SHA-256，并将 `LICENSE`、`README.md`、`NOTICE.md` 与 `tools/{yt-dlp-LICENSE.txt,yt-dlp-THIRD_PARTY_LICENSES.txt,GPL-3.0.txt,ffmpeg-LICENSE.txt}` 一并打包（缺失或校验失败直接中止）。
 

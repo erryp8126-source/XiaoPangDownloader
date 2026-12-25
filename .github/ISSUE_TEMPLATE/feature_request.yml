@@ -1,0 +1,27 @@
+name: 功能建议（Feature Request）
+description: 提议新平台支持、交互优化或双端增强功能
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: dropdown
+    id: target
+    attributes:
+      label: 目标端
+      options:
+        - Windows 桌面端
+        - Android 客户端
+        - 双端通用
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: 你想解决什么使用场景？
+      placeholder: 描述日常下载/预览中遇到的具体不便或需求……
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 期望的交互或方案（可选）
+      placeholder: 如果有参考的开源项目或具体设计思路，欢迎补充。

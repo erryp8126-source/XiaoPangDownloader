@@ -1,0 +1,134 @@
+<?xml version="1.0" encoding="utf-8"?>
+<androidx.constraintlayout.widget.ConstraintLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:id="@+id/multi_preview_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/studio_result_background"
+    android:theme="@style/StudioTheme">
+
+    <LinearLayout
+        android:id="@+id/multi_preview_top_bar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingHorizontal="@dimen/studio_token_space_md"
+        android:paddingVertical="@dimen/studio_token_space_xs"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintTop_toTopOf="parent">
+
+        <ImageButton
+            android:id="@+id/multi_preview_close"
+            style="@style/StudioHomeIconButton"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:contentDescription="@string/studio_multi_preview_close"
+            android:src="@drawable/ic_back"
+            app:tint="@color/studio_result_ink" />
+
+        <TextView
+            android:id="@+id/multi_preview_counter"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginHorizontal="@dimen/studio_token_space_sm"
+            android:layout_weight="1"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:textColor="@color/studio_result_ink"
+            android:textSize="@dimen/studio_token_body"
+            android:textStyle="bold"
+            tools:text="第 2 / 4 项" />
+
+        <com.google.android.material.checkbox.MaterialCheckBox
+            android:id="@+id/multi_preview_select_check"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:minHeight="48dp"
+            android:minWidth="48dp"
+            android:text="@string/studio_multi_preview_select"
+            android:textColor="@color/studio_result_ink"
+            android:textSize="@dimen/studio_token_label" />
+    </LinearLayout>
+
+    <androidx.viewpager2.widget.ViewPager2
+        android:id="@+id/multi_preview_pager"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        app:layout_constraintBottom_toTopOf="@id/multi_preview_bottom_bar"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintTop_toBottomOf="@id/multi_preview_top_bar" />
+
+    <LinearLayout
+        android:id="@+id/multi_preview_bottom_bar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="@color/studio_result_surface"
+        android:orientation="vertical"
+        android:paddingHorizontal="@dimen/studio_token_space_md"
+        android:paddingVertical="@dimen/studio_token_space_sm"
+        app:layout_constraintBottom_toBottomOf="parent"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toStartOf="parent">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/multi_preview_loop_toggle"
+                style="@style/Widget.Material3.Button.TextButton"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:minHeight="48dp"
+                android:text="@string/studio_preview_loop_off"
+                android:textColor="@color/studio_result_muted" />
+
+            <View
+                android:layout_width="0dp"
+                android:layout_height="0dp"
+                android:layout_weight="1" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/multi_preview_options_btn"
+                style="@style/Widget.Material3.Button.TextButton"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:minHeight="48dp"
+                android:text="@string/studio_multi_more_formats"
+                android:textColor="@color/studio_result_muted" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/multi_preview_download_current"
+                style="@style/StudioSecondary"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginEnd="@dimen/studio_token_space_sm"
+                android:minHeight="48dp"
+                android:text="@string/studio_multi_preview_download_current"
+                android:textSize="@dimen/studio_token_label" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/multi_preview_download_batch"
+                style="@style/StudioPrimary"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:minHeight="48dp"
+                android:text="@string/studio_multi_download_all"
+                android:textSize="@dimen/studio_token_label" />
+        </LinearLayout>
+    </LinearLayout>
+</androidx.constraintlayout.widget.ConstraintLayout>

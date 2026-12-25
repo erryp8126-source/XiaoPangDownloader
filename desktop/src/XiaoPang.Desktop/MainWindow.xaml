@@ -32,7 +32,7 @@
                       VerticalAlignment="Top"/>
 
         <!-- 0. 极简顶栏（无标签页、无四联技术状态条） -->
-        <Grid Grid.Row="0" Margin="18,12,18,4">
+        <Grid x:Name="StudioTopBar" Grid.Row="0" Margin="18,12,18,4">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto"/>
                 <ColumnDefinition Width="*"/>
@@ -93,9 +93,13 @@
                 CornerRadius="14" Background="#F0FDF4" BorderBrush="#86EFAC" BorderThickness="1" Padding="14,7" Margin="18,4,18,2" Effect="{StaticResource SoftCardShadow}">
             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                 <Ellipse x:Name="BottomStatusDot" Width="8" Height="8" Fill="#16A34A" VerticalAlignment="Center" Margin="0,0,8,0"/>
-                <TextBlock x:Name="BottomStatusText" Text="" FontSize="12.5" FontWeight="SemiBold" Foreground="#166534" VerticalAlignment="Center" MaxWidth="520" TextTrimming="CharacterEllipsis"/>
+                <TextBlock x:Name="BottomStatusText" Text="" FontSize="12.5" FontWeight="SemiBold" Foreground="#166534" VerticalAlignment="Center" MaxWidth="480" TextTrimming="CharacterEllipsis"/>
                 <Button x:Name="ToastActionButton" Content="" Style="{StaticResource MutedChipButton}"
                         Background="#FEF3C7" Foreground="#92400E" FontWeight="SemiBold" Margin="10,0,0,0" Visibility="Collapsed" Click="OnToastActionClick"/>
+                <Button x:Name="ToastSecondaryActionButton" Content="" Style="{StaticResource MutedChipButton}"
+                        Background="#F1F5F9" Foreground="#334155" FontWeight="SemiBold" Margin="6,0,0,0" Visibility="Collapsed" Click="OnToastSecondaryActionClick"/>
+                <Button x:Name="ToastDetailsButton" Content="详情" Style="{StaticResource MutedChipButton}"
+                        Background="#F1F5F9" Foreground="#475569" FontWeight="SemiBold" Margin="6,0,0,0" Visibility="Collapsed" Click="OnToastDetailsClick"/>
                 <Button x:Name="OpenLastOutputButton" Content="打开目录" Style="{StaticResource MutedChipButton}"
                         Background="#DCFCE7" Foreground="#166534" FontWeight="SemiBold" Margin="8,0,4,0" Visibility="Collapsed" Click="OnOpenLastOutputClick"/>
                 <Button Content="×" Style="{StaticResource GhostIconButton}" FontSize="13" Click="OnDismissToastClick"/>
@@ -282,7 +286,8 @@
                                 <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
                                     <Button Content="播放动图" Style="{StaticResource CoralPrimaryButton}" Padding="12,5" FontSize="12" Click="OnMotionPlayClick" Margin="0,0,5,0"/>
                                     <Button Content="暂停" Style="{StaticResource SoftPillButton}" Padding="10,5" FontSize="12" Click="OnMotionPauseClick" Margin="0,0,5,0"/>
-                                    <Button Content="重播" Style="{StaticResource SoftPillButton}" Padding="10,5" FontSize="12" Click="OnMotionReplayClick" Margin="0,0,10,0"/>
+                                    <Button Content="重播" Style="{StaticResource SoftPillButton}" Padding="10,5" FontSize="12" Click="OnMotionReplayClick" Margin="0,0,5,0"/>
+                                    <Button x:Name="ExportMotionGifButton" Content="导出 GIF" Style="{StaticResource SoftPillButton}" Padding="10,5" FontSize="12" Click="OnExportMotionGifClick" Margin="0,0,10,0" ToolTip="使用 FFmpeg 将当前实况动图导出为标准 GIF"/>
                                 </StackPanel>
 
                                 <Slider Grid.Column="1" x:Name="MotionSeekSlider"
@@ -438,57 +443,309 @@
                 </Border>
             </Grid>
 
-            <!-- 视图 C：普通公开视频结果页（默认推荐画质一键下载，其它清晰度折叠可选） -->
-            <Grid x:Name="VideoResultView" Visibility="Collapsed" Margin="24">
-                <Border Style="{StaticResource SoftSurfaceCard}" MaxWidth="760" VerticalAlignment="Center" HorizontalAlignment="Center" Width="740" Padding="26">
-                    <StackPanel>
-                        <TextBlock x:Name="YtTitleText" Text="视频标题" FontSize="18" FontWeight="Bold" Foreground="#0F172A" TextWrapping="Wrap"/>
-                        <TextBlock x:Name="YtMetaText" Text="作者 · 时长" FontSize="13" Foreground="#64748B" Margin="0,6,0,20"/>
-
-                        <!-- 默认推荐画质卡片 -->
-                        <Border Background="#F2F8F5" CornerRadius="14" Padding="18">
-                            <Grid>
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*"/>
-                                    <ColumnDefinition Width="Auto"/>
-                                </Grid.ColumnDefinitions>
-                                <StackPanel VerticalAlignment="Center" Margin="0,0,16,0">
-                                    <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
-                                        <Border x:Name="YtRecommendedBadge" Background="#DCFCE7" CornerRadius="10" Padding="8,2">
-                                            <TextBlock Text="默认推荐画质" FontSize="11.5" FontWeight="SemiBold" Foreground="#15803D"/>
-                                        </Border>
-                                        <TextBlock x:Name="YtProxyBadgeText" Visibility="Collapsed" FontSize="11.5" Foreground="#64748B" VerticalAlignment="Center" Margin="8,0,0,0"/>
-                                    </StackPanel>
-                                    <TextBlock x:Name="YtRecommendedLabel" Text="正在选择画质…" FontSize="16" FontWeight="Bold" Foreground="#0F172A"/>
-                                    <TextBlock x:Name="YtRecommendedDetail" Text="" FontSize="12" Foreground="#64748B" Margin="0,3,0,0"/>
-                                </StackPanel>
-
-                                <Button Grid.Column="1" x:Name="YtDownloadButton" Content="下载推荐画质" Style="{StaticResource CoralPrimaryButton}"
-                                        Height="46" Padding="22,0" FontSize="14" Click="OnYtDownloadClick" IsEnabled="False"/>
-                            </Grid>
-                        </Border>
-
-                        <!-- 按需展开全部清晰度（默认折叠，避免表格压迫感） -->
-                        <StackPanel Orientation="Horizontal" Margin="0,14,0,0">
-                            <Button x:Name="ToggleMoreFormatsButton" Content="切换其它画质 ▾" Style="{StaticResource MutedChipButton}"
-                                    Padding="12,5" Click="OnToggleMoreFormatsClick"/>
+            <!-- 普通视频：播放与下载选择彼此独立 -->
+            <Grid x:Name="VideoResultView" Margin="24,12,24,24" Visibility="Collapsed">
+                <Grid.Resources>
+                    <Style TargetType="ListBoxItem">
+                        <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                        <Setter Property="Padding" Value="6,3"/>
+                        <Setter Property="Margin" Value="0,2"/>
+                        <Setter Property="Foreground" Value="#324640"/>
+                        <Setter Property="Template">
+                            <Setter.Value>
+                                <ControlTemplate TargetType="ListBoxItem">
+                                    <Border x:Name="tile" Background="Transparent" CornerRadius="10" Padding="{TemplateBinding Padding}">
+                                        <ContentPresenter HorizontalAlignment="Stretch"/>
+                                    </Border>
+                                    <ControlTemplate.Triggers>
+                                        <Trigger Property="IsMouseOver" Value="True">
+                                            <Setter TargetName="tile" Property="Background" Value="#F2F6F4"/>
+                                        </Trigger>
+                                        <Trigger Property="IsSelected" Value="True">
+                                            <Setter TargetName="tile" Property="Background" Value="#FEEEE9"/>
+                                            <Setter Property="Foreground" Value="#A53523"/>
+                                            <Setter Property="FontWeight" Value="SemiBold"/>
+                                        </Trigger>
+                                    </ControlTemplate.Triggers>
+                                </ControlTemplate>
+                            </Setter.Value>
+                        </Setter>
+                    </Style>
+                    <Style x:Key="MediaSlider" TargetType="Slider">
+                        <Setter Property="Template">
+                            <Setter.Value>
+                                <ControlTemplate TargetType="Slider">
+                                    <Grid Background="Transparent" MinHeight="20">
+                                        <Track x:Name="PART_Track">
+                                            <Track.DecreaseRepeatButton>
+                                                <RepeatButton Command="Slider.DecreaseLarge">
+                                                    <RepeatButton.Template>
+                                                        <ControlTemplate TargetType="RepeatButton"><Border Height="4" Background="#FF785F" CornerRadius="2"/></ControlTemplate>
+                                                    </RepeatButton.Template>
+                                                </RepeatButton>
+                                            </Track.DecreaseRepeatButton>
+                                            <Track.Thumb>
+                                                <Thumb Width="12" Height="12">
+                                                    <Thumb.Template>
+                                                        <ControlTemplate TargetType="Thumb"><Ellipse Fill="White"/></ControlTemplate>
+                                                    </Thumb.Template>
+                                                </Thumb>
+                                            </Track.Thumb>
+                                            <Track.IncreaseRepeatButton>
+                                                <RepeatButton Command="Slider.IncreaseLarge">
+                                                    <RepeatButton.Template>
+                                                        <ControlTemplate TargetType="RepeatButton"><Border Height="4" Background="#62706C" CornerRadius="2"/></ControlTemplate>
+                                                    </RepeatButton.Template>
+                                                </RepeatButton>
+                                            </Track.IncreaseRepeatButton>
+                                        </Track>
+                                    </Grid>
+                                </ControlTemplate>
+                            </Setter.Value>
+                        </Setter>
+                    </Style>
+                    <Style x:Key="PlayerKey" TargetType="Button">
+                        <Setter Property="FontFamily" Value="Segoe MDL2 Assets"/>
+                        <Setter Property="FontSize" Value="17"/>
+                        <Setter Property="Foreground" Value="White"/>
+                        <Setter Property="Width" Value="40"/>
+                        <Setter Property="Height" Value="40"/>
+                        <Setter Property="Background" Value="Transparent"/>
+                        <Setter Property="Template">
+                            <Setter.Value>
+                                <ControlTemplate TargetType="Button">
+                                    <Border x:Name="Bg" Background="{TemplateBinding Background}" CornerRadius="12">
+                                        <ContentPresenter VerticalAlignment="Center" HorizontalAlignment="Center"/>
+                                    </Border>
+                                    <ControlTemplate.Triggers>
+                                        <Trigger Property="IsMouseOver" Value="True">
+                                            <Setter TargetName="Bg" Property="Background" Value="#43554E"/>
+                                        </Trigger>
+                                        <Trigger Property="IsEnabled" Value="False">
+                                            <Setter TargetName="Bg" Property="Opacity" Value="0.45"/>
+                                        </Trigger>
+                                    </ControlTemplate.Triggers>
+                                </ControlTemplate>
+                            </Setter.Value>
+                        </Setter>
+                    </Style>
+                </Grid.Resources>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition/>
+                    </Grid.RowDefinitions>
+                    <StackPanel x:Name="VideoHeading" Margin="0,4,12,16">
+                        <TextBlock x:Name="YtTitleText" FontSize="21" FontWeight="Bold" Foreground="#122922" TextTrimming="CharacterEllipsis" ToolTip="{Binding Text,RelativeSource={RelativeSource Self}}"/>
+                        <StackPanel Orientation="Horizontal" Margin="0,7,0,0">
+                            <TextBlock x:Name="YtMetaText" Foreground="#526660" FontSize="13" MaxWidth="400" TextTrimming="CharacterEllipsis"/>
+                            <TextBlock x:Name="YtProxyBadgeText" Foreground="#526660" FontSize="13" Margin="8,0,0,0"/>
                         </StackPanel>
-
-                        <ListView x:Name="YtFormatsList" Visibility="Collapsed" Margin="0,10,0,0" MaxHeight="220" BorderThickness="0"
-                                  SelectionChanged="OnYtFormatSelectionChanged">
-                            <ListView.View>
-                                <GridView>
-                                    <GridViewColumn Header="清晰度" DisplayMemberBinding="{Binding DisplayLabel}" Width="240"/>
-                                    <GridViewColumn Header="分辨率" DisplayMemberBinding="{Binding Resolution}" Width="100"/>
-                                    <GridViewColumn Header="封装" DisplayMemberBinding="{Binding Extension}" Width="60"/>
-                                    <GridViewColumn Header="模式" DisplayMemberBinding="{Binding MergeDisplay}" Width="140"/>
-                                    <GridViewColumn Header="大小" DisplayMemberBinding="{Binding SizeDisplay}" Width="90"/>
-                                </GridView>
-                            </ListView.View>
-                        </ListView>
-
-                        <TextBlock x:Name="YtProgressText" Text="就绪" FontSize="12.5" Foreground="#64748B" TextTrimming="CharacterEllipsis" Margin="0,16,0,0"/>
                     </StackPanel>
+                    <Border x:Name="VideoStage" Grid.Row="1" Background="#101916" CornerRadius="18" Padding="0,10,0,6">
+                        <Grid>
+                            <Grid.RowDefinitions>
+                                <RowDefinition/>
+                                <RowDefinition Height="Auto"/>
+                            </Grid.RowDefinitions>
+                            <Grid Background="Transparent" MouseLeftButtonDown="OnStageClick">
+                                <MediaElement x:Name="VideoPlayer" Stretch="Uniform" IsHitTestVisible="False" LoadedBehavior="Manual" UnloadedBehavior="Manual"
+                                              MediaOpened="OnVideoOpened" MediaEnded="OnVideoEnded" MediaFailed="OnVideoFailed" ScrubbingEnabled="True"/>
+                                <Image x:Name="VideoCover" Stretch="Uniform" IsHitTestVisible="False"/>
+                                <Border x:Name="PreviewStatusPill" Visibility="Collapsed" HorizontalAlignment="Left" VerticalAlignment="Top"
+                                        Margin="12,8,12,0" Padding="10,5" CornerRadius="10" Background="#CC0F172A" IsHitTestVisible="False">
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <Ellipse Width="6" Height="6" Fill="#FF785F" Margin="0,0,7,0" VerticalAlignment="Center"/>
+                                        <TextBlock x:Name="PreviewStatusText" Foreground="#F8FAFC" FontSize="12" MaxWidth="360" TextTrimming="CharacterEllipsis"/>
+                                    </StackPanel>
+                                </Border>
+                                <Grid x:Name="VideoSplash">
+                                    <Grid.Background>
+                                        <LinearGradientBrush StartPoint="0,0" EndPoint="0.9,1">
+                                            <GradientStop Color="#861B493E"/>
+                                            <GradientStop Color="#66101817" Offset="1"/>
+                                        </LinearGradientBrush>
+                                    </Grid.Background>
+                                    <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Margin="24">
+                                        <Button x:Name="StartPreview" Style="{StaticResource PlayerKey}" Content="&#xE768;" FontSize="25" Width="62" Height="62"
+                                                Background="#E34D34" Click="OnVideoPlay" ToolTip="播放预览" AutomationProperties.Name="播放预览"/>
+                                        <ProgressBar x:Name="VideoLoading" IsIndeterminate="True" Visibility="Collapsed" Foreground="#FF735D" Height="4" Width="124"/>
+                                        <TextBlock x:Name="PreviewHint" Text="播放预览" TextAlignment="Center" TextWrapping="Wrap" Foreground="White"
+                                                   FontSize="14" Margin="0,14,0,0" MaxWidth="360"/>
+                                        <Button x:Name="CancelPreview" Click="OnCancelPreview" Content="取消缓冲" Visibility="Collapsed"
+                                                Margin="0,14,0,0" Padding="14,6" HorizontalAlignment="Center" Style="{StaticResource MutedChipButton}"/>
+                                    </StackPanel>
+                                </Grid>
+                            </Grid>
+                            <StackPanel Grid.Row="1" Margin="14,6,14,0">
+                                <Slider x:Name="VideoSeek" Style="{StaticResource MediaSlider}" Minimum="0" Maximum="1" IsEnabled="False" IsMoveToPointEnabled="True"
+                                        ValueChanged="OnVideoSeek" AutomationProperties.Name="播放进度" Foreground="#FF7059"/>
+                                <DockPanel LastChildFill="False" Margin="0,2,0,0">
+                                    <Button x:Name="VideoPlay" Style="{StaticResource PlayerKey}" Content="&#xE768;" Click="OnVideoPlay" ToolTip="播放 / 暂停 (空格)" AutomationProperties.Name="播放或暂停"/>
+                                    <TextBlock x:Name="VideoClock" Foreground="#F3F9F5" VerticalAlignment="Center" Margin="8,0" FontFamily="Segoe UI" FontSize="14" Text="00:00 / --:--"/>
+                                    <Button x:Name="VideoLoopToggle" Style="{StaticResource MutedChipButton}" Click="OnToggleVideoLoop"
+                                            Background="#2AFFFFFF" Foreground="#D8E5DF" Padding="9,4" Margin="4,0,0,0" VerticalAlignment="Center"
+                                            Content="循环 关" ToolTip="循环播放（GIF/动图默认开启，普通视频默认关闭）" AutomationProperties.Name="切换循环播放"/>
+                                    <Button x:Name="VideoFull" DockPanel.Dock="Right" Style="{StaticResource PlayerKey}" Content="&#xE740;" Click="OnVideoFull" ToolTip="全屏 (F)" AutomationProperties.Name="全屏"/>
+                                    <Slider x:Name="VideoVolume" Style="{StaticResource MediaSlider}" DockPanel.Dock="Right" Minimum="0" Maximum="1" Value="0.65" Width="76" Margin="0,0,12,0" VerticalAlignment="Center" IsMoveToPointEnabled="True" ValueChanged="OnVolume" AutomationProperties.Name="音量"/>
+                                    <Button x:Name="VideoMute" DockPanel.Dock="Right" Style="{StaticResource PlayerKey}" Content="&#xE995;" Click="OnMute" ToolTip="静音 (M)" AutomationProperties.Name="静音"/>
+                                </DockPanel>
+                            </StackPanel>
+                        </Grid>
+                    </Border>
+                </Grid>
+                <Border x:Name="VideoChoices" Grid.Column="1" Style="{StaticResource SoftSurfaceCard}" Width="336" Margin="18,0,0,0" Padding="18">
+                    <DockPanel>
+                        <StackPanel DockPanel.Dock="Bottom">
+                            <TextBlock x:Name="YtProgressText" TextWrapping="Wrap" MaxHeight="42" TextTrimming="CharacterEllipsis" Foreground="#566761" Margin="0,8,0,10" LineHeight="19" FontSize="12.5"/>
+                            <Button x:Name="YtDownloadButton" Content="下载推荐画质" Style="{StaticResource CoralPrimaryButton}" Height="46" Click="OnPrimaryVideoDownloadClick"/>
+                            <Button x:Name="SecondaryVideoDownloadButton" Content="仅下载当前视频" Margin="0,8,0,0" Height="38" Visibility="Collapsed" Click="OnSecondaryVideoDownloadClick" Style="{StaticResource SoftPillButton}"/>
+                            <Button x:Name="ExportVideoGifButton" Content="另存为 GIF（当前片段）" Margin="0,6,0,0" Height="34" FontSize="12.5" Click="OnExportVideoGifClick" Style="{StaticResource SoftPillButton}" ToolTip="使用 FFmpeg 将当前片段或前 10 秒导出为高画质 GIF"/>
+                        </StackPanel>
+                        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                            <StackPanel>
+                                <StackPanel x:Name="ClipsBox" Visibility="Collapsed" Margin="0,0,0,16">
+                                    <DockPanel Margin="0,0,0,8">
+                                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                                            <Button x:Name="AllClips" Content="全选" Style="{StaticResource MutedChipButton}" Click="OnAllClips" Margin="0,0,4,0"/>
+                                            <Button x:Name="ClearClips" Content="清空" Style="{StaticResource MutedChipButton}" Click="OnClearClips" IsEnabled="False"/>
+                                        </StackPanel>
+                                        <TextBlock x:Name="ClipCount" Foreground="#122922" FontSize="15.5" FontWeight="Bold" VerticalAlignment="Center"/>
+                                    </DockPanel>
+                                    <ListBox x:Name="Clips" BorderThickness="0" MaxHeight="214" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                                             HorizontalContentAlignment="Stretch" SelectionChanged="OnClipSelected">
+                                        <ListBox.ItemTemplate>
+                                            <DataTemplate>
+                                                <Grid Margin="2,4">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="4"/>
+                                                        <ColumnDefinition Width="64"/>
+                                                        <ColumnDefinition Width="*"/>
+                                                        <ColumnDefinition Width="Auto"/>
+                                                    </Grid.ColumnDefinitions>
+
+                                                    <!-- 当前播放视觉条（与右侧勾选状态明确区分） -->
+                                                    <Border Grid.Column="0" CornerRadius="2" Margin="0,2,0,2" Background="#F25236">
+                                                        <Border.Style>
+                                                            <Style TargetType="Border">
+                                                                <Setter Property="Visibility" Value="Hidden"/>
+                                                                <Style.Triggers>
+                                                                    <DataTrigger Binding="{Binding IsActive}" Value="True">
+                                                                        <Setter Property="Visibility" Value="Visible"/>
+                                                                    </DataTrigger>
+                                                                </Style.Triggers>
+                                                            </Style>
+                                                        </Border.Style>
+                                                    </Border>
+
+                                                    <!-- 缩略图 + 失败占位 + 时长角标 -->
+                                                    <Border Grid.Column="1" Width="60" Height="38" CornerRadius="6" Background="#DCE7E2" ClipToBounds="True" Margin="4,0,0,0" VerticalAlignment="Center">
+                                                        <Grid>
+                                                            <TextBlock Text="&#xE714;" FontFamily="Segoe MDL2 Assets" FontSize="14" Foreground="#6C857D"
+                                                                       HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                                            <Image Source="{Binding Thumbnail}" Stretch="UniformToFill"/>
+                                                            <Border Background="#B30F172A" CornerRadius="4" Padding="4,1" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="2">
+                                                                <Border.Style>
+                                                                    <Style TargetType="Border">
+                                                                        <Setter Property="Visibility" Value="Visible"/>
+                                                                        <Style.Triggers>
+                                                                            <DataTrigger Binding="{Binding HasDuration}" Value="False">
+                                                                                <Setter Property="Visibility" Value="Collapsed"/>
+                                                                            </DataTrigger>
+                                                                        </Style.Triggers>
+                                                                    </Style>
+                                                                </Border.Style>
+                                                                <TextBlock Text="{Binding DurationText}" Foreground="#F8FAFC" FontSize="9.5" FontWeight="SemiBold"/>
+                                                            </Border>
+                                                        </Grid>
+                                                    </Border>
+
+                                                    <!-- 标题、当前标识与所选画质（实时联动） -->
+                                                    <StackPanel Grid.Column="2" Margin="8,0,4,0" VerticalAlignment="Center">
+                                                        <DockPanel>
+                                                            <Border DockPanel.Dock="Right" Background="#FDE8E2" CornerRadius="6" Padding="5,1" Margin="4,0,0,0" VerticalAlignment="Center">
+                                                                <Border.Style>
+                                                                    <Style TargetType="Border">
+                                                                        <Setter Property="Visibility" Value="Collapsed"/>
+                                                                        <Style.Triggers>
+                                                                            <DataTrigger Binding="{Binding IsActive}" Value="True">
+                                                                                <Setter Property="Visibility" Value="Visible"/>
+                                                                            </DataTrigger>
+                                                                        </Style.Triggers>
+                                                                    </Style>
+                                                                </Border.Style>
+                                                                <TextBlock Text="当前" FontSize="10" FontWeight="SemiBold" Foreground="#C83E26"/>
+                                                            </Border>
+                                                            <TextBlock Text="{Binding Caption}" TextTrimming="CharacterEllipsis" FontSize="12.5" FontWeight="SemiBold" ToolTip="{Binding Caption}"/>
+                                                        </DockPanel>
+                                                        <TextBlock Text="{Binding FormatSummary}" TextTrimming="CharacterEllipsis" FontSize="11" Foreground="#5B7068" Margin="0,2,0,0" ToolTip="{Binding FormatTooltip}"/>
+                                                    </StackPanel>
+
+                                                    <!-- 独立下载勾选框 -->
+                                                    <CheckBox Grid.Column="3" VerticalAlignment="Center" Margin="4,0,2,0"
+                                                              IsChecked="{Binding Marked,Mode=TwoWay,UpdateSourceTrigger=PropertyChanged}"
+                                                              Style="{StaticResource CoralCheckBox}"
+                                                              AutomationProperties.Name="{Binding Caption}"
+                                                              ToolTip="勾选以加入批量下载"/>
+                                                </Grid>
+                                            </DataTemplate>
+                                        </ListBox.ItemTemplate>
+                                    </ListBox>
+                                </StackPanel>
+                                <TextBlock Text="下载画质" FontSize="16" Foreground="#122922" FontWeight="Bold" Margin="0,0,0,10"/>
+                                <Border x:Name="YtRecommendedCard" Background="#EEF7F3" CornerRadius="12" Padding="13">
+                                    <StackPanel>
+                                        <DockPanel Margin="0,0,0,4">
+                                            <Button DockPanel.Dock="Right" x:Name="ToggleFormatDetailsButton" Content="更多信息 ▾"
+                                                    Style="{StaticResource MutedChipButton}" Background="Transparent" Foreground="#3D6B59"
+                                                    Padding="4,1" FontSize="11" Click="OnToggleFormatDetailsClick" Visibility="Collapsed"/>
+                                            <TextBlock x:Name="YtRecommendedBadge" Text="推荐" FontSize="12" Foreground="#236F55" FontWeight="Bold" VerticalAlignment="Center"/>
+                                        </DockPanel>
+                                        <TextBlock x:Name="YtRecommendedLabel" Foreground="#142E24" FontSize="15" TextWrapping="Wrap" FontWeight="SemiBold"/>
+                                        <TextBlock x:Name="YtRecommendedDetail" Foreground="#536A61" FontSize="12" Margin="0,4,0,0" TextWrapping="Wrap"/>
+                                        <TextBlock x:Name="YtFormatTechDetails" Foreground="#607870" FontSize="11" Margin="0,6,0,0" TextWrapping="Wrap" Visibility="Collapsed"/>
+                                    </StackPanel>
+                                </Border>
+                                <Button x:Name="ToggleMoreFormatsButton" Style="{StaticResource MutedChipButton}" Margin="0,10,0,6" Padding="10,7" Click="OnToggleMoreFormatsClick"/>
+                                <ListBox x:Name="YtFormatsList" BorderThickness="0" Visibility="Collapsed" MaxHeight="220" ScrollViewer.HorizontalScrollBarVisibility="Disabled" HorizontalContentAlignment="Stretch" SelectionChanged="OnYtFormatSelectionChanged">
+                                    <ListBox.ItemTemplate>
+                                        <DataTemplate>
+                                            <StackPanel Margin="6,6" ToolTip="{Binding TechnicalDetails}">
+                                                <TextBlock Text="{Binding ConciseLabel}" FontWeight="SemiBold" FontSize="13" TextTrimming="CharacterEllipsis"/>
+                                                <TextBlock Text="{Binding FriendlyHint}" Margin="0,2,0,0" FontSize="11.5" Foreground="#5D726A" TextTrimming="CharacterEllipsis"/>
+                                            </StackPanel>
+                                        </DataTemplate>
+                                    </ListBox.ItemTemplate>
+                                </ListBox>
+
+                                <Border x:Name="ClipRangeCard" Background="#F5F8F7" CornerRadius="10" Padding="10" Margin="0,12,0,4">
+                                    <StackPanel>
+                                        <DockPanel Margin="0,0,0,6">
+                                            <Button DockPanel.Dock="Right" Content="清空" Style="{StaticResource MutedChipButton}" Padding="6,2" FontSize="11" Click="OnClearClipRangeClick"/>
+                                            <TextBlock Text="片段截取（可选）" FontSize="12.5" FontWeight="SemiBold" Foreground="#243B34" VerticalAlignment="Center"/>
+                                        </DockPanel>
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                            </Grid.ColumnDefinitions>
+                                            <TextBox x:Name="ClipStartBox" Padding="6,4" FontSize="12" VerticalContentAlignment="Center" Background="#FFFFFF" BorderBrush="#D3DFDA" ToolTip="起点（如 10 或 01:25）" TextChanged="OnClipRangeTextChanged"/>
+                                            <Button Grid.Column="1" Content="起点" Style="{StaticResource MutedChipButton}" Padding="6,3" Margin="4,0,6,0" FontSize="11" Click="OnMarkClipStartClick" ToolTip="填入当前播放时间作为起点"/>
+                                            <TextBox Grid.Column="2" x:Name="ClipEndBox" Padding="6,4" FontSize="12" VerticalContentAlignment="Center" Background="#FFFFFF" BorderBrush="#D3DFDA" ToolTip="终点（如 25 或 01:40）" TextChanged="OnClipRangeTextChanged"/>
+                                            <Button Grid.Column="3" Content="终点" Style="{StaticResource MutedChipButton}" Padding="6,3" Margin="4,0,0,0" FontSize="11" Click="OnMarkClipEndClick" ToolTip="填入当前播放时间作为终点"/>
+                                        </Grid>
+                                        <TextBlock x:Name="ClipRangeHintText" Text="留空下载完整视频；填入后按时段截取（支持 SS / MM:SS）" FontSize="11" Foreground="#64748B" Margin="0,5,0,0" TextWrapping="Wrap"/>
+                                    </StackPanel>
+                                </Border>
+                            </StackPanel>
+                        </ScrollViewer>
+                    </DockPanel>
                 </Border>
             </Grid>
 
@@ -526,6 +783,19 @@
                                         <ColumnDefinition Width="Auto"/>
                                         <ColumnDefinition Width="*"/>
                                     </Grid.ColumnDefinitions>
+                                    <TextBlock Text="归档方式：" FontSize="12" Foreground="#475569" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                                    <ComboBox Grid.Column="1" x:Name="ArchiveModeCombo" HorizontalAlignment="Left" Width="190" FontSize="12" SelectionChanged="OnArchiveModeChanged">
+                                        <ComboBoxItem Content="平铺（默认）"/>
+                                        <ComboBoxItem Content="按平台分目录"/>
+                                        <ComboBoxItem Content="按平台与作者"/>
+                                        <ComboBoxItem Content="按月份与标题"/>
+                                    </ComboBox>
+                                </Grid>
+                                <Grid Margin="0,8,0,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
                                     <WrapPanel>
                                         <Button Content="导入旧版数据" Style="{StaticResource MutedChipButton}"
                                                 Padding="10,4" Margin="0,0,8,0" Click="OnImportLibraryClick"/>
@@ -555,6 +825,23 @@
                                     <Button Grid.Column="2" Content="检测端口" Style="{StaticResource SoftPillButton}" Padding="12,5" Margin="8,0,0,0" Click="OnTestProxyClick"/>
                                 </Grid>
                                 <TextBlock x:Name="YtProxyProbeText" Text="格式查询与下载沿用同一代理配置" FontSize="12" Foreground="#64748B" Margin="0,6,0,0"/>
+                                <Grid Margin="0,10,0,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="Cookies：" FontSize="12.5" Foreground="#0F172A" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                                    <TextBox Grid.Column="1" x:Name="CookiesFileText" IsReadOnly="True" Padding="8,5" FontSize="11.5" VerticalContentAlignment="Center" Background="#FFFFFF" BorderBrush="#DCE4E2" Text="未设置（游客模式）"/>
+                                    <Button Grid.Column="2" Content="选择文件" Style="{StaticResource SoftPillButton}" Padding="10,4" Margin="8,0,0,0" Click="OnPickCookiesFileClick"/>
+                                    <Button Grid.Column="3" Content="清除" Style="{StaticResource MutedChipButton}" Padding="8,4" Margin="6,0,0,0" Click="OnClearCookiesFileClick"/>
+                                </Grid>
+                                <TextBlock x:Name="CookiesStatusText" Text="可选导入 Netscape 格式 cookies.txt（绝不写入日志，仅用于 yt-dlp）。" FontSize="11" Foreground="#64748B" Margin="0,4,0,0" TextWrapping="Wrap"/>
+                                <WrapPanel Margin="0,8,0,0" VerticalAlignment="Center">
+                                    <Button Content="内置站点登录（抖音/小红书等）" Style="{StaticResource SoftPillButton}" Padding="10,4" Margin="0,0,8,0" Click="OnOpenSiteLoginClick"/>
+                                    <TextBlock Text="使用独立 WebView2 目录登录，可随时一键清除。" FontSize="11" Foreground="#64748B" VerticalAlignment="Center"/>
+                                </WrapPanel>
                             </StackPanel>
                         </Border>
 
@@ -565,9 +852,59 @@
                                 <TextBlock x:Name="Wv2StatusText" Text="WebView2：检测中…" FontSize="12" Foreground="#334155" Margin="0,0,0,3"/>
                                 <TextBlock x:Name="YtDlpStatusText" Text="yt-dlp：检测中…" FontSize="12" Foreground="#334155" Margin="0,0,0,3"/>
                                 <TextBlock x:Name="FfmpegStatusText" Text="FFmpeg：检测中…" FontSize="12" Foreground="#334155" Margin="0,0,0,3"/>
+                                <TextBlock x:Name="JsRuntimeStatusText" Text="JS 运行时：检测中…" FontSize="12" Foreground="#334155" Margin="0,0,0,6"/>
+                                <WrapPanel Margin="0,2,0,6" VerticalAlignment="Center">
+                                    <ComboBox x:Name="YtDlpUpdateChannelCombo" Width="96" FontSize="12" Margin="0,0,8,0" SelectionChanged="OnYtDlpChannelChanged">
+                                        <ComboBoxItem Content="稳定版"/>
+                                        <ComboBoxItem Content="每夜版"/>
+                                    </ComboBox>
+                                    <Button x:Name="UpdateYtDlpButton" Content="检查更新 yt-dlp" Style="{StaticResource SoftPillButton}" Padding="10,4" Margin="0,0,6,0" Click="OnUpdateYtDlpClick"/>
+                                    <Button x:Name="RevertYtDlpButton" Content="恢复内置版" Style="{StaticResource MutedChipButton}" Padding="10,4" Visibility="Collapsed" Click="OnRevertYtDlpClick"/>
+                                </WrapPanel>
+                                <TextBlock x:Name="YtDlpUpdateStatusText" Text="自动核对官方 SHA2-256SUMS 后原子替换至用户数据目录。" FontSize="11" Foreground="#64748B" Margin="0,0,0,6" TextWrapping="Wrap"/>
                                 <TextBlock x:Name="NetModeStatusText" Text="网络：检测中…" FontSize="12" Foreground="#475569" Margin="0,0,0,6"/>
                                 <TextBlock Text="系统代理模式下，已观测的抖音业务连接直连；WebView2 主进程有 4 次系统代理连接，用途未确认；TUN 未验证。"
                                            FontSize="11.5" Foreground="#64748B" TextWrapping="Wrap"/>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- 浏览器一键送链 & 局域网手机投送 -->
+                        <TextBlock Text="浏览器与手机快捷送链" FontSize="13" FontWeight="SemiBold" Foreground="#334155" Margin="0,0,0,6"/>
+                        <Border Background="#F6F9F8" CornerRadius="10" Padding="12" Margin="0,0,0,16">
+                            <StackPanel>
+                                <WrapPanel VerticalAlignment="Center" Margin="0,0,0,4">
+                                    <Button x:Name="RegisterProtocolButton" Content="注册 xiaopang:// 协议" Style="{StaticResource SoftPillButton}" Padding="10,4" Margin="0,0,6,0" Click="OnToggleProtocolRegistrationClick"/>
+                                    <Button x:Name="ExportUserscriptButton" Content="导出油猴送链脚本" Style="{StaticResource MutedChipButton}" Padding="10,4" Click="OnExportUserscriptClick"/>
+                                </WrapPanel>
+                                <TextBlock x:Name="ProtocolStatusText" Text="注册当前用户协议后，可在浏览器点一键按钮直接唤起小庞解析。" FontSize="11" Foreground="#64748B" Margin="0,0,0,8" TextWrapping="Wrap"/>
+
+                                <Grid Margin="0,2,0,4">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <CheckBox x:Name="LanReceiverToggle" Content="局域网接收手机链接  端口：" VerticalAlignment="Center" FontSize="12" Foreground="#0F172A"
+                                              Checked="OnLanReceiverToggleChanged" Unchecked="OnLanReceiverToggleChanged"/>
+                                    <TextBox Grid.Column="1" x:Name="LanPortBox" Width="62" Text="18766" Padding="6,3" FontSize="12" VerticalContentAlignment="Center" Background="#FFFFFF" BorderBrush="#DCE4E2" Margin="4,0,8,0"/>
+                                    <WrapPanel Grid.Column="2" VerticalAlignment="Center">
+                                        <Button x:Name="LanCopyUrlButton" Content="复制手机入口" Style="{StaticResource SoftPillButton}" Padding="9,3" Margin="0,0,6,0" IsEnabled="False" Click="OnCopyLanUrlClick"/>
+                                        <Button x:Name="LanRotateTokenButton" Content="刷新口令" Style="{StaticResource MutedChipButton}" Padding="9,3" IsEnabled="False" Click="OnRotateLanTokenClick"/>
+                                    </WrapPanel>
+                                </Grid>
+                                <Grid Margin="0,2,0,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,10,0">
+                                        <TextBlock x:Name="LanStatusText" Text="默认关闭；开启后仅在同一局域网凭随机配对口令接收手机浏览器发来的链接。" FontSize="11" Foreground="#64748B" TextWrapping="Wrap"/>
+                                        <TextBlock x:Name="LanFirewallHintText" Text="提示：首次开启如弹出 Windows 防火墙，请允许「专用网络」访问；Android 端也可直接粘贴入口配对。" FontSize="10.5" Foreground="#94A3B8" Margin="0,4,0,0" TextWrapping="Wrap"/>
+                                    </StackPanel>
+                                    <Border Grid.Column="1" x:Name="LanQrBorder" Visibility="Collapsed" Background="#FFFFFF" BorderBrush="#DCE4E2" BorderThickness="1" CornerRadius="8" Padding="4" VerticalAlignment="Center" ToolTip="手机扫码直达局域网送链入口（纯本地生成，不联网）">
+                                        <Image x:Name="LanQrImage" Width="104" Height="104" RenderOptions.BitmapScalingMode="NearestNeighbor" Stretch="Uniform"/>
+                                    </Border>
+                                </Grid>
                             </StackPanel>
                         </Border>
 

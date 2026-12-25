@@ -25,10 +25,24 @@
             android:gravity="center_vertical"
             android:orientation="horizontal">
 
+            <com.google.android.material.checkbox.MaterialCheckBox
+                android:id="@+id/multi_card_checkbox"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:layout_marginStart="-8dp"
+                android:layout_marginEnd="2dp"
+                android:contentDescription="@string/studio_multi_preview_select"
+                android:gravity="center"
+                android:minHeight="48dp"
+                android:minWidth="48dp" />
+
             <com.google.android.material.card.MaterialCardView
                 android:id="@+id/multi_thumb_container"
                 android:layout_width="88dp"
                 android:layout_height="54dp"
+                android:clickable="true"
+                android:contentDescription="@string/studio_multi_preview_open"
+                android:focusable="true"
                 app:cardBackgroundColor="@color/studio_result_background"
                 app:cardCornerRadius="@dimen/studio_token_corner_small"
                 app:cardElevation="0dp"
@@ -40,6 +54,18 @@
                     android:layout_height="match_parent"
                     android:importantForAccessibility="no"
                     android:scaleType="centerCrop" />
+
+                <ImageView
+                    android:id="@+id/multi_card_play_badge"
+                    android:layout_width="24dp"
+                    android:layout_height="24dp"
+                    android:layout_gravity="center"
+                    android:background="@drawable/rounded_corner"
+                    android:backgroundTint="#80000000"
+                    android:importantForAccessibility="no"
+                    android:padding="4dp"
+                    android:src="@drawable/ic_lyrics_play"
+                    app:tint="@android:color/white" />
 
                 <TextView
                     android:id="@+id/multi_card_duration"
@@ -88,7 +114,7 @@
                 android:layout_marginEnd="@dimen/studio_token_space_sm"
                 android:ellipsize="end"
                 android:maxLines="1"
-                android:minHeight="40dp"
+                android:minHeight="48dp"
                 android:minWidth="0dp"
                 android:paddingHorizontal="@dimen/studio_token_space_md"
                 android:text="@string/audio"
@@ -104,7 +130,7 @@
                 android:layout_weight="1"
                 android:ellipsize="end"
                 android:maxLines="1"
-                android:minHeight="40dp"
+                android:minHeight="48dp"
                 android:paddingHorizontal="@dimen/studio_token_space_md"
                 android:textSize="@dimen/studio_token_label"
                 tools:text="GIF · 直接下载" />
@@ -112,14 +138,14 @@
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/multi_card_options_btn"
                 style="@style/StudioSecondary"
-                android:layout_width="40dp"
-                android:layout_height="40dp"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
                 android:layout_marginStart="@dimen/studio_token_space_xs"
                 android:contentDescription="@string/studio_multi_more_formats"
                 android:insetTop="0dp"
                 android:insetBottom="0dp"
-                android:minHeight="40dp"
-                android:minWidth="40dp"
+                android:minHeight="48dp"
+                android:minWidth="48dp"
                 android:padding="0dp"
                 app:icon="@drawable/baseline_expand_more_24"
                 app:iconGravity="textStart"

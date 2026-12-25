@@ -27,10 +27,10 @@ if ([string]::IsNullOrWhiteSpace($SourceDir) -and -not [string]::IsNullOrWhiteSp
 
 $expected = [ordered]@{
     "yt-dlp.exe" = [ordered]@{
-        Version       = "2026.12.06"
-        Sha256        = "ac8abef21e2c2a6a341cff7969b05497aad40390b22beb5ab1bd1cdcf8792df5"
-        Source        = "https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.06/yt-dlp.exe"
-        SourceLicense = "Unlicense (https://github.com/yt-dlp/yt-dlp/blob/2026.12.06/LICENSE)"
+        Version       = "2026.12.12"
+        Sha256        = "4ecf269cf8d492df9a1e5c8b52658a2b531bb18cb7739045229707fa3d8c76b6"
+        Source        = "https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.12/yt-dlp.exe"
+        SourceLicense = "Unlicense (https://github.com/yt-dlp/yt-dlp/blob/2026.12.12/LICENSE)"
         License       = "GPL-3.0-or-later (PyInstaller standalone executable combined work; yt-dlp source code is Unlicense)"
     }
     "ffmpeg.exe" = [ordered]@{
@@ -52,13 +52,13 @@ $expected = [ordered]@{
 $expectedLicenses = [ordered]@{
     "yt-dlp-LICENSE.txt" = [ordered]@{
         Sha256       = "7e12e5df4bae12cb21581ba157ced20e1986a0508dd10d0e8a4ab9a4cf94e85c"
-        Source       = "https://raw.githubusercontent.com/yt-dlp/yt-dlp/2026.12.06/LICENSE"
+        Source       = "https://raw.githubusercontent.com/yt-dlp/yt-dlp/2026.12.12/LICENSE"
         RepoFallback = "yt-dlp-LICENSE.txt"
         FromFfmpeg   = $false
     }
     "yt-dlp-THIRD_PARTY_LICENSES.txt" = [ordered]@{
         Sha256       = "510233b06ab5222b087d3384ac82ee3f369fde9991fb71e08175d88b72383584"
-        Source       = "https://raw.githubusercontent.com/yt-dlp/yt-dlp/2026.12.06/THIRD_PARTY_LICENSES.txt"
+        Source       = "https://raw.githubusercontent.com/yt-dlp/yt-dlp/2026.12.12/THIRD_PARTY_LICENSES.txt"
         RepoFallback = "yt-dlp-THIRD_PARTY_LICENSES.txt"
         FromFfmpeg   = $false
     }

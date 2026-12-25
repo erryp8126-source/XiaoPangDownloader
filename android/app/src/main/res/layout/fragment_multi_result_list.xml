@@ -31,13 +31,13 @@
             android:layout_height="wrap_content"
             android:paddingHorizontal="@dimen/studio_token_space_lg"
             android:paddingTop="@dimen/studio_token_space_md"
-            android:paddingBottom="@dimen/studio_token_space_sm">
+            android:paddingBottom="@dimen/studio_token_space_xs">
 
             <LinearLayout
                 android:id="@+id/multi_title_container"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
-                android:layout_marginEnd="@dimen/studio_token_space_md"
+                android:layout_marginEnd="@dimen/studio_token_space_sm"
                 android:orientation="vertical"
                 app:layout_constraintBottom_toBottomOf="parent"
                 app:layout_constraintEnd_toStartOf="@id/multi_header_actions"
@@ -78,11 +78,23 @@
                 app:layout_constraintTop_toTopOf="parent">
 
                 <com.google.android.material.button.MaterialButton
+                    android:id="@+id/multi_select_toggle"
+                    style="@style/Widget.Material3.Button.TextButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:minHeight="48dp"
+                    android:minWidth="48dp"
+                    android:paddingHorizontal="@dimen/studio_token_space_sm"
+                    android:text="@string/studio_multi_select_all"
+                    android:textColor="@color/studio_result_accent"
+                    android:textSize="@dimen/studio_token_caption" />
+
+                <com.google.android.material.button.MaterialButton
                     android:id="@+id/multi_download_all"
                     style="@style/StudioPrimary"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:minHeight="40dp"
+                    android:minHeight="48dp"
                     android:minWidth="0dp"
                     android:paddingHorizontal="@dimen/studio_token_space_md"
                     android:text="@string/studio_multi_download_all"

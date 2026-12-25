@@ -9,7 +9,11 @@ public static class YtDlpArgumentBuilder
         args.Add(string.IsNullOrWhiteSpace(proxyArg) ? string.Empty : proxyArg);
     }
 
-    public static IReadOnlyList<string> BuildQueryArguments(string videoUrl, string? proxyArg)
+    public static IReadOnlyList<string> BuildQueryArguments(
+        string videoUrl,
+        string? proxyArg,
+        string? jsRuntimeArg = null,
+        string? cookiesFilePath = null)
     {
         var args = new List<string>
         {
@@ -19,6 +23,18 @@ public static class YtDlpArgumentBuilder
             "--encoding",
             "utf-8",
         };
+
+        if (!string.IsNullOrWhiteSpace(jsRuntimeArg))
+        {
+            args.Add("--js-runtimes");
+            args.Add(jsRuntimeArg.Trim());
+        }
+
+        if (!string.IsNullOrWhiteSpace(cookiesFilePath))
+        {
+            args.Add("--cookies");
+            args.Add(cookiesFilePath.Trim());
+        }
 
         AddProxy(args, proxyArg);
         args.Add(videoUrl);
@@ -30,7 +46,11 @@ public static class YtDlpArgumentBuilder
         YtDlpFormatOption format,
         string outputTemplate,
         string? proxyArg,
-        string? ffmpegDir)
+        string? ffmpegDir,
+        int? playlistIndex = null,
+        string? jsRuntimeArg = null,
+        string? cookiesFilePath = null,
+        string? downloadSectionArg = null)
     {
         var args = new List<string>
         {
@@ -43,14 +63,46 @@ public static class YtDlpArgumentBuilder
             format.FormatSelector
         };
 
-        if (format.NeedsFfmpegMerge && !string.IsNullOrWhiteSpace(ffmpegDir))
+        var needsFfmpegLocation = (format.NeedsFfmpegMerge || !string.IsNullOrWhiteSpace(downloadSectionArg))
+            && !string.IsNullOrWhiteSpace(ffmpegDir);
+        if (needsFfmpegLocation)
         {
             args.Add("--ffmpeg-location");
-            args.Add(ffmpegDir);
+            args.Add(ffmpegDir!);
+        }
+
+        if (format.NeedsFfmpegMerge && !string.IsNullOrWhiteSpace(ffmpegDir))
+        {
             args.Add("--merge-output-format");
             args.Add(format.Extension.Equals("webm", StringComparison.OrdinalIgnoreCase) ? "webm" : "mp4");
         }
 
+        if (!string.IsNullOrWhiteSpace(downloadSectionArg))
+        {
+            args.Add("--download-sections");
+            args.Add(downloadSectionArg.Trim());
+        }
+
+        if (!string.IsNullOrWhiteSpace(jsRuntimeArg))
+        {
+            args.Add("--js-runtimes");
+            args.Add(jsRuntimeArg.Trim());
+        }
+
+        if (!string.IsNullOrWhiteSpace(cookiesFilePath))
+        {
+            args.Add("--cookies");
+            args.Add(cookiesFilePath.Trim());
+        }
+
+        if (playlistIndex is int index)
+        {
+            if (index < 1) throw new ArgumentOutOfRangeException(nameof(playlistIndex));
+            args.Add("--playlist-items");
+            args.Add(index.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            args.Add("--print");
+            args.Add("after_move:XIAOPANG_ID:%(id)s");
+        }
         AddProxy(args, proxyArg);
 
         args.Add("-o");

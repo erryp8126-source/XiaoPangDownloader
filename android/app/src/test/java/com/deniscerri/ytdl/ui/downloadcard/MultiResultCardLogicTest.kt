@@ -222,4 +222,48 @@ class MultiResultCardLogicTest {
             MultiResultCardLogic.extractPostTitle(listOf(item("YTDLNIS_SEARCH"), item("alice - Funny cats thread")))
         )
     }
+
+    @Test
+    fun loopingTweetVideoExposesOptionalGifSecondaryButtonWhileNormalVideosDoNot() {
+        val tweetGifMp4 = Format(
+            format_id = "0",
+            container = "mp4",
+            vcodec = "avc1.42001e",
+            acodec = "none",
+            encoding = "",
+            filesize = 650_000L,
+            format_note = "480x360",
+            url = "https://video.twimg.com/tweet_video/SampleGif.mp4"
+        )
+        val gifCandidateSpec = MultiResultCardLogic.buildCardSpec(
+            formats = listOf(tweetGifMp4),
+            requestedType = DownloadType.video,
+            url = "https://x.com/user/status/1234567890",
+            thumb = "https://pbs.twimg.com/tweet_video_thumb/SampleGif.jpg",
+            website = "Twitter"
+        )
+        assertEquals("视频 MP4 · 直接下载", gifCandidateSpec.idlePrimaryLabel)
+        assertFalse(gifCandidateSpec.showAudioSecondary)
+        assertTrue(gifCandidateSpec.showGifSecondary)
+        assertEquals("存为 GIF", MultiResultCardLogic.gifButtonText(ActionState.IDLE))
+        assertEquals("GIF · 已加入队列", MultiResultCardLogic.gifButtonText(ActionState.QUEUED))
+        assertEquals("GIF · 重试", MultiResultCardLogic.gifButtonText(ActionState.FAILED))
+
+        val normalSilentMp4 = Format(
+            format_id = "0",
+            container = "mp4",
+            vcodec = "avc1.42001e",
+            acodec = "none",
+            encoding = "",
+            filesize = 650_000L,
+            format_note = "480x360",
+            url = "https://example.com/clip.mp4"
+        )
+        val normalSpec = MultiResultCardLogic.buildCardSpec(
+            formats = listOf(normalSilentMp4),
+            requestedType = DownloadType.video,
+            url = "https://example.com/watch/1"
+        )
+        assertFalse(normalSpec.showGifSecondary)
+    }
 }

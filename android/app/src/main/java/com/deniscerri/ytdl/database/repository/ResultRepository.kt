@@ -118,7 +118,8 @@ class ResultRepository(private val resultDao: ResultDao, commandTemplateDao: Com
             .getOrDefault(Pair(listOf(""), null))
     }
 
-    suspend fun getPreviewTracks(url: String) = ytdlpUtil.getPreviewTracks(url)
+    suspend fun getPreviewTracks(url: String, playlistIndex: Int? = null) =
+        ytdlpUtil.getPreviewTracks(url, playlistIndex)
 
     suspend fun getMuxedStreamUrl(url: String) : Result<String> {
         if (url.isYoutubeURL()) {

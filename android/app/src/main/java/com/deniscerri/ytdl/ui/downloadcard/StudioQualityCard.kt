@@ -1,56 +1,52 @@
 package com.deniscerri.ytdl.ui.downloadcard
 
+import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.widget.TextView
 import com.deniscerri.ytdl.R
 import com.deniscerri.ytdl.database.models.Format
-import com.deniscerri.ytdl.util.FileUtil
+import com.deniscerri.ytdl.util.UiUtil
 import com.google.android.material.card.MaterialCardView
-import java.util.Locale
 
-internal fun populateStudioQualityCard(context: Context, formatCard: MaterialCardView, chosenFormat: Format,
-                                      audioFormats: List<Format>? = null, showSize: Boolean = true): Long {
-    val size = chosenFormat.filesize.let { if (it > 10) it + audioFormats.orEmpty().sumOf { audio -> audio.filesize } else it }
+internal fun populateStudioQualityCard(
+    context: Context,
+    formatCard: MaterialCardView,
+    chosenFormat: Format,
+    audioFormats: List<Format>? = null,
+    showSize: Boolean = true,
+    isRecommended: Boolean = false
+): Long {
+    val size = chosenFormat.filesize.let {
+        if (it > 10L) it + audioFormats.orEmpty().sumOf { audio -> audio.filesize.coerceAtLeast(0L) } else it
+    }
     val labels = StudioFormatCurator.Labels.from(context)
-    val idLower = chosenFormat.format_id.lowercase(Locale.ROOT)
-    val isAutoGeneric = idLower in setOf("", "0", "best", "ba", "bv") || chosenFormat.format_note.equals("best", ignoreCase = true)
-    val isWorstGeneric = idLower in setOf("worst", "wa", "wv") || chosenFormat.format_note.equals("worst", ignoreCase = true)
-    val primaryTier = when {
-        isAutoGeneric -> null
-        isWorstGeneric -> labels.badgeSaver
-        StudioFormatCurator.isVideo(chosenFormat) -> {
-            StudioFormatCurator.resolutionTier(chosenFormat)?.let { tier ->
-                when {
-                    tier >= 4320 -> "8K"
-                    tier >= 2160 -> "4K"
-                    tier >= 1440 -> "2K"
-                    else -> "${tier}P"
-                }
+    val summary = StudioFormatCurator.formatSimpleSummary(
+        format = chosenFormat,
+        additionalAudioFormats = audioFormats.orEmpty(),
+        isRecommended = isRecommended,
+        showSize = showSize,
+        recommendedLabel = context.getString(R.string.studio_format_recommended),
+        autoLabel = context.getString(R.string.studio_auto_quality),
+        labels = labels
+    )
+    formatCard.findViewById<TextView>(R.id.studio_format_summary).text = summary
+    if (!StudioFormatCurator.isGenericPlaceholder(chosenFormat)) {
+        val activity = context.findHostActivity()
+        if (activity != null) {
+            formatCard.setOnLongClickListener {
+                UiUtil.showFormatDetails(chosenFormat, activity)
+                true
             }
         }
-        else -> StudioFormatCurator.audioBitrateKbps(chosenFormat)?.let { "${it} kbps" }
-    }
-    val container = chosenFormat.container.uppercase(Locale.ROOT).takeUnless { it in setOf("", "?", "DEFAULT", "NONE", "NA") }
-    val estimated = if (showSize && size > 1L) {
-        val converted = FileUtil.convertFileSize(size)
-        if (converted == "?") null
-        else if (chosenFormat.isFilesizeApprox || audioFormats?.any { it.isFilesizeApprox } == true) {
-            context.getString(R.string.studio_estimate, converted)
-        } else {
-            converted
-        }
-    } else null
-    val codecHint = if (StudioFormatCurator.isGenericPlaceholder(chosenFormat)) {
-        null
-    } else if (StudioFormatCurator.isVideo(chosenFormat)) {
-        StudioFormatCurator.videoCodecLabel(StudioFormatCurator.detectVideoCodec(chosenFormat))
     } else {
-        StudioFormatCurator.audioCodecLabel(StudioFormatCurator.detectAudioCodec(chosenFormat))
+        formatCard.setOnLongClickListener(null)
     }
-    formatCard.findViewById<TextView>(R.id.studio_format_summary).text =
-        listOfNotNull(primaryTier, container, codecHint, estimated)
-            .distinctBy { it.uppercase(Locale.ROOT) }
-            .joinToString(" · ")
-            .ifEmpty { labels.let { context.getString(R.string.studio_auto_quality) } }
-    return if (showSize) size else 0
+    return if (showSize) size else 0L
+}
+
+private tailrec fun Context.findHostActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findHostActivity()
+    else -> null
 }

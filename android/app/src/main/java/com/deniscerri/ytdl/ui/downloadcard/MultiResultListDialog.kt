@@ -42,13 +42,17 @@ import com.deniscerri.ytdl.database.viewmodel.DownloadCardViewModel
 import com.deniscerri.ytdl.database.viewmodel.DownloadViewModel
 import com.deniscerri.ytdl.ui.downloadcard.MultiResultCardLogic.ActionEvent
 import com.deniscerri.ytdl.ui.downloadcard.MultiResultCardLogic.ActionState
+import com.deniscerri.ytdl.ui.downloadcard.MultiResultCardLogic.BatchTargetResolution
 import com.deniscerri.ytdl.ui.downloadcard.MultiResultCardLogic.CardSpec
 import com.deniscerri.ytdl.ui.downloadcard.MultiResultCardLogic.CardStrings
+import com.deniscerri.ytdl.util.DownloadFailure
+import com.deniscerri.ytdl.util.DownloadFailureUi
 import com.deniscerri.ytdl.util.Extensions.loadThumbnail
 import com.deniscerri.ytdl.util.FileUtil
 import com.google.android.material.bottomsheet.BottomSheetBehavior
 import com.google.android.material.bottomsheet.BottomSheetDialogFragment
 import com.google.android.material.button.MaterialButton
+import com.google.android.material.checkbox.MaterialCheckBox
 import com.google.android.material.elevation.SurfaceColors
 import com.google.android.material.snackbar.Snackbar
 import java.io.File
@@ -78,6 +82,10 @@ class MultiResultListDialog : BottomSheetDialogFragment() {
         sessionViewModel = ViewModelProvider(this)[MultiResultSessionViewModel::class.java]
         sharedPreferences = PreferenceManager.getDefaultSharedPreferences(requireContext())
 
+        savedInstanceState?.getStringArrayList(KEY_SELECTED_ROW_KEYS)?.let { restored ->
+            sessionViewModel.restoreSelection(restored)
+        }
+
         val ids = arguments?.getLongArray("resultIDs")
         if (ids == null || ids.isEmpty()) {
             dismiss()
@@ -86,6 +94,32 @@ class MultiResultListDialog : BottomSheetDialogFragment() {
         resultItemIDs = ids.toList()
         @Suppress("DEPRECATION")
         requestedType = (arguments?.getSerializable("type") as? DownloadType) ?: DownloadType.video
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        if (::sessionViewModel.isInitialized) {
+            outState.putStringArrayList(
+                KEY_SELECTED_ROW_KEYS,
+                ArrayList(sessionViewModel.uiState.value.selectedKeys)
+            )
+        }
+    }
+
+    internal fun openSingleOptions(row: MultiResultRow, forceReparse: Boolean = false) {
+        if (findNavController().currentDestination?.id == R.id.multiResultListDialog) {
+            downloadCardViewModel.setResultItem(row.item)
+            downloadCardViewModel.setDownloadItem(null)
+            findNavController().navigate(
+                R.id.action_multiResultListDialog_to_downloadBottomSheetDialog,
+                bundleOf(
+                    "result" to row.item,
+                    "type" to row.spec.primaryType,
+                    "disableUpdateData" to (!forceReparse && row.item.formats.isNotEmpty()),
+                    "failureReparse" to forceReparse
+                )
+            )
+        }
     }
 
     @SuppressLint("RestrictedApi")
@@ -125,6 +159,7 @@ class MultiResultListDialog : BottomSheetDialogFragment() {
 
         val postTitleView = sheetView.findViewById<TextView>(R.id.multi_post_title)
         val itemCountView = sheetView.findViewById<TextView>(R.id.multi_item_count)
+        val selectToggleBtn = sheetView.findViewById<MaterialButton>(R.id.multi_select_toggle)
         val downloadAllBtn = sheetView.findViewById<MaterialButton>(R.id.multi_download_all)
         val overflowBtn = sheetView.findViewById<ImageButton>(R.id.multi_overflow_menu)
         val recycler = sheetView.findViewById<RecyclerView>(R.id.multi_result_recycler)
@@ -143,39 +178,70 @@ class MultiResultListDialog : BottomSheetDialogFragment() {
             themedContext = themedContext,
             strings = strings,
             hideThumb = hideThumb,
+            onToggleSelect = { rowKey ->
+                sessionViewModel.toggleRowSelection(rowKey)
+            },
+            onPreviewClick = { row ->
+                if (childFragmentManager.findFragmentByTag(MultiResultPreviewDialog.TAG) == null) {
+                    MultiResultPreviewDialog.newInstance(row.rowKey)
+                        .show(childFragmentManager, MultiResultPreviewDialog.TAG)
+                }
+            },
             onPrimaryClick = { row ->
                 sessionViewModel.enqueueSingle(
                     appContext = requireContext().applicationContext,
                     downloadViewModel = downloadViewModel,
                     sharedPreferences = sharedPreferences,
-                    itemId = row.item.id,
-                    forAudioSecondary = false,
+                    rowKey = row.rowKey,
+                    slot = RowActionSlot.PRIMARY,
                     defaultLabel = strings.defaultValueLabel
                 )
+            },
+            onPrimaryLongClick = { row ->
+                if (row.primaryState == ActionState.FAILED && !row.lastError.isNullOrBlank()) {
+                    val proxyConfigured = sharedPreferences.getString("proxy", "").orEmpty().trim().isNotEmpty()
+                    DownloadFailureUi(row.lastError, DownloadFailure.Source.YT_DLP, proxyConfigured)
+                        .details(
+                            context = themedContext,
+                            retry = {
+                                sessionViewModel.enqueueSingle(
+                                    appContext = requireContext().applicationContext,
+                                    downloadViewModel = downloadViewModel,
+                                    sharedPreferences = sharedPreferences,
+                                    rowKey = row.rowKey,
+                                    slot = RowActionSlot.PRIMARY,
+                                    defaultLabel = strings.defaultValueLabel
+                                )
+                            },
+                            reparse = { openSingleOptions(row, forceReparse = true) }
+                        )
+                    true
+                } else {
+                    false
+                }
             },
             onAudioClick = { row ->
                 sessionViewModel.enqueueSingle(
                     appContext = requireContext().applicationContext,
                     downloadViewModel = downloadViewModel,
                     sharedPreferences = sharedPreferences,
-                    itemId = row.item.id,
-                    forAudioSecondary = true,
+                    rowKey = row.rowKey,
+                    slot = RowActionSlot.AUDIO,
+                    defaultLabel = strings.defaultValueLabel
+                )
+            },
+            onGifClick = { row ->
+                sessionViewModel.enqueueSingle(
+                    appContext = requireContext().applicationContext,
+                    downloadViewModel = downloadViewModel,
+                    sharedPreferences = sharedPreferences,
+                    rowKey = row.rowKey,
+                    slot = RowActionSlot.GIF,
                     defaultLabel = strings.defaultValueLabel
                 )
             },
             onExpandOptions = { row ->
-                if (findNavController().currentDestination?.id == R.id.multiResultListDialog) {
-                    downloadCardViewModel.setResultItem(row.item)
-                    downloadCardViewModel.setDownloadItem(null)
-                    findNavController().navigate(
-                        R.id.action_multiResultListDialog_to_downloadBottomSheetDialog,
-                        bundleOf(
-                            "result" to row.item,
-                            "type" to row.spec.primaryType,
-                            "disableUpdateData" to row.item.formats.isNotEmpty()
-                        )
-                    )
-                }
+                openSingleOptions(row, forceReparse = false)
             }
         )
 
@@ -202,11 +268,21 @@ class MultiResultListDialog : BottomSheetDialogFragment() {
             }
         }
 
+        selectToggleBtn.setOnClickListener {
+            sessionViewModel.toggleSelectAll()
+        }
+
         downloadAllBtn.setOnClickListener {
-            sessionViewModel.enqueueAll(
+            val currentState = sessionViewModel.uiState.value
+            val validKeys = currentState.rows.map { it.rowKey }
+            val selectedSnapshot = MultiResultCardLogic.pruneSelection(currentState.selectedKeys, validKeys)
+            val isSelectedMode = currentState.selectedKeys.isNotEmpty()
+            sessionViewModel.enqueueBatch(
                 appContext = requireContext().applicationContext,
                 downloadViewModel = downloadViewModel,
                 sharedPreferences = sharedPreferences,
+                selectedMode = isSelectedMode,
+                selectedKeysSnapshot = selectedSnapshot,
                 defaultLabel = strings.defaultValueLabel
             )
         }
@@ -223,30 +299,66 @@ class MultiResultListDialog : BottomSheetDialogFragment() {
         lifecycleScope.launch {
             sessionViewModel.uiState.collectLatest { state ->
                 if (!state.loaded) return@collectLatest
+                val allKeys = state.rows.map { it.rowKey }
+                val selectionSummary = MultiResultCardLogic.summarizeSelection(state.selectedKeys, allKeys)
+
+                val countLabel = if (selectionSummary.hasSelection) {
+                    themedContext.getString(
+                        R.string.studio_multi_selected_count,
+                        selectionSummary.selectedCount,
+                        selectionSummary.totalCount
+                    )
+                } else {
+                    themedContext.getString(R.string.studio_multi_count, state.rows.size)
+                }
+
                 val postTitle = state.postTitle
                 if (postTitle != null) {
                     postTitleView.isVisible = true
                     postTitleView.text = postTitle
-                    itemCountView.text = themedContext.getString(R.string.studio_multi_count, state.rows.size)
+                    itemCountView.text = countLabel
                     itemCountView.setTextColor(themedContext.getColor(R.color.studio_result_muted))
                     itemCountView.textSize = 12f
                     itemCountView.paint.isFakeBoldText = false
                 } else {
                     postTitleView.isVisible = false
-                    itemCountView.text = themedContext.getString(R.string.studio_multi_count, state.rows.size)
+                    itemCountView.text = countLabel
                     itemCountView.setTextColor(themedContext.getColor(R.color.studio_result_ink))
                     itemCountView.textSize = 17f
                     itemCountView.paint.isFakeBoldText = true
                 }
 
-                val anyActionable = state.rows.any { it.primaryState.isEnabled }
-                downloadAllBtn.isEnabled = !state.batchBusy && anyActionable
-                cardAdapter.submitList(state.rows)
+                selectToggleBtn.setText(
+                    if (selectionSummary.allSelected) R.string.studio_multi_clear_selection
+                    else R.string.studio_multi_select_all
+                )
+                selectToggleBtn.isEnabled = !state.batchBusy && state.rows.isNotEmpty()
+
+                if (selectionSummary.hasSelection) {
+                    downloadAllBtn.text = themedContext.getString(
+                        R.string.studio_multi_download_selected,
+                        selectionSummary.selectedCount
+                    )
+                    downloadAllBtn.isEnabled = !state.batchBusy
+                } else {
+                    downloadAllBtn.setText(R.string.studio_multi_download_all)
+                    val anyActionable = state.rows.any { it.primaryState.isEnabled }
+                    downloadAllBtn.isEnabled = !state.batchBusy && anyActionable
+                }
+
+                val uiRows = state.rows.map { row ->
+                    MultiResultUiRow(row = row, isSelected = row.rowKey in state.selectedKeys)
+                }
+                cardAdapter.submitList(uiRows)
             }
         }
 
         lifecycleScope.launch {
             sessionViewModel.batchEvents.collect { summary ->
+                if (summary.emptySelection) {
+                    Snackbar.make(sheetView, R.string.studio_multi_selection_empty, Snackbar.LENGTH_SHORT).show()
+                    return@collect
+                }
                 val msg = when {
                     summary.failed > 0 -> themedContext.getString(
                         R.string.studio_multi_all_partial_failed,
@@ -268,7 +380,49 @@ class MultiResultListDialog : BottomSheetDialogFragment() {
                         summary.skipped
                     )
                 }
-                Snackbar.make(sheetView, msg, Snackbar.LENGTH_LONG).show()
+                val snackbar = Snackbar.make(sheetView, msg, Snackbar.LENGTH_LONG)
+                if (summary.failed > 0 && summary.failedRowKeys.isNotEmpty()) {
+                    val proxyConfigured = sharedPreferences.getString("proxy", "").orEmpty().trim().isNotEmpty()
+                    val failureUi = DownloadFailureUi(
+                        summary.lastError.orEmpty(),
+                        DownloadFailure.Source.YT_DLP,
+                        proxyConfigured = proxyConfigured
+                    )
+                    val retryOnlyFailed: () -> Unit = {
+                        sessionViewModel.retryFailedRows(
+                            appContext = requireContext().applicationContext,
+                            downloadViewModel = downloadViewModel,
+                            sharedPreferences = sharedPreferences,
+                            failedRowKeys = summary.failedRowKeys,
+                            defaultLabel = strings.defaultValueLabel
+                        )
+                    }
+                    val firstFailedRow = sessionViewModel.uiState.value.rows
+                        .firstOrNull { it.rowKey == summary.failedRowKeys.first() }
+                    val primaryAction = failureUi.actions.firstOrNull { action ->
+                        proxyConfigured || (action != DownloadFailure.Action.PROXY_SETTINGS && action != DownloadFailure.Action.CHECK_PROXY)
+                    }
+                    when (primaryAction) {
+                        DownloadFailure.Action.REPARSE -> {
+                            if (firstFailedRow != null) {
+                                snackbar.setAction(R.string.studio_failure_reparse) {
+                                    openSingleOptions(firstFailedRow, forceReparse = true)
+                                }
+                            } else {
+                                snackbar.setAction(R.string.studio_multi_retry_failed) { retryOnlyFailed() }
+                            }
+                        }
+                        DownloadFailure.Action.PROXY_SETTINGS, DownloadFailure.Action.CHECK_PROXY -> {
+                            snackbar.setAction(failureUi.label(primaryAction)) {
+                                failureUi.perform(themedContext, primaryAction, retryOnlyFailed, null)
+                            }
+                        }
+                        else -> {
+                            snackbar.setAction(R.string.studio_multi_retry_failed) { retryOnlyFailed() }
+                        }
+                    }
+                }
+                snackbar.show()
             }
         }
 
@@ -285,21 +439,38 @@ class MultiResultListDialog : BottomSheetDialogFragment() {
             }
         }
     }
+
+    companion object {
+        private const val KEY_SELECTED_ROW_KEYS = "multi_selected_row_keys"
+    }
 }
 
+internal enum class RowActionSlot { PRIMARY, AUDIO, GIF }
+
 internal data class MultiResultRow(
+    val rowKey: String,
     val index: Int,
     val item: ResultItem,
     val displayTitle: String,
     val spec: CardSpec,
     val primaryState: ActionState,
     val audioState: ActionState,
+    val gifState: ActionState = ActionState.IDLE,
+    val lastError: String? = null,
+)
+
+internal data class MultiResultUiRow(
+    val row: MultiResultRow,
+    val isSelected: Boolean,
 )
 
 internal data class BatchSummary(
     val queued: Int,
     val skipped: Int,
     val failed: Int,
+    val failedRowKeys: List<String> = emptyList(),
+    val lastError: String? = null,
+    val emptySelection: Boolean = false,
 )
 
 internal class MultiResultSessionViewModel : ViewModel() {
@@ -308,6 +479,7 @@ internal class MultiResultSessionViewModel : ViewModel() {
         val loaded: Boolean = false,
         val postTitle: String? = null,
         val rows: List<MultiResultRow> = emptyList(),
+        val selectedKeys: Set<String> = emptySet(),
         val batchBusy: Boolean = false,
     )
 
@@ -315,6 +487,33 @@ internal class MultiResultSessionViewModel : ViewModel() {
     val batchEvents = MutableSharedFlow<BatchSummary>(extraBufferCapacity = 1)
 
     private var loadedIds: List<Long>? = null
+    private var pendingRestoredKeys: Set<String>? = null
+
+    fun restoreSelection(keys: Collection<String>) {
+        if (keys.isEmpty()) return
+        val restoredSet = keys.toSet()
+        if (uiState.value.loaded) {
+            val validKeys = uiState.value.rows.map { it.rowKey }
+            uiState.update { it.copy(selectedKeys = MultiResultCardLogic.pruneSelection(restoredSet, validKeys)) }
+        } else {
+            pendingRestoredKeys = restoredSet
+        }
+    }
+
+    fun toggleRowSelection(rowKey: String) {
+        uiState.update { state ->
+            val validKeys = state.rows.map { it.rowKey }.toSet()
+            if (rowKey !in validKeys) return@update state
+            state.copy(selectedKeys = MultiResultCardLogic.toggleSelection(state.selectedKeys, rowKey))
+        }
+    }
+
+    fun toggleSelectAll() {
+        uiState.update { state ->
+            val allKeys = state.rows.map { it.rowKey }
+            state.copy(selectedKeys = MultiResultCardLogic.toggleSelectAll(state.selectedKeys, allKeys))
+        }
+    }
 
     fun ensureLoaded(
         appContext: android.content.Context,
@@ -362,8 +561,11 @@ internal class MultiResultSessionViewModel : ViewModel() {
                         audioContainerPref = audioPref,
                         compatibilityMode = compat,
                         strings = strings,
+                        thumb = item.thumb,
+                        website = item.website,
                     )
                     MultiResultRow(
+                        rowKey = MultiResultCardLogic.buildRowKey(idx, item),
                         index = oneBased,
                         item = item,
                         displayTitle = MultiResultCardLogic.resolveItemDisplayTitle(item, oneBased, strings.itemFallback),
@@ -374,10 +576,14 @@ internal class MultiResultSessionViewModel : ViewModel() {
                 }
                 MultiResultCardLogic.extractPostTitle(ordered) to rows
             }
+            val validKeys = built.second.map { it.rowKey }
+            val restored = pendingRestoredKeys?.let { MultiResultCardLogic.pruneSelection(it, validKeys) } ?: emptySet()
+            pendingRestoredKeys = null
             uiState.value = UiState(
                 loaded = true,
                 postTitle = built.first,
                 rows = built.second,
+                selectedKeys = restored,
                 batchBusy = false,
             )
         }
@@ -421,78 +627,142 @@ internal class MultiResultSessionViewModel : ViewModel() {
         appContext: android.content.Context,
         downloadViewModel: DownloadViewModel,
         sharedPreferences: SharedPreferences,
-        itemId: Long,
-        forAudioSecondary: Boolean,
+        rowKey: String,
+        slot: RowActionSlot,
         defaultLabel: String,
     ) {
-        val row = uiState.value.rows.firstOrNull { it.item.id == itemId } ?: return
-        val currentState = if (forAudioSecondary) row.audioState else row.primaryState
+        val row = uiState.value.rows.firstOrNull { it.rowKey == rowKey } ?: return
+        val currentState = when (slot) {
+            RowActionSlot.PRIMARY -> row.primaryState
+            RowActionSlot.AUDIO -> row.audioState
+            RowActionSlot.GIF -> row.gifState
+        }
         if (!currentState.isEnabled) return
 
-        updateRowState(itemId, forAudioSecondary, MultiResultCardLogic.transition(currentState, ActionEvent.Click))
+        updateRowState(rowKey, slot, MultiResultCardLogic.transition(currentState, ActionEvent.Click), error = null)
 
         viewModelScope.launch {
-            val event = withContext(Dispatchers.IO) {
+            val (event, errorMsg) = withContext(Dispatchers.IO) {
                 enqueueOneInternal(
                     appContext = appContext,
                     downloadViewModel = downloadViewModel,
                     sharedPreferences = sharedPreferences,
                     item = row.item,
-                    targetType = if (forAudioSecondary) DownloadType.audio else row.spec.primaryType,
-                    defaultLabel = defaultLabel
+                    targetType = when (slot) {
+                        RowActionSlot.AUDIO -> DownloadType.audio
+                        RowActionSlot.GIF -> DownloadType.video
+                        RowActionSlot.PRIMARY -> row.spec.primaryType
+                    },
+                    defaultLabel = defaultLabel,
+                    forceGifRecode = slot == RowActionSlot.GIF,
                 )
             }
             updateRowState(
-                itemId = itemId,
-                forAudioSecondary = forAudioSecondary,
-                next = MultiResultCardLogic.transition(ActionState.QUEUING, event)
+                rowKey = rowKey,
+                slot = slot,
+                next = MultiResultCardLogic.transition(ActionState.QUEUING, event),
+                error = errorMsg
             )
+            if (event == ActionEvent.EnqueueFailed) {
+                batchEvents.tryEmit(
+                    BatchSummary(
+                        queued = 0,
+                        skipped = 0,
+                        failed = 1,
+                        failedRowKeys = listOf(rowKey),
+                        lastError = errorMsg
+                    )
+                )
+            }
         }
     }
 
-    fun enqueueAll(
+    fun enqueueBatch(
         appContext: android.content.Context,
         downloadViewModel: DownloadViewModel,
         sharedPreferences: SharedPreferences,
+        selectedMode: Boolean,
+        selectedKeysSnapshot: Set<String>,
         defaultLabel: String,
     ) {
         if (uiState.value.batchBusy) return
+        val rowsSnapshot = uiState.value.rows
+        val resolution = MultiResultCardLogic.resolveBatchTargets(
+            rows = rowsSnapshot,
+            selectedKeysSnapshot = selectedKeysSnapshot,
+            selectedMode = selectedMode,
+            keyOf = { it.rowKey }
+        )
+        val targets = when (resolution) {
+            BatchTargetResolution.EmptySelection -> {
+                batchEvents.tryEmit(BatchSummary(queued = 0, skipped = 0, failed = 0, emptySelection = true))
+                return
+            }
+            is BatchTargetResolution.Ready -> resolution.targets
+        }
+
+        enqueueTargetsInternal(appContext, downloadViewModel, sharedPreferences, targets, defaultLabel)
+    }
+
+    fun retryFailedRows(
+        appContext: android.content.Context,
+        downloadViewModel: DownloadViewModel,
+        sharedPreferences: SharedPreferences,
+        failedRowKeys: List<String>,
+        defaultLabel: String,
+    ) {
+        if (uiState.value.batchBusy) return
+        val failedKeySet = failedRowKeys.toSet()
+        val targets = uiState.value.rows.filter { it.rowKey in failedKeySet && it.primaryState == ActionState.FAILED }
+        if (targets.isEmpty()) return
+        enqueueTargetsInternal(appContext, downloadViewModel, sharedPreferences, targets, defaultLabel)
+    }
+
+    private fun enqueueTargetsInternal(
+        appContext: android.content.Context,
+        downloadViewModel: DownloadViewModel,
+        sharedPreferences: SharedPreferences,
+        targets: List<MultiResultRow>,
+        defaultLabel: String,
+    ) {
         uiState.update { it.copy(batchBusy = true) }
 
         viewModelScope.launch {
             var queued = 0
             var skipped = 0
             var failed = 0
+            val failedRowKeys = mutableListOf<String>()
+            var lastError: String? = null
 
             val snapshot = withContext(Dispatchers.IO) {
                 loadExistingSnapshot(
                     appContext,
                     downloadViewModel,
                     sharedPreferences,
-                    uiState.value.rows.map { it.item }
+                    targets.map { it.item }
                 )
             }
 
-            val rowsSnapshot = uiState.value.rows
-            for (row in rowsSnapshot) {
-                val latestRow = uiState.value.rows.firstOrNull { it.item.id == row.item.id } ?: continue
+            for (row in targets) {
+                val latestRow = uiState.value.rows.firstOrNull { it.rowKey == row.rowKey } ?: continue
                 val preCheck = snapshot.stateFor(latestRow.item, latestRow.spec.primaryType)
                 if (latestRow.primaryState.isTerminalQueuedOrDone) {
                     skipped++
                     continue
                 }
                 if (preCheck.isTerminalQueuedOrDone) {
-                    updateRowState(latestRow.item.id, false, preCheck)
+                    updateRowState(latestRow.rowKey, RowActionSlot.PRIMARY, preCheck, error = null)
                     skipped++
                     continue
                 }
 
                 updateRowState(
-                    latestRow.item.id,
-                    false,
-                    MultiResultCardLogic.transition(latestRow.primaryState, ActionEvent.Click)
+                    latestRow.rowKey,
+                    RowActionSlot.PRIMARY,
+                    MultiResultCardLogic.transition(latestRow.primaryState, ActionEvent.Click),
+                    error = null
                 )
-                val event = withContext(Dispatchers.IO) {
+                val (event, errorMsg) = withContext(Dispatchers.IO) {
                     enqueueOneInternal(
                         appContext = appContext,
                         downloadViewModel = downloadViewModel,
@@ -503,17 +773,29 @@ internal class MultiResultSessionViewModel : ViewModel() {
                     )
                 }
                 val finalState = MultiResultCardLogic.transition(ActionState.QUEUING, event)
-                updateRowState(latestRow.item.id, false, finalState)
+                updateRowState(latestRow.rowKey, RowActionSlot.PRIMARY, finalState, error = errorMsg)
                 when (event) {
                     ActionEvent.EnqueueSucceeded -> queued++
                     is ActionEvent.DuplicateDetected -> skipped++
-                    ActionEvent.EnqueueFailed -> failed++
+                    ActionEvent.EnqueueFailed -> {
+                        failed++
+                        failedRowKeys.add(latestRow.rowKey)
+                        if (!errorMsg.isNullOrBlank()) lastError = errorMsg
+                    }
                     ActionEvent.Click -> Unit
                 }
             }
 
             uiState.update { it.copy(batchBusy = false) }
-            batchEvents.tryEmit(BatchSummary(queued = queued, skipped = skipped, failed = failed))
+            batchEvents.tryEmit(
+                BatchSummary(
+                    queued = queued,
+                    skipped = skipped,
+                    failed = failed,
+                    failedRowKeys = failedRowKeys,
+                    lastError = lastError
+                )
+            )
         }
     }
 
@@ -524,22 +806,27 @@ internal class MultiResultSessionViewModel : ViewModel() {
         item: ResultItem,
         targetType: DownloadType,
         defaultLabel: String,
-    ): ActionEvent {
+        forceGifRecode: Boolean = false,
+    ): Pair<ActionEvent, String?> {
         return try {
-            val snapshot = loadExistingSnapshot(appContext, downloadViewModel, sharedPreferences, listOf(item))
-            val existingState = snapshot.stateFor(item, targetType)
-            if (existingState == ActionState.ALREADY_QUEUED) {
-                return ActionEvent.DuplicateDetected(alreadyDownloaded = false)
-            }
-            if (existingState == ActionState.ALREADY_DOWNLOADED) {
-                return ActionEvent.DuplicateDetected(alreadyDownloaded = true)
+            val snapshot = if (!forceGifRecode) {
+                loadExistingSnapshot(appContext, downloadViewModel, sharedPreferences, listOf(item))
+            } else null
+            if (snapshot != null) {
+                val existingState = snapshot.stateFor(item, targetType)
+                if (existingState == ActionState.ALREADY_QUEUED) {
+                    return ActionEvent.DuplicateDetected(alreadyDownloaded = false) to null
+                }
+                if (existingState == ActionState.ALREADY_DOWNLOADED) {
+                    return ActionEvent.DuplicateDetected(alreadyDownloaded = true) to null
+                }
             }
 
             val downloadItem: DownloadItem = downloadViewModel.createDownloadItemFromResult(
                 result = item,
                 givenType = targetType
             )
-            if (targetType == DownloadType.video && downloadItem.container.equals("gif", ignoreCase = true)) {
+            if (forceGifRecode || (targetType == DownloadType.video && downloadItem.container.equals("gif", ignoreCase = true))) {
                 DownloadVideoFragment.applyVideoContainerSelection(
                     downloadItem = downloadItem,
                     selectedContainer = "gif",
@@ -547,30 +834,33 @@ internal class MultiResultSessionViewModel : ViewModel() {
                 )
             }
 
-            val res = downloadViewModel.queueDownloads(listOf(downloadItem), ignoreDuplicates = false)
-            if (res.duplicateDownloadIDs.isNotEmpty()) {
+            val res = downloadViewModel.queueDownloads(listOf(downloadItem), ignoreDuplicates = forceGifRecode)
+            if (!forceGifRecode && res.duplicateDownloadIDs.isNotEmpty()) {
                 val downloaded = res.duplicateDownloadIDs.any { it.historyItemID != null } ||
-                    snapshot.isInArchive(item)
+                    (snapshot?.isInArchive(item) == true)
                 downloadViewModel.alreadyExistsUiState.value = emptyList()
                 downloadViewModel.deleteWithDuplicateStatus()
-                ActionEvent.DuplicateDetected(alreadyDownloaded = downloaded)
+                ActionEvent.DuplicateDetected(alreadyDownloaded = downloaded) to null
             } else {
-                ActionEvent.EnqueueSucceeded
+                ActionEvent.EnqueueSucceeded to null
             }
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Exception) {
-            ActionEvent.EnqueueFailed
+        } catch (e: Exception) {
+            ActionEvent.EnqueueFailed to DownloadFailure.sanitizeDetail(e.message ?: e.javaClass.simpleName)
         }
     }
 
-    private fun updateRowState(itemId: Long, forAudioSecondary: Boolean, next: ActionState) {
+    private fun updateRowState(rowKey: String, slot: RowActionSlot, next: ActionState, error: String?) {
         uiState.update { state ->
             state.copy(
                 rows = state.rows.map { row ->
-                    if (row.item.id != itemId) row
-                    else if (forAudioSecondary) row.copy(audioState = next)
-                    else row.copy(primaryState = next)
+                    if (row.rowKey != rowKey) row
+                    else when (slot) {
+                        RowActionSlot.PRIMARY -> row.copy(primaryState = next, lastError = error)
+                        RowActionSlot.AUDIO -> row.copy(audioState = next, lastError = error ?: row.lastError)
+                        RowActionSlot.GIF -> row.copy(gifState = next, lastError = error ?: row.lastError)
+                    }
                 }
             )
         }
@@ -649,12 +939,18 @@ private class MultiResultCardAdapter(
     private val themedContext: android.content.Context,
     private val strings: CardStrings,
     private val hideThumb: Boolean,
+    private val onToggleSelect: (String) -> Unit,
+    private val onPreviewClick: (MultiResultRow) -> Unit,
     private val onPrimaryClick: (MultiResultRow) -> Unit,
+    private val onPrimaryLongClick: (MultiResultRow) -> Boolean,
     private val onAudioClick: (MultiResultRow) -> Unit,
+    private val onGifClick: (MultiResultRow) -> Unit,
     private val onExpandOptions: (MultiResultRow) -> Unit,
-) : ListAdapter<MultiResultRow, MultiResultCardAdapter.Holder>(DIFF) {
+) : ListAdapter<MultiResultUiRow, MultiResultCardAdapter.Holder>(DIFF) {
 
     class Holder(view: View) : RecyclerView.ViewHolder(view) {
+        val checkbox: MaterialCheckBox = view.findViewById(R.id.multi_card_checkbox)
+        val thumbContainer: View = view.findViewById(R.id.multi_thumb_container)
         val thumb: ImageView = view.findViewById(R.id.multi_card_thumb)
         val duration: TextView = view.findViewById(R.id.multi_card_duration)
         val title: TextView = view.findViewById(R.id.multi_card_title)
@@ -669,8 +965,18 @@ private class MultiResultCardAdapter(
     }
 
     override fun onBindViewHolder(holder: Holder, position: Int) {
-        val row = getItem(position)
+        val uiRow = getItem(position)
+        val row = uiRow.row
+
+        holder.checkbox.setOnCheckedChangeListener(null)
+        holder.checkbox.isChecked = uiRow.isSelected
+        holder.checkbox.contentDescription = row.displayTitle
+        holder.checkbox.setOnCheckedChangeListener { _, _ ->
+            onToggleSelect(row.rowKey)
+        }
+
         holder.thumb.loadThumbnail(hideThumb, row.item.thumb)
+        holder.thumbContainer.setOnClickListener { onPreviewClick(row) }
 
         val dur = row.item.duration.trim()
         val hasDuration = dur.isNotEmpty() && dur != "-1" && dur != "0:00" && dur != "0"
@@ -683,12 +989,17 @@ private class MultiResultCardAdapter(
         holder.primaryBtn.isEnabled = row.primaryState.isEnabled
         applyPrimaryTint(holder.primaryBtn, row.primaryState)
         holder.primaryBtn.setOnClickListener { onPrimaryClick(row) }
+        holder.primaryBtn.setOnLongClickListener { onPrimaryLongClick(row) }
 
-        holder.audioBtn.isVisible = row.spec.showAudioSecondary
+        holder.audioBtn.isVisible = row.spec.showAudioSecondary || row.spec.showGifSecondary
         if (row.spec.showAudioSecondary) {
             holder.audioBtn.text = MultiResultCardLogic.audioButtonText(row.audioState, strings)
             holder.audioBtn.isEnabled = row.audioState.isEnabled
             holder.audioBtn.setOnClickListener { onAudioClick(row) }
+        } else if (row.spec.showGifSecondary) {
+            holder.audioBtn.text = MultiResultCardLogic.gifButtonText(row.gifState, strings)
+            holder.audioBtn.isEnabled = row.gifState.isEnabled
+            holder.audioBtn.setOnClickListener { onGifClick(row) }
         }
 
         holder.optionsBtn.setOnClickListener { onExpandOptions(row) }
@@ -712,11 +1023,11 @@ private class MultiResultCardAdapter(
     }
 
     companion object {
-        private val DIFF = object : DiffUtil.ItemCallback<MultiResultRow>() {
-            override fun areItemsTheSame(oldItem: MultiResultRow, newItem: MultiResultRow): Boolean =
-                oldItem.item.id == newItem.item.id
+        private val DIFF = object : DiffUtil.ItemCallback<MultiResultUiRow>() {
+            override fun areItemsTheSame(oldItem: MultiResultUiRow, newItem: MultiResultUiRow): Boolean =
+                oldItem.row.rowKey == newItem.row.rowKey
 
-            override fun areContentsTheSame(oldItem: MultiResultRow, newItem: MultiResultRow): Boolean =
+            override fun areContentsTheSame(oldItem: MultiResultUiRow, newItem: MultiResultUiRow): Boolean =
                 oldItem == newItem
         }
     }

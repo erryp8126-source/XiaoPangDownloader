@@ -21,8 +21,13 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.snackbar.Snackbar
 import com.yunx.app.MainActivity as YunxActivity
 
-internal class DownloadFailureUi(val raw: String, private val source: Source) {
-    private val classification = DownloadFailure.classify(raw, source)
+internal class DownloadFailureUi(
+    val raw: String,
+    private val source: Source,
+    private val proxyConfigured: Boolean = true,
+) {
+    val sanitizedRaw: String = DownloadFailure.sanitizeDetail(raw)
+    private val classification = DownloadFailure.classify(raw, source, proxyConfigured)
     val type get() = classification.type
     val actions get() = classification.actions
     val allowRetry get() = type != Type.UNAVAILABLE && type != Type.PRIVATE && type != Type.REGION
@@ -31,7 +36,7 @@ internal class DownloadFailureUi(val raw: String, private val source: Source) {
 
     fun summary(resources: android.content.res.Resources): String {
         val text = when (classification.type) {
-            Type.CONNECTION -> if (source == Source.YUNX) R.string.studio_failure_direct else R.string.studio_failure_connection
+            Type.CONNECTION -> if (source == Source.YUNX || !proxyConfigured) R.string.studio_failure_direct else R.string.studio_failure_connection
             Type.TIMEOUT -> R.string.studio_failure_timeout
             Type.LINK_REJECTED -> R.string.studio_failure_link
             Type.RATE_LIMITED -> R.string.studio_failure_rate
@@ -43,7 +48,7 @@ internal class DownloadFailureUi(val raw: String, private val source: Source) {
             Type.UNAVAILABLE -> R.string.studio_failure_unavailable
             Type.PRIVATE -> R.string.studio_failure_private
             Type.REGION -> R.string.studio_failure_region
-            Type.OTHER -> return raw.ifBlank { resources.getString(R.string.failed_download) }
+            Type.OTHER -> return sanitizedRaw.ifBlank { resources.getString(R.string.failed_download) }
         }
         return resources.getString(text)
     }
@@ -83,12 +88,13 @@ internal class DownloadFailureUi(val raw: String, private val source: Source) {
 
     fun details(context: Context, retry: (() -> Unit)? = null, reparse: (() -> Unit)? = null) {
         val dialogContext = if (source == Source.YUNX) ContextThemeWrapper(context, R.style.StudioTheme) else context
+        val detailText = sanitizedRaw
         val builder = MaterialAlertDialogBuilder(dialogContext)
             .setTitle(R.string.studio_failure_details)
-            .setMessage(summary(context).let { if (it == raw || raw.isBlank()) it else "$it\n\n$raw" })
+            .setMessage(summary(context).let { if (it == detailText || detailText.isBlank()) it else "$it\n\n$detailText" })
             .setNeutralButton(R.string.studio_failure_copy) { _, _ ->
                 context.getSystemService(ClipboardManager::class.java)
-                    ?.setPrimaryClip(ClipData.newPlainText(context.getString(R.string.studio_failure_details), raw))
+                    ?.setPrimaryClip(ClipData.newPlainText(context.getString(R.string.studio_failure_details), detailText))
                 Toast.makeText(context, R.string.copied_to_clipboard, Toast.LENGTH_SHORT).show()
             }
         val available = actions.filter {

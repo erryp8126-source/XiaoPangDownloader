@@ -43,6 +43,8 @@ import com.deniscerri.ytdl.receiver.ShareActivity
 import com.deniscerri.ytdl.ui.BaseActivity
 import com.deniscerri.ytdl.ui.more.cookies.WebViewActivity
 import com.deniscerri.ytdl.util.UiUtil
+import com.deniscerri.ytdl.util.XPhotoFallbackClient
+import com.deniscerri.ytdl.util.XPhotoFallbackParser
 import com.google.android.material.bottomsheet.BottomSheetBehavior
 import com.google.android.material.bottomsheet.BottomSheetDialogFragment
 import com.google.android.material.button.MaterialButton
@@ -88,6 +90,7 @@ class DownloadBottomSheetDialog : BottomSheetDialogFragment() {
     private var disableUpdateData : Boolean = false
     private var currentDownloadItem: DownloadItem? = null
     private var incognito: Boolean = false
+    private var xPhotoFallbackTriggered: Boolean = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -117,10 +120,15 @@ class DownloadBottomSheetDialog : BottomSheetDialogFragment() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
-        val downloadItem = getDownloadItem()
+        if (!::result.isInitialized) return
         downloadCardViewModel.setResultItem(result)
-        downloadCardViewModel.setDownloadItem(downloadItem)
-        arguments?.putSerializable("type", downloadItem.type)
+        val downloadItem = runCatching {
+            if (::tabLayout.isInitialized && ::fragmentAdapter.isInitialized) getDownloadItem() else null
+        }.getOrNull()
+        if (downloadItem != null) {
+            downloadCardViewModel.setDownloadItem(downloadItem)
+            arguments?.putSerializable("type", downloadItem.type)
+        }
     }
 
     @SuppressLint("RestrictedApi", "InflateParams")
@@ -131,8 +139,13 @@ class DownloadBottomSheetDialog : BottomSheetDialogFragment() {
         dialog.window?.navigationBarColor = SurfaceColors.SURFACE_1.getColor(requireActivity())
         parentActivity = activity as BaseActivity
         if (!::result.isInitialized) return
-        preview = DownloadMediaPreview(view.findViewById(R.id.media_preview), resultViewModel, lifecycleScope,
-            sharedPreferences.getStringSet("hide_thumbnails", emptySet()).orEmpty().contains("home")).also {
+        preview = DownloadMediaPreview(
+            view = view.findViewById(R.id.media_preview),
+            model = resultViewModel,
+            scope = lifecycleScope,
+            hideCover = sharedPreferences.getStringSet("hide_thumbnails", emptySet()).orEmpty().contains("home"),
+            onReparse = { initUpdateData() }
+        ).also {
             it.bind(result)
         }
 
@@ -473,26 +486,57 @@ class DownloadBottomSheetDialog : BottomSheetDialogFragment() {
             }
         }
 
-        lifecycleScope.launch {
-            resultViewModel.uiState.collectLatest { res ->
-                if (res.errorMessage != null){
-                    kotlin.runCatching {
-                        UiUtil.handleNoResults(requireActivity(), res.errorMessage!!,
-                            url = result.url,
-                            continueAnyway =  true,
-                            continued = {},
-                            cookieFetch = {
-                                val myIntent = Intent(requireContext(), WebViewActivity::class.java)
-                                myIntent.putExtra("url", "https://${URL(result.url).host}")
-                                cookiesFetchedResultLauncher.launch(myIntent)
-                            },
-                            closed = {
-                                dismiss()
-                            }
-                        )
+        fun showNoResultsDialog(errMsg: String) {
+            kotlin.runCatching {
+                if (!isAdded) return
+                UiUtil.handleNoResults(requireActivity(), errMsg,
+                    url = result.url,
+                    continueAnyway = true,
+                    continued = {},
+                    cookieFetch = {
+                        val myIntent = Intent(requireContext(), WebViewActivity::class.java)
+                        myIntent.putExtra("url", "https://${URL(result.url).host}")
+                        cookiesFetchedResultLauncher.launch(myIntent)
+                    },
+                    closed = {
+                        dismiss()
                     }
+                )
+            }
+        }
 
-                    resultViewModel.uiState.update {it.copy(errorMessage  = null) }
+        fun tryOpenXPhotoFallback(statusId: String, onNoPhotos: (() -> Unit)? = null) {
+            if (xPhotoFallbackTriggered) return
+            xPhotoFallbackTriggered = true
+            val hostActivity = activity
+            if (hostActivity == null || hostActivity.isFinishing || hostActivity.isDestroyed) {
+                onNoPhotos?.invoke()
+                return
+            }
+            Toast.makeText(hostActivity, R.string.studio_x_photo_fallback_hint, Toast.LENGTH_SHORT).show()
+            lifecycleScope.launch {
+                val xPost = runCatching { XPhotoFallbackClient.fetch(statusId) }.getOrNull()
+                if (xPost != null && xPost.photos.isNotEmpty() && !hostActivity.isFinishing && !hostActivity.isDestroyed) {
+                    dismissAllowingStateLoss()
+                    StudioXPhotoFallbackDialog(hostActivity, hostActivity, xPost).show()
+                } else {
+                    onNoPhotos?.invoke()
+                }
+            }
+        }
+
+        lifecycleScope.launch {
+            resultViewModel.uiState.collect { res ->
+                val errMsg = res.errorMessage ?: return@collect
+                resultViewModel.uiState.update { it.copy(errorMessage = null) }
+
+                val xStatusId = if (XPhotoFallbackParser.isNoVideoInTweetError(errMsg)) {
+                    XPhotoFallbackParser.extractStatusId(result.url)
+                } else null
+                if (xStatusId != null) {
+                    tryOpenXPhotoFallback(xStatusId) { showNoResultsDialog(errMsg) }
+                } else {
+                    showNoResultsDialog(errMsg)
                 }
             }
         }
@@ -555,6 +599,11 @@ class DownloadBottomSheetDialog : BottomSheetDialogFragment() {
                                     R.id.action_downloadBottomSheetDialog_to_selectPlaylistItemsDialog,
                                     bundleOf("resultIDs" to ids)
                                 )
+                            }
+                        } else if (result.isEmpty()) {
+                            val xStatusId = XPhotoFallbackParser.extractStatusId(this@DownloadBottomSheetDialog.result.url)
+                            if (xStatusId != null) {
+                                tryOpenXPhotoFallback(xStatusId)
                             }
                         }
 

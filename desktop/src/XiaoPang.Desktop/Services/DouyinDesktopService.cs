@@ -178,6 +178,7 @@ public sealed class DouyinDesktopService
     private readonly SemaphoreSlim _webViewLock = new(1, 1);
     private readonly string _userDataFolder;
     private readonly string _previewCacheDir;
+    private CoreWebView2Environment? _sharedEnv;
     private bool _webViewInitialized;
 
     public DouyinDesktopService(AppLogger logger)
@@ -190,12 +191,13 @@ public sealed class DouyinDesktopService
     }
 
     public string UserDataFolder => _userDataFolder;
+    public string PreviewCacheDir => _previewCacheDir;
 
-    public async Task EnsureWebViewInitializedAsync(WebView2 webView)
+    public async Task<CoreWebView2Environment> GetOrCreateSharedEnvironmentAsync()
     {
-        if (_webViewInitialized)
+        if (_sharedEnv is not null)
         {
-            return;
+            return _sharedEnv;
         }
 
         // 强制禁用代理与后台联网组件 + 独立 userDataFolder + 对齐桌面 Chrome UA，避免直连业务或 Browser 后台流量泄露到系统代理
@@ -208,10 +210,21 @@ public sealed class DouyinDesktopService
         {
             AllowSingleSignOnUsingOSPrimaryAccount = false
         };
-        var env = await CoreWebView2Environment.CreateAsync(
+        _sharedEnv = await CoreWebView2Environment.CreateAsync(
             browserExecutableFolder: null,
             userDataFolder: _userDataFolder,
             options: options);
+        return _sharedEnv;
+    }
+
+    public async Task EnsureWebViewInitializedAsync(WebView2 webView)
+    {
+        if (_webViewInitialized)
+        {
+            return;
+        }
+
+        var env = await GetOrCreateSharedEnvironmentAsync();
 
         await webView.EnsureCoreWebView2Async(env);
         webView.CoreWebView2.Settings.UserAgent = DouyinScripts.UaChrome;
@@ -221,6 +234,35 @@ public sealed class DouyinDesktopService
 
         _webViewInitialized = true;
         _logger.Info("DIRECT/WV2", $"WebView2 初始化完成，独立目录={_userDataFolder}，参数=--no-proxy-server");
+    }
+
+    /// <summary>
+    /// Reads cookies strictly for <paramref name="url"/> from the isolated WebView2 CookieManager in memory.
+    /// Never writes cookies to disk or logs.
+    /// </summary>
+    public async Task<string?> GetCookieHeaderForUrlAsync(WebView2 webView, string url, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(url)) return null;
+        await _webViewLock.WaitAsync(ct);
+        try
+        {
+            await EnsureWebViewInitializedAsync(webView);
+            var cookies = await webView.CoreWebView2.CookieManager.GetCookiesAsync(url);
+            if (cookies is null || cookies.Count == 0) return null;
+            var pairs = cookies
+                .Where(c => !string.IsNullOrWhiteSpace(c.Name) && !c.Name.Contains(';') && !c.Value.Contains('\r') && !c.Value.Contains('\n'))
+                .Select(c => $"{c.Name}={c.Value}")
+                .ToList();
+            return pairs.Count > 0 ? string.Join("; ", pairs) : null;
+        }
+        catch
+        {
+            return null;
+        }
+        finally
+        {
+            _webViewLock.Release();
+        }
     }
 
     public async Task<DouyinParseResult> ParseAsync(WebView2 webView, string rawInput, CancellationToken ct = default)
@@ -556,6 +598,15 @@ public sealed class DouyinDesktopService
         CancellationToken ct = default)
     {
         if (!page.HasMotion) return null;
+        if (page.HasLocalMotion)
+        {
+            return page.LocalMotionFile;
+        }
+        if (!page.MotionUrl.StartsWith("http", StringComparison.OrdinalIgnoreCase) && File.Exists(page.MotionUrl))
+        {
+            page.LocalMotionFile = page.MotionUrl;
+            return page.LocalMotionFile;
+        }
         var filePath = Path.Combine(_previewCacheDir, $"{workId}_p{page.PageIndex:D2}_motion.mp4");
         if (File.Exists(filePath) && new FileInfo(filePath).Length > 0)
         {
@@ -576,12 +627,14 @@ public sealed class DouyinDesktopService
         Action<int, int, DouyinPageItem>? onProgress = null,
         string? proxyAddress = null,
         PendingDownload? request = null,
-        Action<PendingDownload>? checkpoint = null)
+        Action<PendingDownload>? checkpoint = null,
+        SaveArchiveMode archiveMode = SaveArchiveMode.Flat)
     {
         if (request is not null) request.GalleryTitle ??= result.Title;
         var prefix = GalleryPlatformMeta.GetKey(result.Platform);
         var safeTitle = DouyinLinkUtils.SanitizeFileName(request?.GalleryTitle ?? result.Title, $"{prefix}_{result.WorkId}");
-        var postDir = Path.Combine(rootOutputDir, $"{safeTitle}_{result.WorkId}");
+        var postDir = SaveArchivePolicy.ResolveGalleryDirectory(
+            rootOutputDir, archiveMode, result.Platform, result.Author, request?.GalleryTitle ?? result.Title, result.WorkId);
         Directory.CreateDirectory(postDir);
 
         async Task<(string ActualPath, long Length)> SaveOneAsync(string key, string url, string path, string tag)
@@ -593,8 +646,17 @@ public sealed class DouyinDesktopService
                     return (prevPath, previous.Length);
             }
 
-            var saved = await DownloadFileAsync(url, path, tag, result.MediaHeaders,
-                result.UseProxyForMedia, proxyAddress, ct);
+            SavedAsset saved;
+            if (!url.StartsWith("http", StringComparison.OrdinalIgnoreCase) && File.Exists(url))
+            {
+                await using var localStream = File.OpenRead(url);
+                saved = await AssetTransfer.SaveAsync(localStream, path, localStream.Length, ct);
+            }
+            else
+            {
+                saved = await DownloadFileAsync(url, path, tag, result.MediaHeaders,
+                    result.UseProxyForMedia, proxyAddress, ct);
+            }
             if (request is not null)
             {
                 request.CompletedAssets[key] = saved;

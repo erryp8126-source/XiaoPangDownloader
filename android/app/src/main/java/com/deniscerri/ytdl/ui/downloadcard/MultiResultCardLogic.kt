@@ -57,6 +57,9 @@ object MultiResultCardLogic {
         val audioInQueue: String = "音频 · 已在队列",
         val audioDownloaded: String = "音频 · 已下载",
         val audioRetry: String = "音频 · 重试",
+        val gifIdle: String = "存为 GIF",
+        val gifQueued: String = "GIF · 已加入队列",
+        val gifRetry: String = "GIF · 重试",
         val itemFallback: String = "第 %1\$d 项",
         val defaultValueLabel: String = "默认",
     ) {
@@ -77,6 +80,9 @@ object MultiResultCardLogic {
                 audioInQueue = context.getString(R.string.studio_multi_audio_in_queue),
                 audioDownloaded = context.getString(R.string.studio_multi_audio_downloaded),
                 audioRetry = context.getString(R.string.studio_multi_audio_retry),
+                gifIdle = context.getString(R.string.studio_multi_save_gif),
+                gifQueued = context.getString(R.string.studio_multi_gif_queued),
+                gifRetry = context.getString(R.string.studio_multi_gif_retry),
                 itemFallback = context.getString(R.string.studio_multi_item_fallback),
                 defaultValueLabel = context.getString(R.string.defaultValue),
             )
@@ -89,7 +95,70 @@ object MultiResultCardLogic {
         val resolvedContainer: String?,
         val idlePrimaryLabel: String,
         val showAudioSecondary: Boolean,
+        val showGifSecondary: Boolean = false,
     )
+
+    data class SelectionSummary(
+        val selectedCount: Int,
+        val totalCount: Int,
+    ) {
+        val hasSelection: Boolean get() = selectedCount > 0
+        val allSelected: Boolean get() = totalCount > 0 && selectedCount >= totalCount
+    }
+
+    sealed interface BatchTargetResolution<out T> {
+        data class Ready<T>(val targets: List<T>, val isSelectedMode: Boolean) : BatchTargetResolution<T>
+        data object EmptySelection : BatchTargetResolution<Nothing>
+    }
+
+    /**
+     * Builds a unique, stable row key even when ResultItem.id == 0, duplicate IDs, or shared URLs occur.
+     */
+    fun buildRowKey(ordinal: Int, item: ResultItem): String =
+        "row_${ordinal}:${item.id}:${item.playlistIndex ?: -1}:${item.url.trim().hashCode()}"
+
+    fun toggleSelection(current: Set<String>, rowKey: String): Set<String> =
+        if (rowKey in current) current - rowKey else current + rowKey
+
+    fun toggleSelectAll(current: Set<String>, allRowKeys: List<String>): Set<String> {
+        val valid = allRowKeys.toSet()
+        val active = current.intersect(valid)
+        return if (active.size >= valid.size && valid.isNotEmpty()) emptySet() else valid
+    }
+
+    fun pruneSelection(current: Set<String>, validRowKeys: Collection<String>): Set<String> {
+        if (current.isEmpty()) return emptySet()
+        val validSet = validRowKeys.toSet()
+        return current.filterTo(LinkedHashSet()) { it in validSet }
+    }
+
+    fun summarizeSelection(selectedKeys: Set<String>, allRowKeys: List<String>): SelectionSummary {
+        val validCount = pruneSelection(selectedKeys, allRowKeys).size
+        return SelectionSummary(selectedCount = validCount, totalCount = allRowKeys.size)
+    }
+
+    /**
+     * Resolves batch enqueue targets strictly according to the selection snapshot at press time.
+     * When [selectedMode] is true (user tapped "Download selected"), an empty/stale selection
+     * MUST NOT silently fall back to downloading all items.
+     */
+    fun <T> resolveBatchTargets(
+        rows: List<T>,
+        selectedKeysSnapshot: Set<String>,
+        selectedMode: Boolean,
+        keyOf: (T) -> String,
+    ): BatchTargetResolution<T> {
+        if (rows.isEmpty()) return BatchTargetResolution.EmptySelection
+        if (!selectedMode) {
+            return BatchTargetResolution.Ready(targets = rows, isSelectedMode = false)
+        }
+        val targets = rows.filter { keyOf(it) in selectedKeysSnapshot }
+        return if (targets.isEmpty()) {
+            BatchTargetResolution.EmptySelection
+        } else {
+            BatchTargetResolution.Ready(targets = targets, isSelectedMode = true)
+        }
+    }
 
     fun shouldUseCardList(resultCount: Int, isShareActivity: Boolean = false): Boolean =
         !isShareActivity && resultCount in 2..MULTI_RESULT_CARD_LIMIT
@@ -130,6 +199,8 @@ object MultiResultCardLogic {
         audioContainerPref: String = "",
         compatibilityMode: Boolean = false,
         strings: CardStrings = CardStrings(),
+        thumb: String = "",
+        website: String = "",
     ): CardSpec {
         val videoFormats = formats.filter { StudioFormatCurator.isVideo(it) }
         val audioOnlyFormats = formats.filter { !StudioFormatCurator.isVideo(it) && StudioFormatCurator.hasAudio(it) }
@@ -187,6 +258,7 @@ object MultiResultCardLogic {
         val hasConcreteFormats = formats.any { !StudioFormatCurator.isGenericPlaceholder(it) }
         val hasExtractableAudio = !hasConcreteFormats || formats.any { StudioFormatCurator.hasAudio(it) }
         val showAudioSecondary = !isGif && hasExtractableAudio
+        val showGifSecondary = !isGif && !showAudioSecondary && isLoopingGifCandidate(formats, url, thumb, website)
 
         val label = when {
             isGif -> strings.downloadGif
@@ -200,7 +272,36 @@ object MultiResultCardLogic {
             resolvedContainer = container,
             idlePrimaryLabel = label,
             showAudioSecondary = showAudioSecondary,
+            showGifSecondary = showGifSecondary,
         )
+    }
+
+    internal fun isLoopingGifCandidate(
+        formats: List<Format>,
+        url: String,
+        thumb: String,
+        website: String,
+    ): Boolean {
+        val siteLower = website.trim().lowercase(Locale.ROOT)
+        if (siteLower in setOf("giphy", "tenor", "gfycat", "redgifs")) return true
+        if (isAnimatedGifUrl(url) || isAnimatedGifUrl(thumb)) return true
+        return formats.any { f ->
+            f.container.trim().equals("gif", ignoreCase = true) ||
+                f.vcodec.trim().equals("gif", ignoreCase = true) ||
+                f.format_note.trim().lowercase(Locale.ROOT) in setOf("gif", "animated_gif", "animated-gif") ||
+                isAnimatedGifUrl(f.url.orEmpty())
+        }
+    }
+
+    private fun isAnimatedGifUrl(raw: String): Boolean {
+        val clean = raw.trim().substringBefore('?').substringBefore('#').lowercase(Locale.ROOT)
+        if (clean.isEmpty()) return false
+        return clean.endsWith(".gif") ||
+            clean.contains("/tweet_video/") ||
+            clean.contains("/tweet_video_thumb/") ||
+            clean.contains("giphy.com/") ||
+            clean.contains("tenor.com/") ||
+            clean.contains("redgifs.com/")
     }
 
     private fun resolveSavedVideoContainer(
@@ -324,5 +425,14 @@ object MultiResultCardLogic {
         ActionState.ALREADY_QUEUED -> strings.audioInQueue
         ActionState.ALREADY_DOWNLOADED -> strings.audioDownloaded
         ActionState.FAILED -> strings.audioRetry
+    }
+
+    fun gifButtonText(
+        state: ActionState,
+        strings: CardStrings = CardStrings(),
+    ): String = when (state) {
+        ActionState.IDLE, ActionState.QUEUING -> strings.gifIdle
+        ActionState.QUEUED, ActionState.ALREADY_QUEUED, ActionState.ALREADY_DOWNLOADED -> strings.gifQueued
+        ActionState.FAILED -> strings.gifRetry
     }
 }

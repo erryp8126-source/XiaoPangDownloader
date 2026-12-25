@@ -9,7 +9,8 @@ public static class VideoIdentity
     private static string Fingerprint(string text) =>
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text))).ToLowerInvariant();
 
-    public static string Source(string url) => Fingerprint(url.Trim());
+    public static string Source(string url, int? playlistIndex = null) =>
+        Fingerprint(playlistIndex is null ? url.Trim() : $"{url.Trim()}\nitem:{playlistIndex}");
 
     public static string OutputTemplate(string url, string selector) =>
         $"%(title).80s [%(id).40s-{Fingerprint(url.Trim() + "\n" + selector)[..16]}].%(ext)s";

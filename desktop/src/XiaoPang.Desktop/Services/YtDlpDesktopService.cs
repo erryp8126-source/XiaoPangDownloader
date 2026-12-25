@@ -17,12 +17,14 @@ public sealed class YtDlpDesktopService
         _logger = logger;
     }
 
-    public async Task<YtDlpVideoInfo> QueryFormatsAsync(
+    public async Task<IReadOnlyList<YtDlpVideoInfo>> QueryFormatsAsync(
         string videoUrl,
         bool useProxy,
         string proxyInput,
         string? ytDlpPath,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? jsRuntimeArg = null,
+        string? cookiesFilePath = null)
     {
         if (string.IsNullOrWhiteSpace(ytDlpPath) || !File.Exists(ytDlpPath))
         {
@@ -31,7 +33,8 @@ public sealed class YtDlpDesktopService
 
         var proxyArg = await PrepareProxyArgumentAsync(useProxy, proxyInput, ct);
         var modeTag = useProxy ? "PROXY/YTDLP" : "DIRECT/YTDLP";
-        _logger.Info(modeTag, $"开始查询清晰度 url={videoUrl} {(useProxy ? $"proxy={proxyInput.Trim()}" : "proxy=disabled")}");
+        var cookiesTag = string.IsNullOrWhiteSpace(cookiesFilePath) ? "" : " cookies=enabled";
+        _logger.Info(modeTag, $"开始查询清晰度 url={videoUrl} {(useProxy ? $"proxy={proxyInput.Trim()}" : "proxy=disabled")}{cookiesTag}");
 
         var psi = new ProcessStartInfo
         {
@@ -44,7 +47,7 @@ public sealed class YtDlpDesktopService
             StandardErrorEncoding = Encoding.UTF8
         };
 
-        foreach (var arg in YtDlpArgumentBuilder.BuildQueryArguments(videoUrl, proxyArg))
+        foreach (var arg in YtDlpArgumentBuilder.BuildQueryArguments(videoUrl, proxyArg, jsRuntimeArg, cookiesFilePath))
         {
             psi.ArgumentList.Add(arg);
         }
@@ -75,8 +78,8 @@ public sealed class YtDlpDesktopService
             throw new InvalidOperationException($"yt-dlp 查询失败：{errSummary}");
         }
 
-        var info = YtDlpFormatParser.ParseDumpJson(stdout);
-        _logger.Info(modeTag, $"清晰度查询成功 id={info.Id} 标题={info.Title} 可选档位={info.Formats.Count}");
+        var info = YtDlpFormatParser.ParseVideos(stdout);
+        _logger.Info(modeTag, $"解析完成，共 {info.Count} 条视频");
         return info;
     }
 
@@ -90,17 +93,24 @@ public sealed class YtDlpDesktopService
         string? ffmpegPath,
         Action<string>? onOutputLine = null,
         CancellationToken ct = default,
-        string? resumeToken = null)
+        string? resumeToken = null,
+        int? playlistIndex = null,
+        string? expectedId = null,
+        long? previewLimit = null,
+        string? jsRuntimeArg = null,
+        string? cookiesFilePath = null,
+        string? downloadSectionArg = null)
     {
         if (string.IsNullOrWhiteSpace(ytDlpPath) || !File.Exists(ytDlpPath))
         {
             throw new FileNotFoundException("未找到 yt-dlp.exe（请放到 tools\\yt-dlp.exe 或配置系统 PATH）。");
         }
 
-        if (format.NeedsFfmpegMerge && (string.IsNullOrWhiteSpace(ffmpegPath) || !File.Exists(ffmpegPath)))
+        if ((format.NeedsFfmpegMerge || !string.IsNullOrWhiteSpace(downloadSectionArg)) &&
+            (string.IsNullOrWhiteSpace(ffmpegPath) || !File.Exists(ffmpegPath)))
         {
             throw new FileNotFoundException(
-                $"所选档位 {format.DisplayLabel} 需要 FFmpeg 混流，但未找到 ffmpeg.exe（请放到 tools\\ffmpeg.exe，或改选“直出单流”格式）。");
+                $"所选操作（混流或片段截取）需要 FFmpeg，但未找到 ffmpeg.exe（请放到 tools\\ffmpeg.exe）。");
         }
 
         var proxyArg = await PrepareProxyArgumentAsync(useProxy, proxyInput, ct);
@@ -110,7 +120,9 @@ public sealed class YtDlpDesktopService
         var preserveStagingForResume = false;
 
         var modeTag = useProxy ? "PROXY/YTDLP" : "DIRECT/YTDLP";
-        _logger.Info(modeTag, $"开始下载 selector={format.FormatSelector} url={videoUrl} {(useProxy ? $"proxy={proxyInput.Trim()}" : "proxy=disabled")}");
+        var cookiesTag = string.IsNullOrWhiteSpace(cookiesFilePath) ? "" : " cookies=enabled";
+        var sectionTag = string.IsNullOrWhiteSpace(downloadSectionArg) ? "" : $" section={downloadSectionArg}";
+        _logger.Info(modeTag, $"开始下载 selector={format.FormatSelector} url={videoUrl} {(useProxy ? $"proxy={proxyInput.Trim()}" : "proxy=disabled")}{cookiesTag}{sectionTag}");
 
         try
         {
@@ -125,9 +137,15 @@ public sealed class YtDlpDesktopService
                 StandardErrorEncoding = Encoding.UTF8
             };
 
+            if (previewLimit is long limit)
+            {
+                psi.ArgumentList.Add("--max-filesize");
+                psi.ArgumentList.Add(limit.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            }
             var template = Path.Combine(stagingDir, VideoIdentity.OutputTemplate(videoUrl, format.FormatSelector));
             var ffmpegDir = !string.IsNullOrWhiteSpace(ffmpegPath) ? Path.GetDirectoryName(ffmpegPath) : null;
-            foreach (var arg in YtDlpArgumentBuilder.BuildDownloadArguments(videoUrl, format, template, proxyArg, ffmpegDir))
+            foreach (var arg in YtDlpArgumentBuilder.BuildDownloadArguments(
+                videoUrl, format, template, proxyArg, ffmpegDir, playlistIndex, jsRuntimeArg, cookiesFilePath, downloadSectionArg))
             {
                 psi.ArgumentList.Add(arg);
             }
@@ -146,13 +164,18 @@ public sealed class YtDlpDesktopService
                 }
             });
             string? movedPath = null;
+            string? actualId = null;
             var stderrLines = new List<string>();
 
             var readOut = Task.Run(async () =>
             {
                 while (await proc.StandardOutput.ReadLineAsync(ct) is { } line)
                 {
-                    if (line.StartsWith("XIAOPANG_FILE:", StringComparison.Ordinal))
+                    if (line.StartsWith("XIAOPANG_ID:", StringComparison.Ordinal))
+                    {
+                        actualId = line["XIAOPANG_ID:".Length..].Trim();
+                    }
+                    else if (line.StartsWith("XIAOPANG_FILE:", StringComparison.Ordinal))
                     {
                         movedPath = line["XIAOPANG_FILE:".Length..].Trim();
                     }
@@ -196,6 +219,9 @@ public sealed class YtDlpDesktopService
             {
                 throw new FileNotFoundException("yt-dlp 已退出但未定位到最终输出文件。");
             }
+
+            if (playlistIndex.HasValue && expectedId is not null && actualId != expectedId)
+                throw new InvalidDataException("视频顺序已变化，请重新解析后再下载。");
 
             var finalPath = FileNameCollisionPolicy.MoveTempFileAtomically(movedPath, outputDir, Path.GetFileName(movedPath));
             var sizeMb = new FileInfo(finalPath).Length / (1024.0 * 1024.0);

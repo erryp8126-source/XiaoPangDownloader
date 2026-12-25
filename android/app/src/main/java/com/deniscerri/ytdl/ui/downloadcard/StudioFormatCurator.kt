@@ -586,6 +586,65 @@ object StudioFormatCurator {
         }
     }
 
+    /**
+     * Concise, plain-language clarity summary for the quality card and compact rows:
+     * highlights recommendation, resolution/bitrate, format container, and known size without codec/ID clutter.
+     */
+    fun formatSimpleSummary(
+        format: Format,
+        additionalAudioFormats: List<Format> = emptyList(),
+        isRecommended: Boolean = false,
+        showSize: Boolean = true,
+        recommendedLabel: String = "推荐",
+        autoLabel: String = "自动最高画质",
+        labels: Labels = Labels()
+    ): String {
+        val idLower = format.format_id.lowercase(Locale.ROOT)
+        val isAutoGeneric = idLower in setOf("", "0", "best", "ba", "bv") ||
+            format.format_note.equals("best", ignoreCase = true)
+        val isWorstGeneric = idLower in setOf("worst", "wa", "wv") ||
+            format.format_note.equals("worst", ignoreCase = true)
+
+        val primaryTier = when {
+            isAutoGeneric -> null
+            isWorstGeneric -> labels.badgeSaver
+            isVideo(format) -> resolutionTier(format)?.let { tier ->
+                val base = when {
+                    tier >= 4320 -> "8K"
+                    tier >= 2160 -> "4K"
+                    tier >= 1440 -> "2K"
+                    else -> "${tier}P"
+                }
+                val fps = fpsInt(format)?.takeIf { it >= 50 }
+                if (fps != null) "$base ${fps}fps" else base
+            }
+            else -> audioBitrateKbps(format)?.let { "${it} kbps" }
+        }
+
+        val container = format.container.trim().uppercase(Locale.ROOT)
+            .takeUnless { it in setOf("", "?", "DEFAULT", "NONE", "NA") }
+
+        val totalSize = format.filesize.let {
+            if (it > 10L) it + additionalAudioFormats.sumOf { a -> a.filesize.coerceAtLeast(0L) } else it
+        }
+        val approx = format.isFilesizeApprox || additionalAudioFormats.any { it.isFilesizeApprox }
+        val knownSize = if (showSize && totalSize > 1L) {
+            val converted = FileUtil.convertFileSize(totalSize)
+            if (converted == "?") null
+            else if (approx) String.format(Locale.getDefault(), labels.estimateTemplate, converted)
+            else converted
+        } else null
+
+        val parts = buildList {
+            if (isRecommended && !isAutoGeneric) add(recommendedLabel)
+            if (primaryTier != null) add(primaryTier)
+            if (container != null) add(container)
+            if (knownSize != null) add(knownSize)
+        }.distinctBy { it.uppercase(Locale.ROOT) }
+
+        return parts.joinToString(" · ").ifEmpty { autoLabel }
+    }
+
     private fun buildAudioTitle(format: Format, labels: Labels): String {
         val rawNote = format.format_note.trim()
         val noteLower = rawNote.lowercase(Locale.ROOT)

@@ -510,7 +510,26 @@ public static class MultiPlatformPayloadParser
             MediaHeaders: headers);
     }
 
-    public static ParsedGalleryWork ParsePixivAjaxJson(string workId, string illustJson, string pagesJson)
+    public static int DetectPixivIllustType(string illustJson)
+    {
+        try
+        {
+            using var infoDoc = JsonDocument.Parse(illustJson);
+            if (TryGetObj(infoDoc.RootElement, "body", out var body) &&
+                body.TryGetProperty("illustType", out var typeEl) &&
+                typeEl.ValueKind == JsonValueKind.Number)
+            {
+                return typeEl.GetInt32();
+            }
+        }
+        catch
+        {
+            // ignore malformed JSON
+        }
+        return -1;
+    }
+
+    public static ParsedGalleryWork ParsePixivAjaxJson(string workId, string illustJson, string pagesJson, bool allowUgoira = false)
     {
         using var infoDoc = JsonDocument.Parse(illustJson);
         var infoRoot = infoDoc.RootElement;
@@ -537,7 +556,7 @@ public static class MultiPlatformPayloadParser
             throw new InvalidOperationException("Pixiv 接口响应缺少作品 body 数据。");
         }
 
-        if (body.TryGetProperty("illustType", out var typeEl) && typeEl.ValueKind == JsonValueKind.Number && typeEl.GetInt32() == 2)
+        if (!allowUgoira && body.TryGetProperty("illustType", out var typeEl) && typeEl.ValueKind == JsonValueKind.Number && typeEl.GetInt32() == 2)
         {
             throw new InvalidOperationException("Pixiv 动图（ugoira）暂不支持直接下载，请改为插画或漫画作品链接。");
         }

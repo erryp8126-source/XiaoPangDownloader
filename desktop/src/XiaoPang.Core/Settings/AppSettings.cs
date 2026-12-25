@@ -26,6 +26,16 @@ public sealed class AppSettings
 
     public bool WindowMaximized { get; set; }
 
+    public string? YtDlpCookiesFilePath { get; set; }
+
+    public string YtDlpUpdateChannel { get; set; } = nameof(YtDlp.YtDlpUpdateChannel.Stable);
+
+    public string SaveArchiveMode { get; set; } = nameof(Downloads.SaveArchiveMode.Flat);
+
+    public bool LanReceiverEnabled { get; set; }
+
+    public int LanReceiverPort { get; set; } = Integration.LanLinkReceiverLogic.DefaultPort;
+
     /// <summary>
     /// 解析有效保存目录：配置值为合法绝对路径时优先使用，否则回退到默认目录。
     /// </summary>

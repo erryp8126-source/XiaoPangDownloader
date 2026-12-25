@@ -30,24 +30,38 @@ internal object DownloadFailure {
     private val connection = pattern("failed to connect|unable to connect|network connection (?:failed|error)|dns (?:lookup|resolution) failed|网络连接失败|连接被拒绝|域名解析失败|代理连接失败")
     private val proxy = pattern("proxy(?:error| error| authentication)|unable to connect to proxy")
 
+    private val urlQueryRegex = Regex("""(https?://[^\s"'<>?]+)\?[^\s"'<>]+""", RegexOption.IGNORE_CASE)
+    private val secretHeaderRegex = Regex("""(?i)(cookie|authorization|x-csrf-token|proxy-authorization)\s*[:=]\s*[^\r\n]+""")
+    private val secretParamRegex = Regex("""(?i)(token|sig|signature|auth|passwd|password|secret|key)\s*=\s*[^\s&;,"']+""")
+
+    fun sanitizeDetail(raw: String?): String {
+        val text = raw.orEmpty().trim()
+        if (text.isEmpty()) return ""
+        return text
+            .replace(urlQueryRegex, "$1?<redacted>")
+            .replace(secretHeaderRegex, "$1: <redacted>")
+            .replace(secretParamRegex, "$1=<redacted>")
+    }
+
     fun isExplicitProxyFailure(text: String): Boolean = proxy.containsMatchIn(text) ||
         text.contains("代理连接失败") || text.contains("HTTP Error 407", ignoreCase = true)
 
-    fun classify(error: String?, source: Source): Result {
+    fun classify(error: String?, source: Source, proxyConfigured: Boolean = true): Result {
         val text = error.orEmpty()
         val http = httpStatus.findAll(text).mapNotNull { it.groupValues[1].toIntOrNull() }.lastOrNull()
         val ytDlp = source == Source.YT_DLP
+        val allowProxyHint = ytDlp && proxyConfigured
         return when {
             noSpace.containsMatchIn(text) -> Result(Type.NO_SPACE, listOf(Action.STORAGE_SETTINGS))
             noWrite.containsMatchIn(text) -> Result(Type.NO_WRITE_PERMISSION, listOf(Action.STORAGE_SETTINGS))
             storage.containsMatchIn(text) -> Result(Type.STORAGE, listOf(Action.STORAGE_SETTINGS))
             SponsorBlockFallback.isExplicitSponsorBlockNetworkFailure(text) ->
                 if (timeouts.containsMatchIn(text)) {
-                    Result(Type.TIMEOUT, if (ytDlp) listOf(Action.RETRY, Action.CHECK_PROXY) else listOf(Action.RETRY))
+                    Result(Type.TIMEOUT, if (allowProxyHint) listOf(Action.RETRY, Action.CHECK_PROXY) else listOf(Action.RETRY))
                 } else {
-                    connectionResult(ytDlp)
+                    connectionResult(ytDlp, allowProxyHint)
                 }
-            http == 407 -> connectionResult(ytDlp)
+            http == 407 -> connectionResult(ytDlp, allowProxyHint)
             http == 429 || rate.containsMatchIn(text) -> Result(Type.RATE_LIMITED)
             http != null && http in 500..599 -> Result(Type.SERVER, listOf(Action.RETRY))
             privateVideo.containsMatchIn(text) -> Result(Type.PRIVATE)
@@ -58,15 +72,18 @@ internal object DownloadFailure {
             unavailable.containsMatchIn(text) -> Result(Type.UNAVAILABLE)
             http == 403 || expired.containsMatchIn(text) -> Result(Type.LINK_REJECTED, listOf(Action.REPARSE))
             timeouts.containsMatchIn(text) -> Result(Type.TIMEOUT,
-                if (ytDlp) listOf(Action.RETRY, Action.CHECK_PROXY) else listOf(Action.RETRY))
+                if (allowProxyHint) listOf(Action.RETRY, Action.CHECK_PROXY) else listOf(Action.RETRY))
             isExplicitProxyFailure(text) || connection.containsMatchIn(text) ||
-                StudioNetworkFailure.isConnectionError(text) -> connectionResult(ytDlp)
+                StudioNetworkFailure.isConnectionError(text) -> connectionResult(ytDlp, allowProxyHint)
             else -> Result(Type.OTHER)
         }
     }
 
-    private fun connectionResult(ytDlp: Boolean) =
-        Result(Type.CONNECTION, if (ytDlp) listOf(Action.PROXY_SETTINGS) else emptyList())
+    private fun connectionResult(ytDlp: Boolean, allowProxyHint: Boolean) = when {
+        allowProxyHint -> Result(Type.CONNECTION, listOf(Action.PROXY_SETTINGS))
+        ytDlp -> Result(Type.CONNECTION, listOf(Action.RETRY))
+        else -> Result(Type.CONNECTION, emptyList())
+    }
 
     /** Download logs may contain a command, warnings and several progress/retry lines. */
     fun logError(content: String): String? {

@@ -10,13 +10,21 @@
     <SelfContained>false</SelfContained>
     <AssemblyName>XiaoPang.Desktop</AssemblyName>
     <RootNamespace>XiaoPang.Desktop</RootNamespace>
-    <Version>0.4.0</Version>
+    <Version>0.5.0</Version>
     <AssemblyTitle>小庞下载器</AssemblyTitle>
     <Description>小庞下载器 Windows 桌面版</Description>
     <Product>小庞下载器 Windows 桌面版</Product>
     <Company>小庞下载器</Company>
     <ApplicationIcon>Assets\xiaopang_dragon.ico</ApplicationIcon>
   </PropertyGroup>
+
+  <PropertyGroup Condition="'$(EnableR4Verify)' == 'true'">
+    <DefineConstants>$(DefineConstants);XIAOPANG_R4_VERIFY</DefineConstants>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(EnableR4Verify)' != 'true'">
+    <Compile Remove="MainWindow.VerifyR4.cs" />
+  </ItemGroup>
 
   <ItemGroup>
     <Resource Include="Assets\xiaopang_dragon.png" />

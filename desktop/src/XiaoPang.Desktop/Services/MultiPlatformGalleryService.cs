@@ -9,6 +9,9 @@
  * (at your option) any later version.
  */
 
+using System.Diagnostics;
+using System.IO;
+using System.IO.Compression;
 using System.Net;
 using System.Net.Http;
 using System.Text;
@@ -20,7 +23,7 @@ using XiaoPang.Core.Platforms;
 namespace XiaoPang.Desktop.Services;
 
 /// <summary>
-/// 小红书 / 微博 / 快手 / Pixiv 桌面解析服务：统一转为 DouyinParseResult 复用画廊预览与队列保存。
+/// 小红书 / 微博 / 快手 / Pixiv（含动图合成）/ X 图文桌面解析服务：统一转为 DouyinParseResult 复用画廊预览与队列保存。
 /// </summary>
 public sealed class MultiPlatformGalleryService
 {
@@ -35,19 +38,92 @@ public sealed class MultiPlatformGalleryService
         DetectedPlatformLink detected,
         bool useProxyForPixiv,
         string? proxyAddress,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? ffmpegPath = null,
+        string? previewCacheDir = null,
+        string? cookieHeader = null)
     {
         return detected.Platform switch
         {
-            GalleryPlatform.Xiaohongshu => await ParseXiaohongshuAsync(detected, ct),
-            GalleryPlatform.Weibo => await ParseWeiboAsync(detected, ct),
-            GalleryPlatform.Kuaishou => await ParseKuaishouAsync(detected, ct),
-            GalleryPlatform.Pixiv => await ParsePixivAsync(detected, useProxyForPixiv, proxyAddress, ct),
+            GalleryPlatform.Xiaohongshu => await ParseXiaohongshuAsync(detected, cookieHeader, ct),
+            GalleryPlatform.Weibo => await ParseWeiboAsync(detected, cookieHeader, ct),
+            GalleryPlatform.Kuaishou => await ParseKuaishouAsync(detected, cookieHeader, ct),
+            GalleryPlatform.Pixiv => await ParsePixivAsync(detected, useProxyForPixiv, proxyAddress, ffmpegPath, previewCacheDir, ct),
+            GalleryPlatform.X => await ParseXStatusAsync(detected.Id, detected.Url, useProxyForPixiv, proxyAddress, ct),
             _ => throw new NotSupportedException($"暂不支持直接通过 HTTP 解析平台：{detected.Platform}")
         };
     }
 
-    private async Task<DouyinParseResult> ParseXiaohongshuAsync(DetectedPlatformLink detected, CancellationToken ct)
+    public async Task<DouyinParseResult> ParseXStatusAsync(
+        string statusId,
+        string originalUrl,
+        bool useProxy,
+        string? proxyAddress,
+        CancellationToken ct = default)
+    {
+        using var client = CreatePixivHttpClient(useProxy, proxyAddress);
+        var jsonHeaders = new Dictionary<string, string>
+        {
+            ["User-Agent"] = "XiaoPangDownloader/0.5.0",
+            ["Accept"] = "application/json"
+        };
+
+        Exception? lastErr = null;
+        ParsedGalleryWork? work = null;
+
+        // 1. Primary: FxTwitter public status API (reliable in 2026 for photo & mixed tweets)
+        try
+        {
+            var fxUrl = XStatusGalleryParser.BuildFxTwitterUrl(statusId);
+            _logger.Info(useProxy ? "PROXY/X" : "DIRECT/X", $"回退 X 图文解析（FxTwitter）id={statusId}");
+            var (_, fxJson) = await GetStringDirectAsync(client, fxUrl, jsonHeaders, ct);
+            work = XStatusGalleryParser.ParseFxTwitterJson(statusId, fxJson);
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception ex) { lastErr = ex; }
+
+        // 2. Secondary: VxTwitter JSON API
+        if (work is null)
+        {
+            try
+            {
+                var vxUrl = XStatusGalleryParser.BuildVxTwitterUrl(statusId);
+                _logger.Info(useProxy ? "PROXY/X" : "DIRECT/X", $"回退 X 图文解析（VxTwitter）id={statusId}");
+                var (_, vxJson) = await GetStringDirectAsync(client, vxUrl, jsonHeaders, ct);
+                work = XStatusGalleryParser.ParseVxTwitterJson(statusId, vxJson);
+            }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception ex) { lastErr = ex; }
+        }
+
+        // 3. Tertiary: Twitter Syndication endpoint
+        if (work is null)
+        {
+            try
+            {
+                var synUrl = XStatusGalleryParser.BuildSyndicationUrl(statusId);
+                var synHeaders = new Dictionary<string, string>
+                {
+                    ["User-Agent"] = DouyinScripts.UaChrome,
+                    ["Accept"] = "application/json",
+                    ["Referer"] = "https://platform.twitter.com/"
+                };
+                var (_, synJson) = await GetStringDirectAsync(client, synUrl, synHeaders, ct);
+                work = XStatusGalleryParser.ParseSyndicationJson(statusId, synJson);
+            }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception ex) { lastErr = ex; }
+        }
+
+        if (work is null)
+        {
+            throw lastErr ?? new InvalidOperationException("未能从 X 帖子提取图片或媒体。");
+        }
+
+        return ToUnifiedResult(originalUrl, $"https://x.com/i/status/{statusId}", work, useProxyForMedia: useProxy);
+    }
+
+    private async Task<DouyinParseResult> ParseXiaohongshuAsync(DetectedPlatformLink detected, string? cookieHeader, CancellationToken ct)
     {
         using var client = NetworkSplitPolicy.CreateDirectHttpClient(TimeSpan.FromSeconds(20), allowAutoRedirect: true);
 
@@ -83,6 +159,7 @@ public sealed class MultiPlatformGalleryService
                 ["Accept"] = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
                 ["Referer"] = "https://www.xiaohongshu.com/"
             };
+            if (!string.IsNullOrWhiteSpace(cookieHeader)) exploreHeaders["Cookie"] = cookieHeader;
             var (finalUrl, html) = await GetStringDirectAsync(client, exploreUrl, exploreHeaders, ct);
             if (IsXhsLoginWall(finalUrl))
             {
@@ -108,6 +185,7 @@ public sealed class MultiPlatformGalleryService
                 ["Origin"] = "https://www.xiaohongshu.com",
                 ["x-requested-with"] = "XMLHttpRequest"
             };
+            if (!string.IsNullOrWhiteSpace(cookieHeader)) discHeaders["Cookie"] = cookieHeader;
             var (finalUrl, html) = await GetStringDirectAsync(client, discUrl, discHeaders, ct);
             if (IsXhsLoginWall(finalUrl))
             {
@@ -164,7 +242,7 @@ public sealed class MultiPlatformGalleryService
         return (results, fallback);
     }
 
-    private async Task<DouyinParseResult> ParseWeiboAsync(DetectedPlatformLink detected, CancellationToken ct)
+    private async Task<DouyinParseResult> ParseWeiboAsync(DetectedPlatformLink detected, string? cookieHeader, CancellationToken ct)
     {
         if (detected.Kind == "fid")
         {
@@ -188,6 +266,7 @@ public sealed class MultiPlatformGalleryService
             ["x-requested-with"] = "XMLHttpRequest",
             ["mweibo-pwa"] = "1"
         };
+        if (!string.IsNullOrWhiteSpace(cookieHeader)) headers["Cookie"] = cookieHeader;
 
         using var req = new HttpRequestMessage(HttpMethod.Get, apiUrl);
         foreach (var kv in headers) req.Headers.TryAddWithoutValidation(kv.Key, kv.Value);
@@ -208,7 +287,7 @@ public sealed class MultiPlatformGalleryService
         return ToUnifiedResult(detected.Url, $"https://m.weibo.cn/detail/{weiboId}", work, useProxyForMedia: false);
     }
 
-    private async Task<DouyinParseResult> ParseKuaishouAsync(DetectedPlatformLink detected, CancellationToken ct)
+    private async Task<DouyinParseResult> ParseKuaishouAsync(DetectedPlatformLink detected, string? cookieHeader, CancellationToken ct)
     {
         using var client = NetworkSplitPolicy.CreateDirectHttpClient(TimeSpan.FromSeconds(18), allowAutoRedirect: true);
         using var noRedirClient = NetworkSplitPolicy.CreateDirectHttpClient(TimeSpan.FromSeconds(12), allowAutoRedirect: false);
@@ -222,6 +301,7 @@ public sealed class MultiPlatformGalleryService
             ["User-Agent"] = DouyinScripts.UaIphone,
             ["Referer"] = "https://v.kuaishou.com/"
         };
+        if (!string.IsNullOrWhiteSpace(cookieHeader)) headers["Cookie"] = cookieHeader;
         var (finalUrl, html) = await GetStringDirectAsync(client, pageUrl, headers, ct);
         var workId = string.IsNullOrWhiteSpace(detected.Id)
             ? DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString()
@@ -234,6 +314,8 @@ public sealed class MultiPlatformGalleryService
         DetectedPlatformLink detected,
         bool useProxy,
         string? proxyAddress,
+        string? ffmpegPath,
+        string? previewCacheDir,
         CancellationToken ct)
     {
         using var client = CreatePixivHttpClient(useProxy, proxyAddress);
@@ -249,9 +331,134 @@ public sealed class MultiPlatformGalleryService
         _logger.Info(useProxy ? "PROXY/PIXIV" : "DIRECT/PIXIV", $"请求 Pixiv ajax {illustUrl}");
 
         var (_, illustJson) = await GetStringDirectAsync(client, illustUrl, headers, ct);
+        var isUgoira = MultiPlatformPayloadParser.DetectPixivIllustType(illustJson) == 2;
         var (_, pagesJson) = await GetStringDirectAsync(client, pagesUrl, headers, ct);
-        var work = MultiPlatformPayloadParser.ParsePixivAjaxJson(detected.Id, illustJson, pagesJson);
-        return ToUnifiedResult(detected.Url, $"https://www.pixiv.net/artworks/{detected.Id}", work, useProxyForMedia: useProxy);
+        var work = MultiPlatformPayloadParser.ParsePixivAjaxJson(detected.Id, illustJson, pagesJson, allowUgoira: isUgoira);
+
+        if (isUgoira)
+        {
+            var assembled = await TryAssemblePixivUgoiraAsync(client, detected.Id, headers, ffmpegPath, previewCacheDir, ct);
+            if (!string.IsNullOrWhiteSpace(assembled.Mp4Path))
+            {
+                var cover = work.Pages.FirstOrDefault()?.ImageUrl ?? work.CoverUrl;
+                work = work with
+                {
+                    Pages = [new ParsedGalleryMedia(cover, assembled.Mp4Path)],
+                    Notice = "已由 FFmpeg 将 Pixiv 动图（Ugoira）帧包合成为本地 MP4，可直接预览、保存或导出 GIF。"
+                };
+            }
+            else
+            {
+                work = work with
+                {
+                    Notice = assembled.Notice ?? "检测到 Pixiv 动图（Ugoira），但未合成动画（需 FFmpeg），当前仅展示静态封面。"
+                };
+            }
+        }
+
+        var result = ToUnifiedResult(detected.Url, $"https://www.pixiv.net/artworks/{detected.Id}", work, useProxyForMedia: useProxy);
+        if (isUgoira && result.Pages.Count > 0 && !string.IsNullOrWhiteSpace(result.Pages[0].MotionUrl) && File.Exists(result.Pages[0].MotionUrl))
+        {
+            result.Pages[0].LocalMotionFile = result.Pages[0].MotionUrl;
+        }
+        return result;
+    }
+
+    private async Task<(string? Mp4Path, string? Notice)> TryAssemblePixivUgoiraAsync(
+        HttpClient client,
+        string workId,
+        IReadOnlyDictionary<string, string> headers,
+        string? ffmpegPath,
+        string? previewCacheDir,
+        CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(ffmpegPath) || !File.Exists(ffmpegPath) || string.IsNullOrWhiteSpace(previewCacheDir))
+        {
+            return (null, "检测到 Pixiv 动图（Ugoira），缺少 FFmpeg 无法合成 MP4，当前仅展示静态封面。");
+        }
+
+        Directory.CreateDirectory(previewCacheDir);
+        var finalMp4 = Path.Combine(previewCacheDir, $"pixiv_ugoira_{workId}.mp4");
+        if (File.Exists(finalMp4) && new FileInfo(finalMp4).Length > 0)
+        {
+            return (finalMp4, null);
+        }
+
+        var workDir = Path.Combine(Path.GetTempPath(), $"XiaoPangUgoira_{workId}_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(workDir);
+        try
+        {
+            var metaUrl = $"https://www.pixiv.net/ajax/illust/{workId}/ugoira_meta";
+            var (_, metaJson) = await GetStringDirectAsync(client, metaUrl, headers, ct);
+            var meta = PixivUgoiraPlanner.ParseUgoiraMetaJson(metaJson);
+
+            var zipPath = Path.Combine(workDir, "frames.zip");
+            using (var req = new HttpRequestMessage(HttpMethod.Get, meta.ZipUrl))
+            {
+                foreach (var kv in headers) req.Headers.TryAddWithoutValidation(kv.Key, kv.Value);
+                using var resp = await client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
+                resp.EnsureSuccessStatusCode();
+                await using var netStream = await resp.Content.ReadAsStreamAsync(ct);
+                await using var fileStream = File.Create(zipPath);
+                await netStream.CopyToAsync(fileStream, ct);
+            }
+
+            var framesDir = Path.Combine(workDir, "frames");
+            Directory.CreateDirectory(framesDir);
+            var fullFramesDir = Path.GetFullPath(framesDir);
+            using (var archive = ZipFile.OpenRead(zipPath))
+            {
+                foreach (var entry in archive.Entries)
+                {
+                    if (string.IsNullOrEmpty(entry.Name) || !PixivUgoiraPlanner.IsSafeSingleSegmentName(entry.FullName))
+                        continue;
+                    var dest = Path.GetFullPath(Path.Combine(fullFramesDir, entry.Name));
+                    if (!dest.StartsWith(fullFramesDir, StringComparison.OrdinalIgnoreCase)) continue;
+                    entry.ExtractToFile(dest, overwrite: true);
+                }
+            }
+
+            var concatPath = Path.Combine(framesDir, "frames.ffconcat");
+            var manifest = PixivUgoiraPlanner.BuildFfconcatManifest(meta.Frames);
+            await File.WriteAllTextAsync(concatPath, manifest, new UTF8Encoding(false), ct);
+
+            var tmpMp4 = Path.Combine(workDir, "out.mp4");
+            var psi = new ProcessStartInfo
+            {
+                FileName = ffmpegPath,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                StandardErrorEncoding = Encoding.UTF8
+            };
+            foreach (var arg in PixivUgoiraPlanner.BuildMp4EncodeArguments(concatPath, tmpMp4))
+            {
+                psi.ArgumentList.Add(arg);
+            }
+
+            using var proc = Process.Start(psi) ?? throw new InvalidOperationException("无法启动 FFmpeg 合成 Ugoira。");
+            var stderrTask = proc.StandardError.ReadToEndAsync(ct);
+            await proc.WaitForExitAsync(ct);
+            _ = await stderrTask;
+
+            if (proc.ExitCode != 0 || !File.Exists(tmpMp4) || new FileInfo(tmpMp4).Length == 0)
+            {
+                return (null, "Pixiv 动图（Ugoira）合成失败，已回退展示静态封面。");
+            }
+
+            File.Copy(tmpMp4, finalMp4, overwrite: true);
+            return (finalMp4, null);
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception ex)
+        {
+            _logger.Warn("PIXIV/UGOIRA", $"合成动图失败：{ex.Message}");
+            return (null, "Pixiv 动图（Ugoira）合成失败，已回退展示静态封面。");
+        }
+        finally
+        {
+            try { if (Directory.Exists(workDir)) Directory.Delete(workDir, recursive: true); } catch { }
+        }
     }
 
     private DouyinParseResult ToUnifiedResult(
@@ -344,28 +551,29 @@ public sealed class MultiPlatformGalleryService
         return url;
     }
 
-    private static async Task<(string FinalUrl, string Body)> GetStringDirectAsync(
+    private static Task<(string FinalUrl, string Body)> GetStringDirectAsync(
         HttpClient client,
         string url,
         IReadOnlyDictionary<string, string> headers,
-        CancellationToken ct)
-    {
-        using var req = new HttpRequestMessage(HttpMethod.Get, url);
-        foreach (var kv in headers)
+        CancellationToken ct) =>
+        TransientHttpRetry.ExecuteIdempotentAsync(async token =>
         {
-            req.Headers.TryAddWithoutValidation(kv.Key, kv.Value);
-        }
+            using var req = new HttpRequestMessage(HttpMethod.Get, url);
+            foreach (var kv in headers)
+            {
+                req.Headers.TryAddWithoutValidation(kv.Key, kv.Value);
+            }
 
-        using var resp = await client.SendAsync(req, HttpCompletionOption.ResponseContentRead, ct);
-        if (!resp.IsSuccessStatusCode)
-        {
-            throw new HttpRequestException($"请求失败（HTTP {(int)resp.StatusCode}）：{LogSanitizer.SanitizeUrl(url)}");
-        }
+            using var resp = await client.SendAsync(req, HttpCompletionOption.ResponseContentRead, token);
+            if (!resp.IsSuccessStatusCode)
+            {
+                throw new HttpRequestException($"请求失败（HTTP {(int)resp.StatusCode}）：{LogSanitizer.SanitizeUrl(url)}", null, resp.StatusCode);
+            }
 
-        var body = await resp.Content.ReadAsStringAsync(ct);
-        var finalUrl = resp.RequestMessage?.RequestUri?.ToString() ?? url;
-        return (finalUrl, body);
-    }
+            var body = await resp.Content.ReadAsStringAsync(token);
+            var finalUrl = resp.RequestMessage?.RequestUri?.ToString() ?? url;
+            return (finalUrl, body);
+        }, ct);
 
     private static bool IsXhsLoginWall(string url) =>
         url.Contains("/login", StringComparison.OrdinalIgnoreCase) ||

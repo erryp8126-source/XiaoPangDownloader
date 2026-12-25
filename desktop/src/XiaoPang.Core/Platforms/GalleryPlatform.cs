@@ -17,7 +17,8 @@ public enum GalleryPlatform
     Xiaohongshu,
     Weibo,
     Kuaishou,
-    Pixiv
+    Pixiv,
+    X
 }
 
 public sealed record DetectedPlatformLink(
@@ -36,6 +37,7 @@ public static class GalleryPlatformMeta
         GalleryPlatform.Weibo => "weibo",
         GalleryPlatform.Kuaishou => "kuaishou",
         GalleryPlatform.Pixiv => "pixiv",
+        GalleryPlatform.X => "x",
         _ => "gallery"
     };
 
@@ -46,6 +48,7 @@ public static class GalleryPlatformMeta
         GalleryPlatform.Weibo => "微博",
         GalleryPlatform.Kuaishou => "快手",
         GalleryPlatform.Pixiv => "Pixiv",
+        GalleryPlatform.X => "X",
         _ => "图文"
     };
 
@@ -56,9 +59,10 @@ public static class GalleryPlatformMeta
         GalleryPlatform.Weibo => "微博直连",
         GalleryPlatform.Kuaishou => "快手直连",
         GalleryPlatform.Pixiv => "Pixiv 图集",
+        GalleryPlatform.X => "X 图文",
         _ => "图文直连"
     };
 
     public static bool UsesConfiguredProxy(GalleryPlatform platform) =>
-        platform == GalleryPlatform.Pixiv;
+        platform is GalleryPlatform.Pixiv or GalleryPlatform.X;
 }

@@ -68,7 +68,7 @@ class YTDLPUtil(private val context: Context, private val commandTemplateDao: Co
     private val formatUtil = FormatUtil(context)
     private val handler = Handler(Looper.getMainLooper())
 
-    private fun YTDLRequest.applyDefaultOptionsForFetchingData(url: String?) {
+    private fun YTDLRequest.applyDefaultOptionsForFetchingData(url: String?, minSocketTimeoutSec: Int = 5) {
         addOption("--skip-download")
         addOption("--quiet")
         addOption("--ignore-errors")
@@ -81,7 +81,12 @@ class YTDLPUtil(private val context: Context, private val commandTemplateDao: Co
         }
         addOption("--compat-options", compatOptions.joinToString(","))
 
-        val socketTimeout = sharedPreferences.getString("socket_timeout", "5")!!.ifEmpty { "5" }
+        val configuredTimeout = sharedPreferences.getString("socket_timeout", "5")
+            ?.trim()
+            ?.toIntOrNull()
+            ?.takeIf { it > 0 }
+            ?: 5
+        val socketTimeout = maxOf(configuredTimeout, minSocketTimeoutSec).toString()
         addOption("--socket-timeout", socketTimeout)
 
         if (sharedPreferences.getBoolean("force_ipv4", false)){
@@ -187,7 +192,14 @@ class YTDLPUtil(private val context: Context, private val commandTemplateDao: Co
 
                     generatedResults.forEach {
                         if (!it.playlistURL.isNullOrBlank() && usePlaylistOriginalURL && query.contains("http")) {
+                            val previousKey = com.deniscerri.ytdl.ui.downloadcard.PreviewPlaybackLogic.resolveTarget(it).cacheKey
                             it.playlistURL = query
+                            val updatedKey = com.deniscerri.ytdl.ui.downloadcard.PreviewPlaybackLogic.resolveTarget(it).cacheKey
+                            if (previousKey != null && updatedKey != null && previousKey != updatedKey) {
+                                com.deniscerri.ytdl.ui.downloadcard.PreviewTrackSessionCache.shared.get(previousKey)?.let { cachedTracks ->
+                                    com.deniscerri.ytdl.ui.downloadcard.PreviewTrackSessionCache.shared.put(updatedKey, cachedTracks)
+                                }
+                            }
                         }
                     }
 
@@ -338,6 +350,8 @@ class YTDLPUtil(private val context: Context, private val commandTemplateDao: Co
                 availableSubtitles = availableSubtitles,
                 description = jsonObject.getStringByAny("description").take(12000)
             )
+
+            seedPreviewCacheFromJson(jsonObject, formatsInJSON, res)
 
             items.add(res)
         }
@@ -739,20 +753,98 @@ class YTDLPUtil(private val context: Context, private val commandTemplateDao: Co
     }
 
 
+    private fun jsonObjectToStringMap(obj: JSONObject?): Map<String, String> {
+        if (obj == null) return emptyMap()
+        val map = LinkedHashMap<String, String>()
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            val value = obj.opt(key)
+            if (value is String && value.isNotBlank()) {
+                map[key] = value
+            }
+        }
+        return map
+    }
+
+    private fun seedPreviewCacheFromJson(
+        jsonObject: JSONObject,
+        formatsInJSON: JSONArray?,
+        item: ResultItem,
+    ) {
+        val entryHeaders = jsonObjectToStringMap(jsonObject.optJSONObject("http_headers"))
+        val headerCache = com.deniscerri.ytdl.ui.downloadcard.PreviewTrackSessionCache.shared
+        val nonDrmFormats = arrayListOf<Format>()
+
+        if (formatsInJSON != null) {
+            for (i in formatsInJSON.length() - 1 downTo 0) {
+                val raw = formatsInJSON.optJSONObject(i) ?: continue
+                if (raw.optBoolean("has_drm", false)) continue
+                val parsed = runCatching { parseOneFormat(raw) }.getOrNull() ?: continue
+                val fmtUrl = parsed.url.orEmpty().trim()
+                if (fmtUrl.startsWith("http://", true) || fmtUrl.startsWith("https://", true)) {
+                    val safeHeaders = com.deniscerri.ytdl.ui.downloadcard.PreviewPlaybackLogic.filterAllowedHeaders(
+                        entryHeaders,
+                        jsonObjectToStringMap(raw.optJSONObject("http_headers"))
+                    )
+                    if (safeHeaders.isNotEmpty()) {
+                        headerCache.rememberHeaders(fmtUrl, safeHeaders)
+                    }
+                }
+                nonDrmFormats.add(parsed)
+            }
+        }
+
+        val reqFormats = jsonObject.optJSONArray("requested_formats")
+        if (reqFormats != null) {
+            for (i in 0 until reqFormats.length()) {
+                val raw = reqFormats.optJSONObject(i) ?: continue
+                if (raw.optBoolean("has_drm", false)) continue
+                val fmtUrl = raw.optString("url").trim()
+                if (fmtUrl.startsWith("http://", true) || fmtUrl.startsWith("https://", true)) {
+                    val safeHeaders = com.deniscerri.ytdl.ui.downloadcard.PreviewPlaybackLogic.filterAllowedHeaders(
+                        entryHeaders,
+                        jsonObjectToStringMap(raw.optJSONObject("http_headers"))
+                    )
+                    if (safeHeaders.isNotEmpty()) {
+                        headerCache.rememberHeaders(fmtUrl, safeHeaders)
+                    }
+                }
+            }
+        }
+
+        val cacheKey = com.deniscerri.ytdl.ui.downloadcard.PreviewPlaybackLogic.resolveTarget(item).cacheKey ?: return
+        val selected = com.deniscerri.ytdl.ui.downloadcard.PreviewPlaybackLogic.selectPreviewTracksFromFormats(
+            formats = nonDrmFormats,
+            headerLookup = { headerCache.getHeaders(it) }
+        )
+        if (selected.isNotEmpty()) {
+            headerCache.put(cacheKey, selected)
+        }
+    }
+
     data class PreviewTrack(val url: String, val protocol: String, val headers: Map<String, String>)
 
-    suspend fun getPreviewTracks(url: String): List<PreviewTrack> {
-        val request = YTDLRequest(url)
-        request.applyDefaultOptionsForFetchingData(url)
-        if (url.isYoutubeURL()) request.setYoutubeExtractorArgs(url)
-        request.addOption("--no-playlist")
-        request.addOption("--playlist-items", "1")
+    suspend fun getPreviewTracks(url: String, playlistIndex: Int? = null): List<PreviewTrack> {
+        val plan = com.deniscerri.ytdl.ui.downloadcard.PreviewPlaybackLogic.buildRequestPlan(url, playlistIndex)
+        val request = YTDLRequest(plan.url)
+        request.applyDefaultOptionsForFetchingData(plan.url, minSocketTimeoutSec = 15)
+        if (plan.url.isYoutubeURL()) request.setYoutubeExtractorArgs(plan.url)
+        if (plan.useNoPlaylist) {
+            request.addOption("--no-playlist")
+        }
+        request.addOption("--playlist-items", plan.playlistItemsArg)
         request.addOption("-f", "b[height<=720]/bv[height<=720]+ba/b/ba/bv")
         request.addOption("--print", "%(.{url,protocol,http_headers,requested_formats})j")
         val response = RuntimeManager.getInstance().runKillable { id ->
             RuntimeManager.getInstance().execute(request, id)
         }
-        val item = JSONObject(response.out.trim())
+        val jsonLine = response.out.lineSequence()
+            .map { it.trim() }
+            .firstOrNull { it.startsWith("{") && it.endsWith("}") }
+            ?: response.out.trim()
+        val item = JSONObject(jsonLine)
+        val itemHeaders = jsonObjectToStringMap(item.optJSONObject("http_headers"))
         val split = item.optJSONArray("requested_formats")
         val tracks = if (split == null || split.length() == 0) listOf(item)
             else (0 until split.length()).map { split.getJSONObject(it) }
@@ -760,15 +852,10 @@ class YTDLPUtil(private val context: Context, private val commandTemplateDao: Co
             val stream = track.getString("url")
             require(stream.startsWith("https://") || stream.startsWith("http://"))
             // CDN headers can differ per track. Never forward account credentials on redirects.
-            val headers = buildMap {
-                for (source in listOf(item.optJSONObject("http_headers"), track.optJSONObject("http_headers"))) {
-                    for (key in source?.keys() ?: continue) {
-                        if (key.lowercase(Locale.ROOT) in setOf("referer", "origin", "user-agent", "accept")) {
-                            put(key, source.getString(key))
-                        }
-                    }
-                }
-            }
+            val headers = com.deniscerri.ytdl.ui.downloadcard.PreviewPlaybackLogic.filterAllowedHeaders(
+                itemHeaders,
+                jsonObjectToStringMap(track.optJSONObject("http_headers"))
+            )
             PreviewTrack(stream, track.optString("protocol"), headers)
         }
     }

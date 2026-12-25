@@ -40,7 +40,12 @@ import com.deniscerri.ytdl.database.viewmodel.DownloadCardViewModel
 import com.deniscerri.ytdl.database.viewmodel.DownloadViewModel
 import com.deniscerri.ytdl.database.viewmodel.HistoryViewModel
 import com.deniscerri.ytdl.databinding.FragmentStudioBinding
+import com.deniscerri.ytdl.ui.downloadcard.StudioXPhotoFallbackDialog
+import com.deniscerri.ytdl.util.DesktopLanPushClient
+import com.deniscerri.ytdl.util.DesktopLanPushLogic
 import com.deniscerri.ytdl.util.FileUtil
+import com.deniscerri.ytdl.util.XPhotoFallbackClient
+import com.deniscerri.ytdl.util.XPhotoFallbackParser
 import com.google.android.material.snackbar.Snackbar
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -253,9 +258,34 @@ class StudioFragment : Fragment(R.layout.fragment_studio) {
             getString(R.string.studio_yunx_description)) {
             openYunX("")
         }
+        fun lanShortcutSubtitle(): String {
+            val paired = DesktopLanPushClient.loadPairedEndpoint(view.context)
+            return if (paired != null) {
+                getString(R.string.studio_lan_push_paired, DesktopLanPushLogic.maskEndpoint(paired))
+            } else {
+                getString(R.string.studio_lan_push_desc)
+            }
+        }
+        val lanShortcutRow = LayoutInflater.from(view.context)
+            .inflate(R.layout.studio_home_row, ui.studioShortcuts, false)
+        lanShortcutRow.findViewById<ImageView>(R.id.studio_row_icon).setImageResource(R.drawable.outline_arrow_forward_24)
+        lanShortcutRow.findViewById<TextView>(R.id.studio_row_title).setText(R.string.studio_lan_push_title)
+        val lanDetailView = lanShortcutRow.findViewById<TextView>(R.id.studio_row_detail)
+        lanDetailView.text = lanShortcutSubtitle()
+        lanShortcutRow.setOnClickListener {
+            StudioLanPushDialog(view.context, viewLifecycleOwner, ui.studioUrl.text.toString()) {
+                lanDetailView.text = lanShortcutSubtitle()
+            }.show()
+        }
+        ui.studioShortcuts.addView(lanShortcutRow)
         ui.studioShortcuts.addStudioRow(R.drawable.ic_search, getString(R.string.studio_advanced),
             getString(R.string.studio_search_advanced_detail)) {
             nav.navigate(R.id.searchResultsFragment)
+        }
+        val prevRefresh = refreshHome
+        refreshHome = {
+            prevRefresh?.invoke()
+            lanDetailView.text = lanShortcutSubtitle()
         }
 
         viewLifecycleOwner.lifecycleScope.launch {
@@ -302,12 +332,31 @@ class StudioFragment : Fragment(R.layout.fragment_studio) {
                         ui.studioSubmit.isEnabled = !state.busy
                         ui.studioOptions.isEnabled = !state.busy
                         state.failure?.let { failure ->
-                            val uiFailure = com.deniscerri.ytdl.util.DownloadFailureUi(
-                                failure.raw, com.deniscerri.ytdl.util.DownloadFailure.Source.YT_DLP
-                            )
-                            fun retry() = submission.enqueue(downloads, failure.url, failure.type)
-                            fun reparse() = (requireActivity() as MainActivity).openFailureReparse(failure.url, failure.type)
-                            uiFailure.showSubmission(view, ::retry, ::reparse)
+                            val xStatusId = if (XPhotoFallbackParser.isNoVideoInTweetError(failure.raw)) {
+                                XPhotoFallbackParser.extractStatusId(failure.url)
+                            } else null
+                            if (xStatusId != null) {
+                                viewLifecycleOwner.lifecycleScope.launch {
+                                    val xPost = runCatching { XPhotoFallbackClient.fetch(xStatusId) }.getOrNull()
+                                    if (xPost != null && xPost.photos.isNotEmpty() && isAdded) {
+                                        StudioXPhotoFallbackDialog(requireActivity(), viewLifecycleOwner, xPost).show()
+                                    } else if (isAdded) {
+                                        val uiFailure = com.deniscerri.ytdl.util.DownloadFailureUi(
+                                            failure.raw, com.deniscerri.ytdl.util.DownloadFailure.Source.YT_DLP
+                                        )
+                                        fun retry() = submission.enqueue(downloads, failure.url, failure.type)
+                                        fun reparse() = (requireActivity() as MainActivity).openFailureReparse(failure.url, failure.type)
+                                        uiFailure.showSubmission(view, ::retry, ::reparse)
+                                    }
+                                }
+                            } else {
+                                val uiFailure = com.deniscerri.ytdl.util.DownloadFailureUi(
+                                    failure.raw, com.deniscerri.ytdl.util.DownloadFailure.Source.YT_DLP
+                                )
+                                fun retry() = submission.enqueue(downloads, failure.url, failure.type)
+                                fun reparse() = (requireActivity() as MainActivity).openFailureReparse(failure.url, failure.type)
+                                uiFailure.showSubmission(view, ::retry, ::reparse)
+                            }
                         }
                         state.feedback?.let { Snackbar.make(view, it, Snackbar.LENGTH_LONG).show() }
                         if (state.failure != null || state.feedback != null) submission.state.value = StudioSubmission.State()

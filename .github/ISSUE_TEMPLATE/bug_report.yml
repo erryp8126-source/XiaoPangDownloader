@@ -1,0 +1,52 @@
+name: 问题反馈（Bug Report）
+description: 反馈解析失败、下载异常或界面问题（请勿贴出 Cookie、Token 或私人账号信息）
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈！提交前请确认已隐藏任何 Cookie、Token 与签名查询参数（客户端内置日志已自动脱敏）。
+  - type: dropdown
+    id: platform
+    attributes:
+      label: 出现问题的客户端
+      options:
+        - Windows 桌面端（XiaoPang.Desktop）
+        - Android 客户端
+        - 双端均存在
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: 版本号与系统环境
+      placeholder: "例如：桌面 v0.5.0（Win11 x64）或 Android 1.9.1.32（Android 15）"
+    validations:
+      required: true
+  - type: dropdown
+    id: network_mode
+    attributes:
+      label: 网络与代理模式
+      options:
+        - 直连（未开启代理）
+        - 本机 HTTP/SOCKS 代理（如 127.0.0.1:7890 / 7897）
+        - TUN 虚拟网卡模式
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: 复现步骤与预期表现
+      placeholder: |
+        1. 粘贴公开测试链接（不要贴私密/敏感链接）
+        2. 点击……
+        3. 实际结果 vs 预期结果
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 脱敏诊断日志（可选）
+      description: 可从「设置 → 运行与网络日志」或报错「查看详情」复制已脱敏的片段，切勿包含 Cookie 或认证头。
+      render: text
