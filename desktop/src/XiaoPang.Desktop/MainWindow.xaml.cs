@@ -682,12 +682,14 @@ public partial class MainWindow : Window
                 Gallery: detected?.Platform,
                 Pages: [],
                 Format: null);
+            DownloadQueueJob? jobRef = null;
             var job = new DownloadQueueJob
             {
                 Request = request,
                 StatusText = "排队等待自动解析…",
-                ExecuteAsync = report => ExecuteBatchLinkDownloadAsync(request, report)
+                ExecuteAsync = report => ExecuteBatchLinkDownloadAsync(jobRef!, report)
             };
+            jobRef = job;
             if (EnqueueDownloadJob(job))
             {
                 queued++;
@@ -701,9 +703,11 @@ public partial class MainWindow : Window
     }
 
     private async Task<DownloadHistoryEntry> ExecuteBatchLinkDownloadAsync(
-        PendingDownload request,
-        Action<string> reportStatus)
+        DownloadQueueJob? ownerJob,
+        Action<string> reportStatus,
+        PendingDownload? directRequest = null)
     {
+        var request = ownerJob?.Request ?? directRequest!;
         var detected = PlatformLinkDetector.TryDetect(request.Url);
         if (detected?.Platform == GalleryPlatform.Douyin)
         {
@@ -714,7 +718,7 @@ public partial class MainWindow : Window
             reportStatus("正在直连解析抖音作品…");
             var result = await Dispatcher.InvokeAsync(() =>
                 _douyinService.ParseAsync(HiddenWebView, request.Url, QueueToken)).Task.Unwrap();
-            return await SaveAllParsedGalleryPagesAsync(request, result, reportStatus);
+            return await SaveAllParsedGalleryPagesAsync(ownerJob, request, result, reportStatus);
         }
 
         if (detected is not null)
@@ -735,7 +739,7 @@ public partial class MainWindow : Window
                 ffmpegPath: _envStatus.FfmpegPath,
                 previewCacheDir: _douyinService.PreviewCacheDir,
                 cookieHeader: cookieHeader);
-            return await SaveAllParsedGalleryPagesAsync(request, result, reportStatus);
+            return await SaveAllParsedGalleryPagesAsync(ownerJob, request, result, reportStatus);
         }
 
         if (_envStatus.YtDlpPath is null)
@@ -760,12 +764,15 @@ public partial class MainWindow : Window
             reportStatus("检测到 X 纯图帖，正在提取原图…");
             var xResult = await _multiPlatformService.ParseXStatusAsync(
                 statusId, request.Url, ytUseProxy, ytProxyAddr, QueueToken);
-            return await SaveAllParsedGalleryPagesAsync(request, xResult, reportStatus);
+            return await SaveAllParsedGalleryPagesAsync(ownerJob, request, xResult, reportStatus);
         }
 
         var info = videos[0];
         var selected = YtDlpRecommendationPicker.SelectRecommendedFormat(info.Formats, _envStatus.FfmpegPath != null)
             ?? throw new InvalidOperationException("未找到可用视频画质格式。");
+        var archiveMode = SaveArchivePolicy.ParseMode(_settings.SaveArchiveMode);
+        var siteHost = Uri.TryCreate(info.WebpageUrl ?? request.Url, UriKind.Absolute, out var wu) ? wu.Host : null;
+        var resolvedOutDir = SaveArchivePolicy.ResolveVideoDirectory(request.SaveRoot, archiveMode, info.Uploader, siteHost);
         var videoRequest = request with
         {
             Title = string.IsNullOrWhiteSpace(info.Title) ? info.Id : info.Title,
@@ -773,18 +780,27 @@ public partial class MainWindow : Window
             WorkId = info.Id,
             Gallery = null,
             Format = selected,
-            PlaylistIndex = info.PlaylistIndex
+            PlaylistIndex = info.PlaylistIndex,
+            VideoUploader = info.Uploader,
+            VideoWebpageUrl = info.WebpageUrl ?? request.Url,
+            VideoOutputDir = resolvedOutDir
         };
+        if (ownerJob is not null)
+        {
+            await Dispatcher.InvokeAsync(() => ownerJob.UpdateRequest(videoRequest));
+            try { _pendingStore.Save(videoRequest); } catch { }
+        }
         return await DownloadVideoAsync(videoRequest, reportStatus);
     }
 
     private async Task<DownloadHistoryEntry> SaveAllParsedGalleryPagesAsync(
+        DownloadQueueJob? ownerJob,
         PendingDownload request,
         DouyinParseResult result,
         Action<string> reportStatus)
     {
         var pages = result.Pages
-            .Select(p => new DouyinPageItem(p.PageIndex, p.ImageUrl, p.MotionUrl))
+            .Select(p => new DouyinPageItem(p.PageIndex, p.ImageUrl, p.MotionUrl) { LocalMotionFile = p.LocalMotionFile })
             .Where(p => p.HasImage || p.HasMotion)
             .ToList();
         if (pages.Count == 0)
@@ -801,6 +817,11 @@ public partial class MainWindow : Window
             Gallery = result.Platform,
             Pages = choices
         };
+        if (ownerJob is not null)
+        {
+            await Dispatcher.InvokeAsync(() => ownerJob.UpdateRequest(resolvedRequest));
+            try { _pendingStore.Save(resolvedRequest); } catch { }
+        }
         return await SaveGalleryAsync(resolvedRequest, result, pages, reportStatus);
     }
 
@@ -1317,12 +1338,18 @@ public partial class MainWindow : Window
         var summary = string.IsNullOrWhiteSpace(downloadSection)
             ? selected.ConciseLabel
             : $"{selected.ConciseLabel} · 片段 {downloadSection.TrimStart('*')}";
+        var archiveMode = SaveArchivePolicy.ParseMode(_settings.SaveArchiveMode);
+        var siteHost = Uri.TryCreate(info.WebpageUrl ?? url, UriKind.Absolute, out var wu) ? wu.Host : null;
+        var resolvedOutDir = SaveArchivePolicy.ResolveVideoDirectory(_saveRootDir, archiveMode, info.Uploader, siteHost);
         var request = new PendingDownload(
             string.IsNullOrWhiteSpace(info.Title) ? info.Id : info.Title, summary,
             url, info.Id, _saveRootDir, null, [], selected)
         {
             PlaylistIndex = info.PlaylistIndex,
-            DownloadSection = string.IsNullOrWhiteSpace(downloadSection) ? null : downloadSection.Trim()
+            DownloadSection = string.IsNullOrWhiteSpace(downloadSection) ? null : downloadSection.Trim(),
+            VideoUploader = info.Uploader,
+            VideoWebpageUrl = info.WebpageUrl ?? url,
+            VideoOutputDir = resolvedOutDir
         };
         var job = new DownloadQueueJob
         {
@@ -1429,7 +1456,18 @@ public partial class MainWindow : Window
                 skipped++;
                 return "";
             }
-            var fresh = new DouyinPageItem(page.PageIndex, Filter(page.ImageUrl, false), Filter(page.MotionUrl, true));
+            string? motionFolder = null;
+            var includeMotion = forceOverwrite || !page.HasMotion ||
+                !DownloadDuplicateChecker.HasAsset(_historyEntries, key, page.PageIndex, true, File.Exists, out motionFolder);
+            if (!includeMotion && page.HasMotion)
+            {
+                existingDir ??= motionFolder;
+                skipped++;
+            }
+            var fresh = new DouyinPageItem(page.PageIndex, Filter(page.ImageUrl, false), includeMotion ? page.MotionUrl : "")
+            {
+                LocalMotionFile = includeMotion ? page.LocalMotionFile : null
+            };
             if (fresh.HasImage || fresh.HasMotion) pagesToSave.Add(fresh);
         }
         void Redownload()
@@ -1473,8 +1511,10 @@ public partial class MainWindow : Window
         var selected = request.Format!;
         var url = request.Url;
         var archiveMode = SaveArchivePolicy.ParseMode(_settings.SaveArchiveMode);
-        var siteHost = Uri.TryCreate(_currentYtInfo?.WebpageUrl ?? url, UriKind.Absolute, out var wu) ? wu.Host : null;
-        var ytOutDir = SaveArchivePolicy.ResolveVideoDirectory(request.SaveRoot, archiveMode, _currentYtInfo?.Uploader, siteHost);
+        var siteHost = Uri.TryCreate(request.VideoWebpageUrl ?? url, UriKind.Absolute, out var wu) ? wu.Host : null;
+        var ytOutDir = !string.IsNullOrWhiteSpace(request.VideoOutputDir)
+            ? request.VideoOutputDir
+            : SaveArchivePolicy.ResolveVideoDirectory(request.SaveRoot, archiveMode, request.VideoUploader, siteHost);
         var useProxy = YtProxyEnabledBox.IsChecked == true;
         var proxyAddr = YtProxyAddressBox.Text.Trim();
         var ytDlpPath = _envStatus.YtDlpPath;
@@ -1564,10 +1604,10 @@ public partial class MainWindow : Window
         };
     }
 
-    private async Task<DownloadHistoryEntry> ResumeDownloadAsync(PendingDownload request, Action<string> report)
+    private async Task<DownloadHistoryEntry> ResumeDownloadAsync(PendingDownload request, Action<string> report, DownloadQueueJob? ownerJob = null)
     {
         if (request.Format != null) return await DownloadVideoAsync(request, report);
-        if (request.Pages.Length == 0) return await ExecuteBatchLinkDownloadAsync(request, report);
+        if (request.Pages.Length == 0) return await ExecuteBatchLinkDownloadAsync(ownerJob, report, request);
 
         report("正在刷新作品链接…");
         var detected = PlatformLinkDetector.TryDetect(request.Url);
@@ -1595,7 +1635,10 @@ public partial class MainWindow : Window
             var page = result.Pages.FirstOrDefault(p => p.PageIndex == choice.Index);
             if (page == null || (choice.Image && !page.HasImage) || (choice.Motion && !page.HasMotion))
                 throw new InvalidDataException("作品页已变更，请重新解析。");
-            pages.Add(new DouyinPageItem(page.PageIndex, choice.Image ? page.ImageUrl : "", choice.Motion ? page.MotionUrl : ""));
+            pages.Add(new DouyinPageItem(page.PageIndex, choice.Image ? page.ImageUrl : "", choice.Motion ? page.MotionUrl : "")
+            {
+                LocalMotionFile = choice.Motion ? page.LocalMotionFile : null
+            });
         }
         return await SaveGalleryAsync(request, result, pages, report);
     }
@@ -1622,12 +1665,15 @@ public partial class MainWindow : Window
 
     private bool EnqueueDownloadJob(DownloadQueueJob job)
     {
+        bool isBatchPlaceholder = job.Request.Format is null && job.Request.Pages.Length == 0;
         if (_queueJobs.Any(other => other != job &&
             other.State is DownloadTaskState.Running or DownloadTaskState.Queued &&
-            other.Request.Gallery == job.Request.Gallery && other.Request.SourceKey == job.Request.SourceKey &&
             other.Request.SaveRoot == job.Request.SaveRoot &&
-            other.Request.Format?.FormatSelector == job.Request.Format?.FormatSelector &&
-            other.Request.Pages.SequenceEqual(job.Request.Pages)))
+            (isBatchPlaceholder
+                ? string.Equals(other.Request.Url, job.Request.Url, StringComparison.OrdinalIgnoreCase)
+                : (other.Request.Gallery == job.Request.Gallery && other.Request.SourceKey == job.Request.SourceKey &&
+                   other.Request.Format?.FormatSelector == job.Request.Format?.FormatSelector &&
+                   other.Request.Pages.SequenceEqual(job.Request.Pages)))))
         {
             ShowToast("warn", "这个任务已在队列中。", null);
             return false;
@@ -1691,7 +1737,7 @@ public partial class MainWindow : Window
                 try
                 {
                     Func<Action<string>, Task<DownloadHistoryEntry>> execute = job.HasStarted
-                        ? report => ResumeDownloadAsync(job.Request, report)
+                        ? report => ResumeDownloadAsync(job.Request, report, job)
                         : job.ExecuteAsync;
                     job.HasStarted = true;
                     var entry = await execute(status =>
@@ -2395,6 +2441,7 @@ public partial class MainWindow : Window
 
     private void OnWindowClosed(object? sender, EventArgs e)
     {
+        CancelActiveGifExport();
         _balloonNotifier.Dispose();
         _lanReceiver.Dispose();
         StopVideoPreview();
@@ -2754,8 +2801,16 @@ public partial class MainWindow : Window
         if (!_lanReceiver.IsRunning) return;
         var ip = LanLinkReceiverService.GetLocalLanIpv4Addresses().FirstOrDefault() ?? "127.0.0.1";
         var fullUrl = LanLinkReceiverLogic.FormatLanAddress(ip, _lanReceiver.ListeningPort, _lanReceiver.PairingToken);
-        Clipboard.SetText(fullUrl);
-        LanStatusText.Text = $"已复制完整手机入口链接到剪贴板（{ip}:{_lanReceiver.ListeningPort}）。";
+        try
+        {
+            Clipboard.SetText(fullUrl);
+            LanStatusText.Text = $"已复制完整手机入口链接到剪贴板（{ip}:{_lanReceiver.ListeningPort}）。";
+        }
+        catch (Exception ex)
+        {
+            _logger.Warn("LAN/CLIPBOARD", ex.Message);
+            LanStatusText.Text = "剪贴板当前被占用，请重试复制或直接扫码。";
+        }
     }
 
     private void OnRotateLanTokenClick(object sender, RoutedEventArgs e)
@@ -2846,9 +2901,10 @@ public partial class MainWindow : Window
 
     private async void OnRevertYtDlpClick(object sender, RoutedEventArgs e)
     {
+        RevertYtDlpButton.IsEnabled = false;
         try
         {
-            var removed = YtDlpUpdaterService.RevertUserUpdatedBinary(UserDataToolsDir);
+            var removed = await YtDlpUpdaterService.RevertUserUpdatedBinaryAsync(UserDataToolsDir);
             _installedYtDlpVersion = null;
             RefreshEnvironmentStatus();
             await RefreshYtDlpVersionAsync();
@@ -2859,6 +2915,10 @@ public partial class MainWindow : Window
         {
             YtDlpUpdateStatusText.Text = $"恢复失败：{ex.Message}";
             YtDlpUpdateStatusText.Foreground = new SolidColorBrush(Color.FromRgb(0xDC, 0x26, 0x26));
+        }
+        finally
+        {
+            RevertYtDlpButton.IsEnabled = true;
         }
     }
 
@@ -3008,19 +3068,22 @@ public partial class MainWindow : Window
         }
     }
 
-    private void OnOpenSaveDirClick(object sender, RoutedEventArgs e)
+    private static void OpenFolderInExplorer(string dir)
     {
-        Directory.CreateDirectory(_saveRootDir);
-        Process.Start(new ProcessStartInfo("explorer.exe", _saveRootDir) { UseShellExecute = true });
+        Directory.CreateDirectory(dir);
+        var psi = new ProcessStartInfo("explorer.exe") { UseShellExecute = false };
+        psi.ArgumentList.Add(dir);
+        Process.Start(psi);
     }
+
+    private void OnOpenSaveDirClick(object sender, RoutedEventArgs e) => OpenFolderInExplorer(_saveRootDir);
 
     private void OnOpenLastOutputClick(object sender, RoutedEventArgs e)
     {
         var target = !string.IsNullOrWhiteSpace(_lastSavedDir) && Directory.Exists(_lastSavedDir)
             ? _lastSavedDir
             : _saveRootDir;
-        Directory.CreateDirectory(target);
-        Process.Start(new ProcessStartInfo("explorer.exe", target) { UseShellExecute = true });
+        OpenFolderInExplorer(target);
     }
 
     private void OnClearInputClick(object sender, RoutedEventArgs e) => LinkInputBox.Clear();
@@ -3031,15 +3094,17 @@ public partial class MainWindow : Window
     private DouyinPageItem SelectedAssets(DouyinPageItem page) => new(
         page.PageIndex,
         SaveMotions.IsChecked == true ? "" : page.ImageUrl,
-        SaveImages.IsChecked == true ? "" : page.MotionUrl);
+        SaveImages.IsChecked == true ? "" : page.MotionUrl)
+    {
+        LocalMotionFile = SaveImages.IsChecked == true ? null : page.LocalMotionFile
+    };
 
     private void OnClearLogsClick(object sender, RoutedEventArgs e) => LogTextBox.Clear();
 
     private void OnOpenLogsClick(object sender, RoutedEventArgs e)
     {
         var dir = Path.GetDirectoryName(_logger.LogFilePath)!;
-        Directory.CreateDirectory(dir);
-        Process.Start(new ProcessStartInfo("explorer.exe", dir) { UseShellExecute = true });
+        OpenFolderInExplorer(dir);
     }
 
     private void OnLineLogged(string line)
@@ -3103,9 +3168,14 @@ public partial class MainWindow : Window
             return;
         }
         if (job.State == DownloadTaskState.Succeeded) return;
+        var wasQueued = job.State == DownloadTaskState.Queued;
         try { _pendingStore.Forget(job.Request); }
         catch (Exception error) { ShowFailure(error); return; }
         _queueJobs.Remove(job);
+        if (wasQueued && _isProcessingQueue && _batchSessionTotal > _batchSessionCompleted + 1)
+        {
+            _batchSessionTotal--;
+        }
         RefreshQueueAndHistoryChrome();
     }
 
@@ -3153,8 +3223,7 @@ public partial class MainWindow : Window
         }
 
         var target = Directory.Exists(dir) ? dir : _saveRootDir;
-        Directory.CreateDirectory(target);
-        Process.Start(new ProcessStartInfo("explorer.exe", target) { UseShellExecute = true });
+        OpenFolderInExplorer(target);
     }
 
     private void OnToastActionClick(object sender, RoutedEventArgs e)

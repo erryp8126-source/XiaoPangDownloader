@@ -881,14 +881,24 @@ class DownloadViewModel(private val application: Application) : AndroidViewModel
         var duplicateDownloadIDs : List<AlreadyExistsIDs>
     )
 
-    suspend fun queueDownloads(items: List<DownloadItem>, ignoreDuplicates : Boolean = false) : QueueDownloadsResult {
+    suspend fun deleteDownloadsByIds(ids: List<Long>) {
+        for (id in ids) {
+            if (id > 0L) repository.delete(id)
+        }
+    }
+
+    suspend fun queueDownloads(
+        items: List<DownloadItem>,
+        ignoreDuplicates: Boolean = false,
+        emitAlreadyExistsUi: Boolean = true,
+    ) : QueueDownloadsResult {
         val res = DownloadQueueUtil(application).enqueue(items, ignoreDuplicates)
 
         val idsToUpdateDataInBackground = res.queued
             .filter { it.needsDataUpdating() && it.downloadStartTime > 0 }.map { it.id }
         if (idsToUpdateDataInBackground.isNotEmpty()) continueUpdatingDataInBackground(idsToUpdateDataInBackground)
 
-        if (res.duplicates.isNotEmpty()) alreadyExistsUiState.value = res.duplicates
+        if (emitAlreadyExistsUi && res.duplicates.isNotEmpty()) alreadyExistsUiState.value = res.duplicates
 
         return QueueDownloadsResult(res.message, res.duplicates)
     }

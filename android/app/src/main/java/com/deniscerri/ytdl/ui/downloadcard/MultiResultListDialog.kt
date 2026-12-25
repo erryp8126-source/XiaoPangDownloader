@@ -769,7 +769,8 @@ internal class MultiResultSessionViewModel : ViewModel() {
                         sharedPreferences = sharedPreferences,
                         item = latestRow.item,
                         targetType = latestRow.spec.primaryType,
-                        defaultLabel = defaultLabel
+                        defaultLabel = defaultLabel,
+                        preloadedSnapshot = snapshot
                     )
                 }
                 val finalState = MultiResultCardLogic.transition(ActionState.QUEUING, event)
@@ -807,10 +808,11 @@ internal class MultiResultSessionViewModel : ViewModel() {
         targetType: DownloadType,
         defaultLabel: String,
         forceGifRecode: Boolean = false,
+        preloadedSnapshot: ExistingSnapshot? = null,
     ): Pair<ActionEvent, String?> {
         return try {
             val snapshot = if (!forceGifRecode) {
-                loadExistingSnapshot(appContext, downloadViewModel, sharedPreferences, listOf(item))
+                preloadedSnapshot ?: loadExistingSnapshot(appContext, downloadViewModel, sharedPreferences, listOf(item))
             } else null
             if (snapshot != null) {
                 val existingState = snapshot.stateFor(item, targetType)
@@ -834,13 +836,18 @@ internal class MultiResultSessionViewModel : ViewModel() {
                 )
             }
 
-            val res = downloadViewModel.queueDownloads(listOf(downloadItem), ignoreDuplicates = forceGifRecode)
+            val res = downloadViewModel.queueDownloads(
+                listOf(downloadItem),
+                ignoreDuplicates = forceGifRecode,
+                emitAlreadyExistsUi = false
+            )
             if (!forceGifRecode && res.duplicateDownloadIDs.isNotEmpty()) {
                 val downloaded = res.duplicateDownloadIDs.any { it.historyItemID != null } ||
                     (snapshot?.isInArchive(item) == true)
-                downloadViewModel.alreadyExistsUiState.value = emptyList()
-                downloadViewModel.deleteWithDuplicateStatus()
+                downloadViewModel.deleteDownloadsByIds(res.duplicateDownloadIDs.map { it.downloadItemID })
                 ActionEvent.DuplicateDetected(alreadyDownloaded = downloaded) to null
+            } else if (res.message.isNotBlank()) {
+                ActionEvent.EnqueueFailed to DownloadFailure.sanitizeDetail(res.message)
             } else {
                 ActionEvent.EnqueueSucceeded to null
             }

@@ -22,6 +22,7 @@ import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.widget.AppCompatImageView
 import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.lifecycleScope
 import com.deniscerri.ytdl.R
@@ -42,6 +43,7 @@ internal class StudioXPhotoFallbackDialog(
     private val context: Context,
     private val owner: LifecycleOwner,
     private val post: XPhotoFallbackParser.XPhotoPost,
+    private val onAllDismissed: (() -> Unit)? = null,
 ) : DefaultLifecycleObserver {
 
     private val selected = post.photos.map { it.index }.toMutableSet()
@@ -52,6 +54,17 @@ internal class StudioXPhotoFallbackDialog(
     private var postSaveDialog: AlertDialog? = null
     private var saving = false
     private var updatingChecks = false
+    private var transitioningToPostSave = false
+    private var dismissedByUser = false
+    private var notifiedAllDismissed = false
+
+    private fun finishFlow() {
+        owner.lifecycle.removeObserver(this)
+        if (!notifiedAllDismissed) {
+            notifiedAllDismissed = true
+            onAllDismissed?.invoke()
+        }
+    }
 
     fun show() {
         val density = context.resources.displayMetrics.density
@@ -184,8 +197,10 @@ internal class StudioXPhotoFallbackDialog(
         dialog = built
         owner.lifecycle.addObserver(this)
         built.setOnDismissListener {
-            if (postSaveDialog == null) {
-                owner.lifecycle.removeObserver(this)
+            dialog = null
+            if (!transitioningToPostSave) {
+                dismissedByUser = true
+                finishFlow()
             }
         }
         built.setOnShowListener {
@@ -201,14 +216,20 @@ internal class StudioXPhotoFallbackDialog(
                 owner.lifecycleScope.launch {
                     try {
                         val res = XPhotoFallbackClient.savePhotos(context.applicationContext, post, toSave)
+                        val hostAlive = owner.lifecycle.currentState != Lifecycle.State.DESTROYED
                         if (res.savedCount > 0 && res.savedUris.isNotEmpty()) {
                             val summary = if (res.savedCount == res.totalCount) {
                                 context.getString(R.string.studio_x_photo_saved, res.savedCount, res.folderDisplay)
                             } else {
                                 context.getString(R.string.studio_x_photo_failed, res.savedCount, res.totalCount)
                             }
-                            if (built.isShowing) built.dismiss()
-                            showPostSaveActionsDialog(summary, res.savedUris)
+                            if (dismissedByUser || !hostAlive) {
+                                Toast.makeText(context.applicationContext, summary, Toast.LENGTH_LONG).show()
+                            } else {
+                                transitioningToPostSave = true
+                                if (built.isShowing) built.dismiss()
+                                showPostSaveActionsDialog(summary, res.savedUris)
+                            }
                         } else {
                             Toast.makeText(
                                 context.applicationContext,
@@ -216,7 +237,7 @@ internal class StudioXPhotoFallbackDialog(
                                 Toast.LENGTH_LONG
                             ).show()
                             saving = false
-                            updateSelectionUi()
+                            if (!dismissedByUser && hostAlive) updateSelectionUi()
                         }
                     } catch (e: CancellationException) {
                         throw e
@@ -227,7 +248,9 @@ internal class StudioXPhotoFallbackDialog(
                             Toast.LENGTH_LONG
                         ).show()
                         saving = false
-                        updateSelectionUi()
+                        if (!dismissedByUser && owner.lifecycle.currentState != Lifecycle.State.DESTROYED) {
+                            updateSelectionUi()
+                        }
                     }
                 }
             }
@@ -251,7 +274,12 @@ internal class StudioXPhotoFallbackDialog(
             )
             scaleType = ImageView.ScaleType.FIT_CENTER
         }
-        Picasso.get().load(photo.url).into(zoomView)
+        Picasso.get()
+            .load(photo.url)
+            .resize(2048, 2048)
+            .onlyScaleDown()
+            .centerInside()
+            .into(zoomView)
         container.addView(zoomView)
 
         val topBar = LinearLayout(context).apply {
@@ -288,6 +316,10 @@ internal class StudioXPhotoFallbackDialog(
         container.addView(topBar)
 
         viewer.setContentView(container)
+        viewer.setOnDismissListener {
+            Picasso.get().cancelRequest(zoomView)
+            if (fullscreenPreview === viewer) fullscreenPreview = null
+        }
         fullscreenPreview = viewer
         viewer.show()
     }
@@ -330,7 +362,8 @@ internal class StudioXPhotoFallbackDialog(
         postSaveDialog = dlg
         dlg.setOnDismissListener {
             postSaveDialog = null
-            owner.lifecycle.removeObserver(this)
+            transitioningToPostSave = false
+            finishFlow()
         }
         dlg.show()
     }
@@ -348,9 +381,11 @@ internal class StudioXPhotoFallbackDialog(
     }
 
     override fun onDestroy(owner: LifecycleOwner) {
+        transitioningToPostSave = false
         fullscreenPreview?.dismiss()
         postSaveDialog?.dismiss()
         dialog?.dismiss()
+        owner.lifecycle.removeObserver(this)
     }
 
     private class ZoomablePhotoView(context: Context) : AppCompatImageView(context) {
@@ -364,7 +399,9 @@ internal class StudioXPhotoFallbackDialog(
             context,
             object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
                 override fun onScale(detector: ScaleGestureDetector): Boolean {
-                    val target = (currentScale * detector.scaleFactor).coerceIn(1f, 5f)
+                    val factor = detector.scaleFactor
+                    if (!factor.isFinite() || factor <= 0f) return false
+                    val target = (currentScale * factor).coerceIn(1f, 5f)
                     val delta = target / currentScale
                     currentScale = target
                     if (currentScale <= 1.02f) {

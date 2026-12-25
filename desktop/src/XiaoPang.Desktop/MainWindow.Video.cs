@@ -113,6 +113,7 @@ public partial class MainWindow
 
     private CancellationTokenSource? _previewLifetime;
     private CancellationTokenSource? _segmentSeekCts;
+    private CancellationTokenSource? _gifExportCts;
     private PreviewStream? _stream;
     private SegmentedPreviewSession? _segmentedSession;
     private PreparedPreviewSegment? _currentSegment;
@@ -400,6 +401,13 @@ public partial class MainWindow
         }
     }
 
+    private void CancelActiveGifExport()
+    {
+        try { _gifExportCts?.Cancel(); } catch { }
+        try { _gifExportCts?.Dispose(); } catch { }
+        _gifExportCts = null;
+    }
+
     private async void OnExportVideoGifClick(object sender, RoutedEventArgs e)
     {
         if (_envStatus.FfmpegPath is null)
@@ -415,8 +423,12 @@ public partial class MainWindow
             return;
         }
 
+        CancelActiveGifExport();
+        var gifCts = new CancellationTokenSource();
+        _gifExportCts = gifCts;
+        var ct = gifCts.Token;
+
         ExportVideoGifButton.IsEnabled = false;
-        var prevLabel = ExportVideoGifButton.Content;
         ExportVideoGifButton.Content = "正在生成 GIF…";
         string? tempDir = null;
         try
@@ -461,6 +473,7 @@ public partial class MainWindow
                     YtProxyAddressBox.Text,
                     _envStatus.YtDlpPath,
                     _envStatus.FfmpegPath,
+                    ct: ct,
                     playlistIndex: _currentYtInfo.PlaylistIndex,
                     expectedId: _currentYtInfo.Id,
                     jsRuntimeArg: jsArg,
@@ -470,8 +483,12 @@ public partial class MainWindow
             }
 
             var saved = await _gifExportService.ExportToGifAsync(
-                inputVideoPath, outDir, desiredName, _envStatus.FfmpegPath, gifOptions);
+                inputVideoPath, outDir, desiredName, _envStatus.FfmpegPath, gifOptions, ct);
             ShowToast("success", $"已导出 GIF：{Path.GetFileName(saved)}", outDir);
+        }
+        catch (OperationCanceledException)
+        {
+            // Window closed or export superseded
         }
         catch (Exception ex)
         {
@@ -479,6 +496,11 @@ public partial class MainWindow
         }
         finally
         {
+            if (ReferenceEquals(_gifExportCts, gifCts))
+            {
+                _gifExportCts = null;
+            }
+            gifCts.Dispose();
             if (tempDir is not null)
             {
                 try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true); } catch { }

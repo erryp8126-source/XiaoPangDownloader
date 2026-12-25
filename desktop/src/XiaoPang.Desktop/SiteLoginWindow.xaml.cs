@@ -1,5 +1,6 @@
 using System.Windows;
 using XiaoPang.Core.Douyin;
+using XiaoPang.Core.Network;
 using XiaoPang.Desktop.Services;
 
 namespace XiaoPang.Desktop;
@@ -61,13 +62,17 @@ public partial class SiteLoginWindow : Window
         try
         {
             var manager = LoginWebView.CoreWebView2.CookieManager;
-            var cookies = await manager.GetCookiesAsync(LoginWebView.Source?.ToString() ?? "https://www.douyin.com/");
-            foreach (var c in cookies)
+            var allCookies = await manager.GetCookiesAsync(string.Empty);
+            int removed = 0;
+            foreach (var c in allCookies)
             {
-                manager.DeleteCookie(c);
+                if (NetworkSplitPolicy.MatchesCookieDomain(c.Domain, _currentDomain))
+                {
+                    manager.DeleteCookie(c);
+                    removed++;
+                }
             }
-            manager.DeleteCookiesWithDomainAndPath("", _currentDomain, "/");
-            LoginStatusText.Text = $"已清除当前站点（{_currentDomain}）登录 Cookie。";
+            LoginStatusText.Text = $"已清除当前站点（{_currentDomain}）{removed} 条登录 Cookie。";
         }
         catch (Exception ex)
         {

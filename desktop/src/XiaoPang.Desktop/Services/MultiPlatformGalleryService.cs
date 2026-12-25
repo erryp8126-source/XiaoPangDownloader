@@ -16,6 +16,7 @@ using System.Net;
 using System.Net.Http;
 using System.Text;
 using XiaoPang.Core.Douyin;
+using XiaoPang.Core.Downloads;
 using XiaoPang.Core.Logging;
 using XiaoPang.Core.Network;
 using XiaoPang.Core.Platforms;
@@ -123,14 +124,21 @@ public sealed class MultiPlatformGalleryService
         return ToUnifiedResult(originalUrl, $"https://x.com/i/status/{statusId}", work, useProxyForMedia: useProxy);
     }
 
+    private const long MaxUgoiraZipBytes = 100L * 1024 * 1024;
+    private const long MaxUgoiraExtractedBytes = 250L * 1024 * 1024;
+    private const int MaxUgoiraEntries = 2000;
+    private const int MaxSafeRedirectHops = 5;
+
     private async Task<DouyinParseResult> ParseXiaohongshuAsync(DetectedPlatformLink detected, string? cookieHeader, CancellationToken ct)
     {
-        using var client = NetworkSplitPolicy.CreateDirectHttpClient(TimeSpan.FromSeconds(20), allowAutoRedirect: true);
+        using var noRedirClient = NetworkSplitPolicy.CreateDirectHttpClient(TimeSpan.FromSeconds(20), allowAutoRedirect: false);
+        using var mediaProbeClient = NetworkSplitPolicy.CreateDirectHttpClient(TimeSpan.FromSeconds(20), allowAutoRedirect: true);
 
         var targetLink = detected;
         if (detected.IsShortLink)
         {
-            var expanded = await ExpandRedirectOnceAsync(client, detected.Url, DouyinScripts.UaIphone, ct);
+            var expanded = await ExpandRedirectChainSafeAsync(
+                noRedirClient, detected.Url, DouyinScripts.UaIphone, GalleryPlatform.Xiaohongshu, ct);
             targetLink = PlatformLinkDetector.TryDetect(expanded) ?? detected with { Url = expanded };
         }
 
@@ -148,7 +156,7 @@ public sealed class MultiPlatformGalleryService
         ParsedGalleryWork? work = null;
         Exception? lastErr = null;
 
-        // 先尝试 explore（桌面 UA），失败再回退 discovery（iOS UA + XHR）
+        // 先尝试 explore（桌面 UA），失败再回退 discovery（iOS UA + XHR）；带 Cookie 请求严禁跨站重定向
         try
         {
             var exploreUrl = $"https://www.xiaohongshu.com/explore/{targetLink.Id}{query}";
@@ -159,8 +167,8 @@ public sealed class MultiPlatformGalleryService
                 ["Accept"] = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
                 ["Referer"] = "https://www.xiaohongshu.com/"
             };
-            if (!string.IsNullOrWhiteSpace(cookieHeader)) exploreHeaders["Cookie"] = cookieHeader;
-            var (finalUrl, html) = await GetStringDirectAsync(client, exploreUrl, exploreHeaders, ct);
+            var (finalUrl, html) = await GetStringWithSafeRedirectsAsync(
+                noRedirClient, exploreUrl, exploreHeaders, GalleryPlatform.Xiaohongshu, cookieHeader, ct);
             if (IsXhsLoginWall(finalUrl))
             {
                 throw new InvalidOperationException("小红书该笔记触发登录校验（网页版未登录被重定向到登录页）。");
@@ -185,8 +193,8 @@ public sealed class MultiPlatformGalleryService
                 ["Origin"] = "https://www.xiaohongshu.com",
                 ["x-requested-with"] = "XMLHttpRequest"
             };
-            if (!string.IsNullOrWhiteSpace(cookieHeader)) discHeaders["Cookie"] = cookieHeader;
-            var (finalUrl, html) = await GetStringDirectAsync(client, discUrl, discHeaders, ct);
+            var (finalUrl, html) = await GetStringWithSafeRedirectsAsync(
+                noRedirClient, discUrl, discHeaders, GalleryPlatform.Xiaohongshu, cookieHeader, ct);
             if (IsXhsLoginWall(finalUrl))
             {
                 throw new InvalidOperationException("小红书该笔记触发登录校验，当前无法匿名读取。");
@@ -196,7 +204,7 @@ public sealed class MultiPlatformGalleryService
 
         if (work.Pages.Count > 0)
         {
-            var (resolvedPages, fallbackCount) = await ResolveXhsWatermarkFreeAsync(client, work.Pages, work.MediaHeaders, ct);
+            var (resolvedPages, fallbackCount) = await ResolveXhsWatermarkFreeAsync(mediaProbeClient, work.Pages, work.MediaHeaders, ct);
             var notice = fallbackCount > 0 ? $"有 {fallbackCount} 张图片无去水印原图，已回退保留原链。" : string.Empty;
             work = work with { Pages = resolvedPages, Notice = notice };
         }
@@ -289,11 +297,21 @@ public sealed class MultiPlatformGalleryService
 
     private async Task<DouyinParseResult> ParseKuaishouAsync(DetectedPlatformLink detected, string? cookieHeader, CancellationToken ct)
     {
-        using var client = NetworkSplitPolicy.CreateDirectHttpClient(TimeSpan.FromSeconds(18), allowAutoRedirect: true);
-        using var noRedirClient = NetworkSplitPolicy.CreateDirectHttpClient(TimeSpan.FromSeconds(12), allowAutoRedirect: false);
+        using var noRedirClient = NetworkSplitPolicy.CreateDirectHttpClient(TimeSpan.FromSeconds(18), allowAutoRedirect: false);
 
-        var pageUrl = await ExpandRedirectOnceAsync(noRedirClient, detected.Url, DouyinScripts.UaIphone, ct);
+        var pageUrl = await ExpandRedirectChainSafeAsync(
+            noRedirClient, detected.Url, DouyinScripts.UaIphone, GalleryPlatform.Kuaishou, ct);
         pageUrl = pageUrl.Replace("/fw/long-video/", "/fw/photo/", StringComparison.OrdinalIgnoreCase);
+
+        if (!Uri.TryCreate(pageUrl, UriKind.Absolute, out var pageUri) ||
+            !NetworkSplitPolicy.IsAllowedPlatformHost(GalleryPlatform.Kuaishou, pageUri, requireHttps: false))
+        {
+            throw new InvalidOperationException("快手短链跳转到非受信任域名，已中止请求。");
+        }
+        if (pageUri.Scheme.Equals(Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase))
+        {
+            pageUrl = new UriBuilder(pageUri) { Scheme = Uri.UriSchemeHttps, Port = -1 }.Uri.ToString();
+        }
 
         _logger.Info("DIRECT/KS", $"请求快手作品页 {pageUrl}");
         var headers = new Dictionary<string, string>
@@ -301,8 +319,8 @@ public sealed class MultiPlatformGalleryService
             ["User-Agent"] = DouyinScripts.UaIphone,
             ["Referer"] = "https://v.kuaishou.com/"
         };
-        if (!string.IsNullOrWhiteSpace(cookieHeader)) headers["Cookie"] = cookieHeader;
-        var (finalUrl, html) = await GetStringDirectAsync(client, pageUrl, headers, ct);
+        var (finalUrl, html) = await GetStringWithSafeRedirectsAsync(
+            noRedirClient, pageUrl, headers, GalleryPlatform.Kuaishou, cookieHeader, ct);
         var workId = string.IsNullOrWhiteSpace(detected.Id)
             ? DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString()
             : detected.Id;
@@ -335,15 +353,17 @@ public sealed class MultiPlatformGalleryService
         var (_, pagesJson) = await GetStringDirectAsync(client, pagesUrl, headers, ct);
         var work = MultiPlatformPayloadParser.ParsePixivAjaxJson(detected.Id, illustJson, pagesJson, allowUgoira: isUgoira);
 
+        string? assembledUgoiraMp4 = null;
         if (isUgoira)
         {
             var assembled = await TryAssemblePixivUgoiraAsync(client, detected.Id, headers, ffmpegPath, previewCacheDir, ct);
             if (!string.IsNullOrWhiteSpace(assembled.Mp4Path))
             {
+                assembledUgoiraMp4 = assembled.Mp4Path;
                 var cover = work.Pages.FirstOrDefault()?.ImageUrl ?? work.CoverUrl;
                 work = work with
                 {
-                    Pages = [new ParsedGalleryMedia(cover, assembled.Mp4Path)],
+                    Pages = [new ParsedGalleryMedia(cover, string.Empty)],
                     Notice = "已由 FFmpeg 将 Pixiv 动图（Ugoira）帧包合成为本地 MP4，可直接预览、保存或导出 GIF。"
                 };
             }
@@ -357,9 +377,9 @@ public sealed class MultiPlatformGalleryService
         }
 
         var result = ToUnifiedResult(detected.Url, $"https://www.pixiv.net/artworks/{detected.Id}", work, useProxyForMedia: useProxy);
-        if (isUgoira && result.Pages.Count > 0 && !string.IsNullOrWhiteSpace(result.Pages[0].MotionUrl) && File.Exists(result.Pages[0].MotionUrl))
+        if (!string.IsNullOrWhiteSpace(assembledUgoiraMp4) && result.Pages.Count > 0 && File.Exists(assembledUgoiraMp4))
         {
-            result.Pages[0].LocalMotionFile = result.Pages[0].MotionUrl;
+            result.Pages[0].LocalMotionFile = assembledUgoiraMp4;
         }
         return result;
     }
@@ -377,18 +397,20 @@ public sealed class MultiPlatformGalleryService
             return (null, "检测到 Pixiv 动图（Ugoira），缺少 FFmpeg 无法合成 MP4，当前仅展示静态封面。");
         }
 
+        var safeWorkId = SaveArchivePolicy.SanitizePathSegment(workId, "ugoira", maxLength: 32);
         Directory.CreateDirectory(previewCacheDir);
-        var finalMp4 = Path.Combine(previewCacheDir, $"pixiv_ugoira_{workId}.mp4");
+        var finalMp4 = Path.Combine(previewCacheDir, $"pixiv_ugoira_{safeWorkId}.mp4");
         if (File.Exists(finalMp4) && new FileInfo(finalMp4).Length > 0)
         {
             return (finalMp4, null);
         }
 
-        var workDir = Path.Combine(Path.GetTempPath(), $"XiaoPangUgoira_{workId}_{Guid.NewGuid():N}");
+        var workDir = Path.Combine(Path.GetTempPath(), $"XiaoPangUgoira_{safeWorkId}_{Guid.NewGuid():N}");
         Directory.CreateDirectory(workDir);
+        Process? proc = null;
         try
         {
-            var metaUrl = $"https://www.pixiv.net/ajax/illust/{workId}/ugoira_meta";
+            var metaUrl = $"https://www.pixiv.net/ajax/illust/{safeWorkId}/ugoira_meta";
             var (_, metaJson) = await GetStringDirectAsync(client, metaUrl, headers, ct);
             var meta = PixivUgoiraPlanner.ParseUgoiraMetaJson(metaJson);
 
@@ -398,23 +420,59 @@ public sealed class MultiPlatformGalleryService
                 foreach (var kv in headers) req.Headers.TryAddWithoutValidation(kv.Key, kv.Value);
                 using var resp = await client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
                 resp.EnsureSuccessStatusCode();
+                if (resp.Content.Headers.ContentLength is > MaxUgoiraZipBytes)
+                {
+                    throw new InvalidDataException("Pixiv Ugoira 帧包体积超出安全上限。");
+                }
                 await using var netStream = await resp.Content.ReadAsStreamAsync(ct);
                 await using var fileStream = File.Create(zipPath);
-                await netStream.CopyToAsync(fileStream, ct);
+                var buf = new byte[81920];
+                long totalZipBytes = 0;
+                int read;
+                while ((read = await netStream.ReadAsync(buf, ct)) > 0)
+                {
+                    totalZipBytes += read;
+                    if (totalZipBytes > MaxUgoiraZipBytes)
+                    {
+                        throw new InvalidDataException("Pixiv Ugoira 帧包下载超出安全上限。");
+                    }
+                    await fileStream.WriteAsync(buf.AsMemory(0, read), ct);
+                }
             }
 
             var framesDir = Path.Combine(workDir, "frames");
             Directory.CreateDirectory(framesDir);
-            var fullFramesDir = Path.GetFullPath(framesDir);
+            var fullFramesDirWithSep = Path.GetFullPath(framesDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                + Path.DirectorySeparatorChar;
             using (var archive = ZipFile.OpenRead(zipPath))
             {
+                if (archive.Entries.Count > MaxUgoiraEntries)
+                {
+                    throw new InvalidDataException("Pixiv Ugoira 帧数量超出安全上限。");
+                }
+
+                long totalExtracted = 0;
+                var copyBuf = new byte[65536];
                 foreach (var entry in archive.Entries)
                 {
+                    ct.ThrowIfCancellationRequested();
                     if (string.IsNullOrEmpty(entry.Name) || !PixivUgoiraPlanner.IsSafeSingleSegmentName(entry.FullName))
                         continue;
-                    var dest = Path.GetFullPath(Path.Combine(fullFramesDir, entry.Name));
-                    if (!dest.StartsWith(fullFramesDir, StringComparison.OrdinalIgnoreCase)) continue;
-                    entry.ExtractToFile(dest, overwrite: true);
+                    var dest = Path.GetFullPath(Path.Combine(fullFramesDirWithSep, entry.FullName));
+                    if (!dest.StartsWith(fullFramesDirWithSep, StringComparison.OrdinalIgnoreCase)) continue;
+
+                    await using var entryStream = entry.Open();
+                    await using var outStream = File.Create(dest);
+                    int read;
+                    while ((read = await entryStream.ReadAsync(copyBuf, ct)) > 0)
+                    {
+                        totalExtracted += read;
+                        if (totalExtracted > MaxUgoiraExtractedBytes)
+                        {
+                            throw new InvalidDataException("Pixiv Ugoira 解压体积超出安全上限。");
+                        }
+                        await outStream.WriteAsync(copyBuf.AsMemory(0, read), ct);
+                    }
                 }
             }
 
@@ -436,7 +494,11 @@ public sealed class MultiPlatformGalleryService
                 psi.ArgumentList.Add(arg);
             }
 
-            using var proc = Process.Start(psi) ?? throw new InvalidOperationException("无法启动 FFmpeg 合成 Ugoira。");
+            proc = Process.Start(psi) ?? throw new InvalidOperationException("无法启动 FFmpeg 合成 Ugoira。");
+            using var cancelReg = ct.Register(() =>
+            {
+                try { if (!proc.HasExited) proc.Kill(entireProcessTree: true); } catch { }
+            });
             var stderrTask = proc.StandardError.ReadToEndAsync(ct);
             await proc.WaitForExitAsync(ct);
             _ = await stderrTask;
@@ -457,6 +519,19 @@ public sealed class MultiPlatformGalleryService
         }
         finally
         {
+            if (proc is not null)
+            {
+                try
+                {
+                    if (!proc.HasExited)
+                    {
+                        proc.Kill(entireProcessTree: true);
+                        proc.WaitForExit(3000);
+                    }
+                }
+                catch { }
+                proc.Dispose();
+            }
             try { if (Directory.Exists(workDir)) Directory.Delete(workDir, recursive: true); } catch { }
         }
     }
@@ -525,31 +600,116 @@ public sealed class MultiPlatformGalleryService
         return NetworkSplitPolicy.CreateDirectHttpClient(TimeSpan.FromSeconds(25), allowAutoRedirect: true);
     }
 
-    private async Task<string> ExpandRedirectOnceAsync(
+    private async Task<string> ExpandRedirectChainSafeAsync(
         HttpClient noRedirectClient,
         string url,
         string userAgent,
+        GalleryPlatform platform,
         CancellationToken ct)
     {
-        using var req = new HttpRequestMessage(HttpMethod.Get, url);
-        req.Headers.TryAddWithoutValidation("User-Agent", userAgent);
-        using var resp = await noRedirectClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
-        var status = (int)resp.StatusCode;
-        var location = resp.Headers.Location?.ToString();
-        _logger.Info("DIRECT/HTTP", $"短链展开 HTTP {status} {url} -> {location ?? "<none>"}");
-
-        if (status is >= 300 and <= 399 && !string.IsNullOrWhiteSpace(location))
+        var current = url;
+        for (int hop = 0; hop < MaxSafeRedirectHops; hop++)
         {
-            if (Uri.TryCreate(url, UriKind.Absolute, out var baseUri) &&
-                Uri.TryCreate(baseUri, location, out var resolved))
+            if (!Uri.TryCreate(current, UriKind.Absolute, out var currentUri) ||
+                !NetworkSplitPolicy.IsAllowedPlatformHost(platform, currentUri, requireHttps: false))
             {
-                return resolved.ToString();
+                throw new InvalidOperationException("短链跳转到非受信任域名，已中止展开。");
             }
-            return location;
+
+            using var req = new HttpRequestMessage(HttpMethod.Get, currentUri);
+            req.Headers.TryAddWithoutValidation("User-Agent", userAgent);
+            using var resp = await noRedirectClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
+            var status = (int)resp.StatusCode;
+            var location = resp.Headers.Location?.ToString();
+            _logger.Info("DIRECT/HTTP", $"短链展开 HTTP {status} {LogSanitizer.SanitizeUrl(current)} -> {(location is null ? "<none>" : LogSanitizer.SanitizeUrl(location))}");
+
+            if (status is < 300 or > 399 || string.IsNullOrWhiteSpace(location))
+            {
+                break;
+            }
+
+            if (!Uri.TryCreate(currentUri, location, out var nextUri) ||
+                !NetworkSplitPolicy.IsAllowedPlatformHost(platform, nextUri, requireHttps: false))
+            {
+                throw new InvalidOperationException("短链重定向目标不在受信任平台域名内，已中止展开。");
+            }
+
+            current = nextUri.ToString();
+            var detected = PlatformLinkDetector.TryDetect(current);
+            if (detected is not null && !detected.IsShortLink && !string.IsNullOrWhiteSpace(detected.Id))
+            {
+                break;
+            }
         }
 
-        return url;
+        return current;
     }
+
+    private Task<(string FinalUrl, string Body)> GetStringWithSafeRedirectsAsync(
+        HttpClient noRedirectClient,
+        string url,
+        IReadOnlyDictionary<string, string> headers,
+        GalleryPlatform platform,
+        string? cookieHeader,
+        CancellationToken ct) =>
+        TransientHttpRetry.ExecuteIdempotentAsync(async token =>
+        {
+            var current = url;
+            for (int hop = 0; hop <= MaxSafeRedirectHops; hop++)
+            {
+                if (!Uri.TryCreate(current, UriKind.Absolute, out var currentUri) ||
+                    !NetworkSplitPolicy.IsAllowedPlatformHost(platform, currentUri, requireHttps: false))
+                {
+                    throw new InvalidOperationException("请求目标不在受信任平台域名内，已中止。");
+                }
+
+                using var req = new HttpRequestMessage(HttpMethod.Get, currentUri);
+                foreach (var kv in headers)
+                {
+                    if (kv.Key.Equals("Cookie", StringComparison.OrdinalIgnoreCase)) continue;
+                    req.Headers.TryAddWithoutValidation(kv.Key, kv.Value);
+                }
+
+                if (!string.IsNullOrWhiteSpace(cookieHeader) &&
+                    NetworkSplitPolicy.IsAllowedPlatformHost(platform, currentUri, requireHttps: true, forCookie: true))
+                {
+                    req.Headers.TryAddWithoutValidation("Cookie", cookieHeader);
+                }
+
+                using var resp = await noRedirectClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, token);
+                var status = (int)resp.StatusCode;
+                if (status is >= 300 and <= 399 && resp.Headers.Location is not null)
+                {
+                    if (hop == MaxSafeRedirectHops)
+                    {
+                        throw new InvalidOperationException("重定向次数过多，已中止请求。");
+                    }
+
+                    if (!Uri.TryCreate(currentUri, resp.Headers.Location, out var nextUri) ||
+                        !NetworkSplitPolicy.IsAllowedPlatformHost(platform, nextUri, requireHttps: false))
+                    {
+                        throw new InvalidOperationException("站点跳转到非受信任域名，已中止以防 Cookie 泄露。");
+                    }
+
+                    current = nextUri.ToString();
+                    if (platform == GalleryPlatform.Xiaohongshu && IsXhsLoginWall(current))
+                    {
+                        return (current, string.Empty);
+                    }
+                    continue;
+                }
+
+                if (!resp.IsSuccessStatusCode)
+                {
+                    throw new HttpRequestException($"请求失败（HTTP {status}）：{LogSanitizer.SanitizeUrl(current)}", null, resp.StatusCode);
+                }
+
+                var body = await resp.Content.ReadAsStringAsync(token);
+                return (current, body);
+            }
+
+            throw new InvalidOperationException("重定向次数过多，已中止请求。");
+        }, ct);
 
     private static Task<(string FinalUrl, string Body)> GetStringDirectAsync(
         HttpClient client,

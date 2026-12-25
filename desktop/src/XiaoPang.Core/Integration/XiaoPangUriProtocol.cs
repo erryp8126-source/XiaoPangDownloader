@@ -1,3 +1,5 @@
+using XiaoPang.Core.Network;
+
 namespace XiaoPang.Core.Integration;
 
 /// <summary>
@@ -53,7 +55,15 @@ public static class XiaoPangUriProtocol
             var kv = pair.Split('=', 2);
             if (kv.Length == 2 && kv[0].Equals("url", StringComparison.OrdinalIgnoreCase))
             {
-                decodedTarget = Uri.UnescapeDataString(kv[1].Replace('+', ' ')).Trim();
+                try
+                {
+                    decodedTarget = Uri.UnescapeDataString(kv[1].Replace('+', ' ')).Trim();
+                }
+                catch (UriFormatException)
+                {
+                    error = "协议链接的 url 参数编码无效。";
+                    return false;
+                }
                 break;
             }
         }
@@ -64,12 +74,9 @@ public static class XiaoPangUriProtocol
             return false;
         }
 
-        if (decodedTarget.IndexOfAny(['\r', '\n', '\0']) >= 0 ||
-            !Uri.TryCreate(decodedTarget, UriKind.Absolute, out var targetUri) ||
-            (targetUri.Scheme != Uri.UriSchemeHttp && targetUri.Scheme != Uri.UriSchemeHttps) ||
-            string.IsNullOrWhiteSpace(targetUri.Host))
+        if (!NetworkSplitPolicy.IsPublicHttpUrl(decodedTarget))
         {
-            error = "目标链接仅支持合法的 http:// 或 https:// 地址。";
+            error = "目标链接仅支持合法的公网 http:// 或 https:// 地址。";
             return false;
         }
 

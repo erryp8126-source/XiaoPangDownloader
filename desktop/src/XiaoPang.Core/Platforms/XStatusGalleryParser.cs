@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using XiaoPang.Core.Douyin;
+using XiaoPang.Core.Network;
 
 namespace XiaoPang.Core.Platforms;
 
@@ -134,10 +135,10 @@ public static partial class XStatusGalleryParser
                         if (!string.IsNullOrWhiteSpace(orig) && seen.Add(orig))
                             pages.Add(new ParsedGalleryMedia(orig, string.Empty));
                     }
-                    else if (!string.IsNullOrWhiteSpace(url) && seen.Add(url))
+                    else if (NetworkSplitPolicy.IsSafeHttpUrl(url) && seen.Add(url!))
                     {
                         var origThumb = !string.IsNullOrWhiteSpace(thumb) ? UpgradePhotoToOrigUrl(thumb) : string.Empty;
-                        pages.Add(new ParsedGalleryMedia(origThumb, url));
+                        pages.Add(new ParsedGalleryMedia(origThumb, url!));
                     }
                 }
             }
@@ -159,8 +160,8 @@ public static partial class XStatusGalleryParser
                     {
                         var url = v.TryGetProperty("url", out var u) ? u.GetString()?.Trim() : null;
                         var thumb = v.TryGetProperty("thumbnail_url", out var th) ? th.GetString()?.Trim() : null;
-                        if (!string.IsNullOrWhiteSpace(url) && seen.Add(url))
-                            pages.Add(new ParsedGalleryMedia(UpgradePhotoToOrigUrl(thumb ?? string.Empty), url));
+                        if (NetworkSplitPolicy.IsSafeHttpUrl(url) && seen.Add(url!))
+                            pages.Add(new ParsedGalleryMedia(UpgradePhotoToOrigUrl(thumb ?? string.Empty), url!));
                     }
                 }
             }
@@ -211,10 +212,10 @@ public static partial class XStatusGalleryParser
                     if (!string.IsNullOrWhiteSpace(orig) && seen.Add(orig))
                         pages.Add(new ParsedGalleryMedia(orig, string.Empty));
                 }
-                else if (!string.IsNullOrWhiteSpace(url) && seen.Add(url))
+                else if (NetworkSplitPolicy.IsSafeHttpUrl(url) && seen.Add(url!))
                 {
                     var origThumb = !string.IsNullOrWhiteSpace(thumb) ? UpgradePhotoToOrigUrl(thumb) : string.Empty;
-                    pages.Add(new ParsedGalleryMedia(origThumb, url));
+                    pages.Add(new ParsedGalleryMedia(origThumb, url!));
                 }
             }
         }
@@ -252,16 +253,13 @@ public static partial class XStatusGalleryParser
 
     public static string UpgradePhotoToOrigUrl(string rawUrl)
     {
-        if (string.IsNullOrWhiteSpace(rawUrl))
+        if (!NetworkSplitPolicy.IsSafeHttpUrl(rawUrl))
         {
             return string.Empty;
         }
 
         var trimmed = rawUrl.Trim();
-        if (!Uri.TryCreate(trimmed, UriKind.Absolute, out var uri))
-        {
-            return trimmed;
-        }
+        var uri = new Uri(trimmed, UriKind.Absolute);
 
         if (!uri.Host.Equals("pbs.twimg.com", StringComparison.OrdinalIgnoreCase))
         {
@@ -425,7 +423,7 @@ public static partial class XStatusGalleryParser
             var contentType = v.TryGetProperty("content_type", out var ctEl) ? ctEl.GetString() : null;
             if (!string.Equals(contentType, "video/mp4", StringComparison.OrdinalIgnoreCase)) continue;
             var url = v.TryGetProperty("url", out var uEl) ? uEl.GetString()?.Trim() : null;
-            if (string.IsNullOrWhiteSpace(url)) continue;
+            if (!NetworkSplitPolicy.IsSafeHttpUrl(url)) continue;
 
             long bitrate = 0;
             if (v.TryGetProperty("bitrate", out var bEl) && bEl.ValueKind == JsonValueKind.Number)
@@ -436,7 +434,7 @@ public static partial class XStatusGalleryParser
             if (bitrate >= bestBitrate)
             {
                 bestBitrate = bitrate;
-                bestUrl = url;
+                bestUrl = url!;
             }
         }
 

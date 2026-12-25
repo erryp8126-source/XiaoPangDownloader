@@ -7,12 +7,26 @@ namespace XiaoPang.Desktop.Services;
 
 public sealed class DownloadQueueJob : INotifyPropertyChanged
 {
+    private PendingDownload _request = default!;
     private DownloadTaskState _state = DownloadTaskState.Queued;
     private string _statusText = "等待下载…";
     private string _outputDirectory = string.Empty;
     private string _errorMessage = string.Empty;
 
-    public required PendingDownload Request { get; init; }
+    public required PendingDownload Request
+    {
+        get => _request;
+        init => _request = value;
+    }
+
+    public void UpdateRequest(PendingDownload updated)
+    {
+        _request = updated;
+        OnPropertyChanged(nameof(Request));
+        OnPropertyChanged(nameof(Platform));
+        OnPropertyChanged(nameof(Title));
+        OnPropertyChanged(nameof(Summary));
+    }
     public string Platform => Request.Platform;
     public string Title => Request.Title;
     public string Summary => Request.Summary;

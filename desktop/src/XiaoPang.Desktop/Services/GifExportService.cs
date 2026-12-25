@@ -42,16 +42,15 @@ public sealed class GifExportService
             : desiredFileName + ".gif";
         var stagingGif = Path.Combine(stagingDir, "export.gif");
 
+        Process? proc = null;
         try
         {
             var psi = new ProcessStartInfo
             {
                 FileName = ffmpegPath,
-                RedirectStandardOutput = true,
                 RedirectStandardError = true,
                 UseShellExecute = false,
                 CreateNoWindow = true,
-                StandardOutputEncoding = Encoding.UTF8,
                 StandardErrorEncoding = Encoding.UTF8
             };
 
@@ -61,7 +60,7 @@ public sealed class GifExportService
             }
 
             _logger.Info("GIF", $"开始导出 GIF target={fileName}");
-            using var proc = Process.Start(psi) ?? throw new InvalidOperationException("无法启动 ffmpeg 进程。");
+            proc = Process.Start(psi) ?? throw new InvalidOperationException("无法启动 ffmpeg 进程。");
             using var stop = ct.Register(() =>
             {
                 try { if (!proc.HasExited) proc.Kill(entireProcessTree: true); } catch { }
@@ -100,6 +99,19 @@ public sealed class GifExportService
         }
         finally
         {
+            if (proc is not null)
+            {
+                try
+                {
+                    if (!proc.HasExited)
+                    {
+                        proc.Kill(entireProcessTree: true);
+                        proc.WaitForExit(3000);
+                    }
+                }
+                catch { }
+                proc.Dispose();
+            }
             try
             {
                 if (Directory.Exists(stagingDir)) Directory.Delete(stagingDir, recursive: true);

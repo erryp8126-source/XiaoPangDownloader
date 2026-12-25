@@ -154,14 +154,20 @@ class DownloadBottomSheetDialog : BottomSheetDialogFragment() {
         view.findViewById<View>(R.id.result_back).setOnClickListener { dismiss() }
         val sendToPcBtn = view.findViewById<MaterialButton>(R.id.bottomsheet_send_to_pc)
         val pairedEndpoint = DesktopLanPushClient.loadPairedEndpoint(requireContext())
-        val sendableUrl = DesktopLanPushLogic.extractMediaUrl(result.url)
-        if (pairedEndpoint != null && sendableUrl != null) {
+        if (pairedEndpoint != null && DesktopLanPushLogic.extractMediaUrl(result.url) != null) {
             sendToPcBtn.isVisible = true
             sendToPcBtn.setOnClickListener {
+                val currentUrl = DesktopLanPushLogic.extractMediaUrl(result.url)
+                if (currentUrl == null) {
+                    context?.applicationContext?.let {
+                        Toast.makeText(it, R.string.studio_lan_push_err_link_invalid, Toast.LENGTH_SHORT).show()
+                    }
+                    return@setOnClickListener
+                }
                 sendToPcBtn.isEnabled = false
                 sendToPcBtn.setText(R.string.studio_lan_push_sending)
                 lifecycleScope.launch {
-                    val status = DesktopLanPushClient.sendLink(pairedEndpoint, sendableUrl)
+                    val status = DesktopLanPushClient.sendLink(pairedEndpoint, currentUrl)
                     val appCtx = context?.applicationContext
                     if (status == DesktopLanPushLogic.PushStatus.SENT) {
                         resultViewModel.cancelUpdateItemData()
@@ -169,7 +175,7 @@ class DownloadBottomSheetDialog : BottomSheetDialogFragment() {
                         if (appCtx != null) {
                             Toast.makeText(appCtx, R.string.studio_lan_push_sent, Toast.LENGTH_LONG).show()
                         }
-                        dismissAllowingStateLoss()
+                        if (isAdded) dismissAllowingStateLoss()
                     } else {
                         val errRes = when (status) {
                             DesktopLanPushLogic.PushStatus.TOKEN_INVALID -> R.string.studio_lan_push_err_token
@@ -177,8 +183,10 @@ class DownloadBottomSheetDialog : BottomSheetDialogFragment() {
                             else -> R.string.studio_lan_push_err_connect
                         }
                         if (appCtx != null) Toast.makeText(appCtx, errRes, Toast.LENGTH_LONG).show()
-                        sendToPcBtn.isEnabled = true
-                        sendToPcBtn.setText(R.string.studio_lan_push_send_short)
+                        if (isAdded) {
+                            sendToPcBtn.isEnabled = true
+                            sendToPcBtn.setText(R.string.studio_lan_push_send_short)
+                        }
                     }
                 }
             }
@@ -550,8 +558,22 @@ class DownloadBottomSheetDialog : BottomSheetDialogFragment() {
             lifecycleScope.launch {
                 val xPost = runCatching { XPhotoFallbackClient.fetch(statusId) }.getOrNull()
                 if (xPost != null && xPost.photos.isNotEmpty() && !hostActivity.isFinishing && !hostActivity.isDestroyed) {
-                    dismissAllowingStateLoss()
-                    StudioXPhotoFallbackDialog(hostActivity, hostActivity, xPost).show()
+                    if (hostActivity is ShareActivity) {
+                        // ShareActivity finishes as soon as its NavController back stack becomes empty,
+                        // so keep this sheet hidden until the X photo fallback flow finishes.
+                        dialog?.hide()
+                        StudioXPhotoFallbackDialog(
+                            context = hostActivity,
+                            owner = hostActivity,
+                            post = xPost,
+                            onAllDismissed = {
+                                if (isAdded) dismissAllowingStateLoss()
+                            }
+                        ).show()
+                    } else {
+                        dismissAllowingStateLoss()
+                        StudioXPhotoFallbackDialog(hostActivity, hostActivity, xPost).show()
+                    }
                 } else {
                     onNoPhotos?.invoke()
                 }

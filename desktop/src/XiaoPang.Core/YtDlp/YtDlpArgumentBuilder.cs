@@ -37,6 +37,7 @@ public static class YtDlpArgumentBuilder
         }
 
         AddProxy(args, proxyArg);
+        args.Add("--");
         args.Add(videoUrl);
         return args;
     }
@@ -109,6 +110,7 @@ public static class YtDlpArgumentBuilder
         args.Add(outputTemplate);
         args.Add("--print");
         args.Add("after_move:XIAOPANG_FILE:%(filepath)s");
+        args.Add("--");
         args.Add(videoUrl);
         return args;
     }

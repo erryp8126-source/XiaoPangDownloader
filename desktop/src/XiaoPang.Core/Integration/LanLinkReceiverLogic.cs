@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using XiaoPang.Core.Douyin;
+using XiaoPang.Core.Network;
 
 namespace XiaoPang.Core.Integration;
 
@@ -80,7 +81,15 @@ public static class LanLinkReceiverLogic
                 var kv = part.Split('=', 2);
                 if (kv.Length == 2 && kv[0].Equals("url", StringComparison.OrdinalIgnoreCase))
                 {
-                    rawCandidate = Uri.UnescapeDataString(kv[1].Replace('+', ' '));
+                    try
+                    {
+                        rawCandidate = Uri.UnescapeDataString(kv[1].Replace('+', ' '));
+                    }
+                    catch (UriFormatException)
+                    {
+                        error = "表单参数编码无效。";
+                        return false;
+                    }
                     break;
                 }
             }
@@ -91,12 +100,9 @@ public static class LanLinkReceiverLogic
         }
 
         var extracted = DouyinLinkUtils.ExtractFirstUrl(rawCandidate);
-        if (string.IsNullOrWhiteSpace(extracted) ||
-            !Uri.TryCreate(extracted, UriKind.Absolute, out var uri) ||
-            (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps) ||
-            string.IsNullOrWhiteSpace(uri.Host))
+        if (!NetworkSplitPolicy.IsPublicHttpUrl(extracted))
         {
-            error = "未找到合法的 http:// 或 https:// 链接。";
+            error = "未找到合法的公网 http:// 或 https:// 链接。";
             return false;
         }
 

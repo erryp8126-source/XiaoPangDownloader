@@ -17,6 +17,10 @@ public sealed record YtDlpUpdateResult(
 
 public sealed class YtDlpUpdaterService
 {
+    private const long MaxMetadataBytes = 4L * 1024 * 1024;
+    private const long MaxBinaryBytes = 128L * 1024 * 1024;
+    private const int MaxRedirectHops = 5;
+
     private readonly AppLogger _logger;
 
     public YtDlpUpdaterService(AppLogger logger)
@@ -81,7 +85,7 @@ public sealed class YtDlpUpdaterService
         using var handler = new HttpClientHandler
         {
             AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate,
-            AllowAutoRedirect = true
+            AllowAutoRedirect = false
         };
 
         if (useProxy)
@@ -118,10 +122,9 @@ public sealed class YtDlpUpdaterService
 
         var releaseJson = await TransientHttpRetry.ExecuteIdempotentAsync(async token =>
         {
-            using var metaResp = await client.GetAsync(apiUrl, token);
-            EnsureTrustedFinalUri(metaResp);
+            using var metaResp = await SendWithTrustedRedirectsAsync(client, apiUrl, HttpCompletionOption.ResponseHeadersRead, token);
             metaResp.EnsureSuccessStatusCode();
-            return await metaResp.Content.ReadAsStringAsync(token);
+            return await ReadBoundedStringAsync(metaResp.Content, MaxMetadataBytes, token);
         }, ct);
 
         var asset = YtDlpUpdaterLogic.ParseReleaseJson(releaseJson, "yt-dlp.exe");
@@ -135,10 +138,9 @@ public sealed class YtDlpUpdaterService
         onStatus?.Invoke($"发现新版本 {asset.TagName}，正在获取 SHA2-256SUMS…");
         var checksumsText = await TransientHttpRetry.ExecuteIdempotentAsync(async token =>
         {
-            using var sumResp = await client.GetAsync(asset.ChecksumsUrl, token);
-            EnsureTrustedFinalUri(sumResp);
+            using var sumResp = await SendWithTrustedRedirectsAsync(client, asset.ChecksumsUrl, HttpCompletionOption.ResponseHeadersRead, token);
             sumResp.EnsureSuccessStatusCode();
-            return await sumResp.Content.ReadAsStringAsync(token);
+            return await ReadBoundedStringAsync(sumResp.Content, MaxMetadataBytes, token);
         }, ct);
 
         var expectedHash = YtDlpUpdaterLogic.ParseSha256Sums(checksumsText, asset.AssetName);
@@ -149,19 +151,28 @@ public sealed class YtDlpUpdaterService
         try
         {
             onStatus?.Invoke($"正在下载 yt-dlp {asset.TagName}…");
-            using (var binResp = await client.GetAsync(asset.DownloadUrl, HttpCompletionOption.ResponseHeadersRead, ct))
+            using (var binResp = await SendWithTrustedRedirectsAsync(client, asset.DownloadUrl, HttpCompletionOption.ResponseHeadersRead, ct))
             {
-                EnsureTrustedFinalUri(binResp);
                 binResp.EnsureSuccessStatusCode();
+                if (binResp.Content.Headers.ContentLength is > MaxBinaryBytes)
+                {
+                    throw new InvalidDataException("下载的 yt-dlp.exe 体积超出安全上限，已中止。");
+                }
 
                 await using var netStream = await binResp.Content.ReadAsStreamAsync(ct);
                 await using var fileStream = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None, 81920, useAsync: true);
                 using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
 
                 var buffer = new byte[81920];
+                long totalBytes = 0;
                 int read;
                 while ((read = await netStream.ReadAsync(buffer, ct)) > 0)
                 {
+                    totalBytes += read;
+                    if (totalBytes > MaxBinaryBytes)
+                    {
+                        throw new InvalidDataException("下载的 yt-dlp.exe 体积超出安全上限，已中止。");
+                    }
                     await fileStream.WriteAsync(buffer.AsMemory(0, read), ct);
                     sha.AppendData(buffer, 0, read);
                 }
@@ -192,7 +203,7 @@ public sealed class YtDlpUpdaterService
         }
     }
 
-    public static bool RevertUserUpdatedBinary(string userDataToolsDir)
+    public static async Task<bool> RevertUserUpdatedBinaryAsync(string userDataToolsDir, CancellationToken ct = default)
     {
         var targetPath = Path.Combine(userDataToolsDir, "yt-dlp.exe");
         if (!File.Exists(targetPath))
@@ -209,12 +220,15 @@ public sealed class YtDlpUpdaterService
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException && attempt < 4)
             {
-                Thread.Sleep(250);
+                await Task.Delay(250, ct);
             }
         }
 
         return false;
     }
+
+    public static bool RevertUserUpdatedBinary(string userDataToolsDir) =>
+        RevertUserUpdatedBinaryAsync(userDataToolsDir).GetAwaiter().GetResult();
 
     private static async Task MoveWithRetryAsync(string sourcePath, string targetPath, CancellationToken ct)
     {
@@ -233,12 +247,63 @@ public sealed class YtDlpUpdaterService
         }
     }
 
-    private static void EnsureTrustedFinalUri(HttpResponseMessage response)
+    private static async Task<HttpResponseMessage> SendWithTrustedRedirectsAsync(
+        HttpClient client,
+        string initialUrl,
+        HttpCompletionOption completionOption,
+        CancellationToken ct)
     {
-        var finalUri = response.RequestMessage?.RequestUri?.ToString();
-        if (!YtDlpUpdaterLogic.IsTrustedReleaseUrl(finalUri))
+        var current = initialUrl;
+        for (int hop = 0; hop <= MaxRedirectHops; hop++)
         {
-            throw new InvalidDataException("更新请求跳转到非受信任域名，已中止。");
+            if (!YtDlpUpdaterLogic.IsTrustedReleaseUrl(current))
+            {
+                throw new InvalidDataException("更新请求目标不在受信任域名内，已中止。");
+            }
+
+            var resp = await client.GetAsync(current, completionOption, ct);
+            var code = (int)resp.StatusCode;
+            if (code is >= 300 and <= 399 && resp.Headers.Location is not null)
+            {
+                var baseUri = new Uri(current, UriKind.Absolute);
+                var nextUri = new Uri(baseUri, resp.Headers.Location);
+                resp.Dispose();
+                if (hop == MaxRedirectHops)
+                {
+                    throw new InvalidDataException("更新请求重定向次数过多，已中止。");
+                }
+                current = nextUri.ToString();
+                if (!YtDlpUpdaterLogic.IsTrustedReleaseUrl(current))
+                {
+                    throw new InvalidDataException("更新请求跳转到非受信任域名，已中止。");
+                }
+                continue;
+            }
+
+            return resp;
         }
+
+        throw new InvalidDataException("更新请求重定向次数过多，已中止。");
+    }
+
+    private static async Task<string> ReadBoundedStringAsync(HttpContent content, long maxBytes, CancellationToken ct)
+    {
+        if (content.Headers.ContentLength is > 0 && content.Headers.ContentLength.Value > maxBytes)
+        {
+            throw new InvalidDataException("更新接口响应体积超出安全上限。");
+        }
+        await using var stream = await content.ReadAsStreamAsync(ct);
+        using var ms = new MemoryStream();
+        var buf = new byte[16384];
+        int read;
+        while ((read = await stream.ReadAsync(buf, ct)) > 0)
+        {
+            if (ms.Length + read > maxBytes)
+            {
+                throw new InvalidDataException("更新接口响应体积超出安全上限。");
+            }
+            ms.Write(buf, 0, read);
+        }
+        return Encoding.UTF8.GetString(ms.GetBuffer(), 0, (int)ms.Length);
     }
 }

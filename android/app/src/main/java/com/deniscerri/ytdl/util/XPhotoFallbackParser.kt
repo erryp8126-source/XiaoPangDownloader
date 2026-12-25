@@ -87,12 +87,13 @@ object XPhotoFallbackParser {
 
         val extMatch = pbsMediaExtRegex.matchEntire(basePart)
         if (extMatch != null) {
-            val mediaBase = extMatch.groupValues[1]
+            val mediaBase = extMatch.groupValues[1].replaceFirst(Regex("^http://", RegexOption.IGNORE_CASE), "https://")
             val ext = normalizePhotoExt(extMatch.groupValues[2])
             return "$mediaBase?format=$ext&name=orig"
         }
 
         if (pbsMediaBaseRegex.matches(basePart)) {
+            val secureBase = basePart.replaceFirst(Regex("^http://", RegexOption.IGNORE_CASE), "https://")
             val params = LinkedHashMap<String, String>()
             if (queryPart.isNotEmpty()) {
                 for (pair in queryPart.split('&')) {
@@ -107,10 +108,33 @@ object XPhotoFallbackParser {
             params["format"] = fmt
             params["name"] = "orig"
             val rebuilt = params.entries.joinToString("&") { "${it.key}=${it.value}" }
-            return "$basePart?$rebuilt"
+            return "$secureBase?$rebuilt"
         }
 
         return trimmed
+    }
+
+    fun isAllowedApiUrl(raw: String?): Boolean {
+        val uri = parseStrictHttpsUri(raw) ?: return false
+        val host = uri.host?.lowercase(Locale.ROOT) ?: return false
+        return host == "api.fxtwitter.com" || host == "api.vxtwitter.com"
+    }
+
+    fun isAllowedPhotoUrl(raw: String?): Boolean {
+        val uri = parseStrictHttpsUri(raw) ?: return false
+        val host = uri.host?.lowercase(Locale.ROOT) ?: return false
+        return host == "pbs.twimg.com" || host.endsWith(".twimg.com")
+    }
+
+    private fun parseStrictHttpsUri(raw: String?): URI? {
+        if (raw.isNullOrBlank()) return null
+        val trimmed = raw.trim()
+        if (trimmed.any { it == '\r' || it == '\n' || it == '\u0000' }) return null
+        val uri = runCatching { URI(trimmed) }.getOrNull() ?: return null
+        if (!"https".equals(uri.scheme, ignoreCase = true)) return null
+        if (!uri.rawUserInfo.isNullOrEmpty()) return null
+        if (uri.host.isNullOrBlank()) return null
+        return uri
     }
 
     fun guessPhotoExtension(url: String): String {
@@ -146,6 +170,7 @@ object XPhotoFallbackParser {
             val rawUrl = obj.strOrEmpty("url")
             if (!isSafeHttpUrl(rawUrl)) return
             val upgraded = upgradePhotoToOrigUrl(rawUrl)
+            if (!isAllowedPhotoUrl(upgraded)) return
             if (!seen.add(upgraded)) return
             items.add(
                 XPhotoItem(
@@ -199,6 +224,7 @@ object XPhotoFallbackParser {
             val rawUrl = obj.strOrEmpty("url")
             if (!isSafeHttpUrl(rawUrl)) return@forEach
             val upgraded = upgradePhotoToOrigUrl(rawUrl)
+            if (!isAllowedPhotoUrl(upgraded)) return@forEach
             if (!seen.add(upgraded)) return@forEach
             val sizeObj = obj.objOrNull("size")
             items.add(
@@ -219,6 +245,7 @@ object XPhotoFallbackParser {
                 val lower = rawUrl.lowercase(Locale.ROOT)
                 if (lower.contains(".mp4") || lower.contains("/tweet_video/")) return@forEach
                 val upgraded = upgradePhotoToOrigUrl(rawUrl)
+                if (!isAllowedPhotoUrl(upgraded)) return@forEach
                 if (!seen.add(upgraded)) return@forEach
                 items.add(
                     XPhotoItem(

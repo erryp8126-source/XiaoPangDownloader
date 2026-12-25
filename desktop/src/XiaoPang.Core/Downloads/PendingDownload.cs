@@ -12,6 +12,9 @@ public sealed record PendingDownload(
 {
     public int? PlaylistIndex { get; init; }
     public string? DownloadSection { get; init; }
+    public string? VideoUploader { get; init; }
+    public string? VideoWebpageUrl { get; init; }
+    public string? VideoOutputDir { get; init; }
     public string Id { get; init; } = Guid.NewGuid().ToString("N");
     [System.Text.Json.Serialization.JsonIgnore]
     public string SourceKey => Gallery is null ? VideoIdentity.Source(Url, PlaylistIndex) : WorkId;

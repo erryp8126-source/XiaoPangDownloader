@@ -159,8 +159,9 @@ internal class StudioMultiLinkDialog(
                 busy = true
                 updateButtons()
                 owner.lifecycleScope.launch {
+                    val appCtx = context.applicationContext
                     try {
-                        val store = StudioFavoriteStore(context)
+                        val store = StudioFavoriteStore(appCtx)
                         var added = 0
                         store.access { existing ->
                             var current = existing
@@ -175,18 +176,18 @@ internal class StudioMultiLinkDialog(
                             current
                         }
                         val msg = if (added > 0) {
-                            context.getString(R.string.studio_multi_link_fav_saved, added)
+                            appCtx.getString(R.string.studio_multi_link_fav_saved, added)
                         } else {
-                            context.getString(R.string.studio_multi_link_fav_exists)
+                            appCtx.getString(R.string.studio_multi_link_fav_exists)
                         }
                         if (built.isShowing) built.dismiss()
                         onDoneFeedback(msg)
                     } catch (e: CancellationException) {
                         throw e
                     } catch (_: Exception) {
-                        Toast.makeText(context, R.string.studio_fav_error, Toast.LENGTH_LONG).show()
+                        Toast.makeText(appCtx, R.string.studio_fav_error, Toast.LENGTH_LONG).show()
                         busy = false
-                        updateButtons()
+                        if (built.isShowing) updateButtons()
                     }
                 }
             }
@@ -205,6 +206,7 @@ internal class StudioMultiLinkDialog(
                 updateButtons()
 
                 owner.lifecycleScope.launch {
+                    val appCtx = context.applicationContext
                     try {
                         var queued = 0
                         var skipped = 0
@@ -213,10 +215,13 @@ internal class StudioMultiLinkDialog(
                             for (item in ytdlpEntries) {
                                 try {
                                     val dl = downloads.createDownloadItemFromResult(null, item.url, downloadType)
-                                    val res = downloads.queueDownloads(listOf(dl), ignoreDuplicates = false)
+                                    val res = downloads.queueDownloads(
+                                        listOf(dl),
+                                        ignoreDuplicates = false,
+                                        emitAlreadyExistsUi = false
+                                    )
                                     if (res.duplicateDownloadIDs.isNotEmpty()) {
-                                        downloads.alreadyExistsUiState.value = emptyList()
-                                        downloads.deleteWithDuplicateStatus()
+                                        downloads.deleteDownloadsByIds(res.duplicateDownloadIDs.map { it.downloadItemID })
                                         skipped++
                                     } else if (res.message.isNotBlank()) {
                                         failed++
@@ -231,9 +236,9 @@ internal class StudioMultiLinkDialog(
                             }
                         }
                         val msg = if (yunxCount > 0) {
-                            context.getString(R.string.studio_multi_link_enqueue_summary_yunx, queued, skipped, failed, yunxCount)
+                            appCtx.getString(R.string.studio_multi_link_enqueue_summary_yunx, queued, skipped, failed, yunxCount)
                         } else {
-                            context.getString(R.string.studio_multi_link_enqueue_summary, queued, skipped, failed)
+                            appCtx.getString(R.string.studio_multi_link_enqueue_summary, queued, skipped, failed)
                         }
                         if (built.isShowing) built.dismiss()
                         onDoneFeedback(msg)
@@ -241,6 +246,7 @@ internal class StudioMultiLinkDialog(
                         throw e
                     } finally {
                         busy = false
+                        if (built.isShowing) updateButtons()
                     }
                 }
             }

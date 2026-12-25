@@ -81,9 +81,13 @@ public static class SaveArchivePolicy
             cleaned = fallback;
         }
 
-        if (WindowsReservedNames.Contains(cleaned))
+        var firstDot = cleaned.IndexOf('.');
+        var stem = (firstDot >= 0 ? cleaned[..firstDot] : cleaned).TrimEnd(' ');
+        if (WindowsReservedNames.Contains(cleaned) || WindowsReservedNames.Contains(stem))
         {
-            cleaned += "_";
+            cleaned = firstDot >= 0
+                ? $"{stem}_{cleaned[firstDot..]}"
+                : cleaned + "_";
         }
 
         return cleaned;

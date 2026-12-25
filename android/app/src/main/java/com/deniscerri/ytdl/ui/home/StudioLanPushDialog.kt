@@ -162,8 +162,13 @@ internal class StudioLanPushDialog(
             refreshStatus()
             built.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                 if (busy) return@setOnClickListener
+                val mediaUrl = DesktopLanPushLogic.extractMediaUrl(linkInput.text.toString())
+                if (mediaUrl == null) {
+                    Toast.makeText(context, R.string.studio_lan_push_err_link_invalid, Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
+                }
                 val targetEndpoint = paired ?: run {
-                    // Allow pasting pairing URL directly and hitting Send
+                    // Allow pasting pairing URL directly and hitting Send (after mediaUrl validates)
                     when (val parsed = DesktopLanPushLogic.parsePairingInput(pairInput.text.toString())) {
                         is DesktopLanPushLogic.ParseResult.Ok -> {
                             DesktopLanPushClient.savePairedEndpoint(context, parsed.endpoint)
@@ -176,11 +181,6 @@ internal class StudioLanPushDialog(
                             return@setOnClickListener
                         }
                     }
-                }
-                val mediaUrl = DesktopLanPushLogic.extractMediaUrl(linkInput.text.toString())
-                if (mediaUrl == null) {
-                    Toast.makeText(context, R.string.studio_lan_push_err_link_invalid, Toast.LENGTH_SHORT).show()
-                    return@setOnClickListener
                 }
 
                 busy = true

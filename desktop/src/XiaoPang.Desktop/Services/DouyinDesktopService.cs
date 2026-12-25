@@ -55,7 +55,7 @@ public sealed class DouyinPageItem : INotifyPropertyChanged
     public string ImageUrl { get; }
     public string MotionUrl { get; }
     public bool HasImage => !string.IsNullOrWhiteSpace(ImageUrl);
-    public bool HasMotion => !string.IsNullOrWhiteSpace(MotionUrl);
+    public bool HasMotion => !string.IsNullOrWhiteSpace(MotionUrl) || HasLocalMotion;
     public string MediaKindLabel => !HasImage && HasMotion ? "纯视频" : (HasMotion ? "静图 + 动图" : "静图");
     public string HeaderLabel => $"第 {PageIndex} 页 · {MediaKindLabel}";
     public string ImageFormatLabel => HasImage
@@ -64,9 +64,24 @@ public sealed class DouyinPageItem : INotifyPropertyChanged
     public string ResolutionLabel => _originalPixelWidth > 0 && _originalPixelHeight > 0
         ? $"{_originalPixelWidth}×{_originalPixelHeight} · {ImageFormatLabel}"
         : (HasImage ? $"预览加载中… · {ImageFormatLabel}" : "视频流 · MP4");
-    public string MotionSizeLabel => !HasMotion
-        ? string.Empty
-        : (HasLocalMotion ? $"动图 {FormatBytes(new FileInfo(LocalMotionFile!).Length)}" : "动图缓冲中…");
+    public string MotionSizeLabel
+    {
+        get
+        {
+            if (!HasMotion) return string.Empty;
+            var localPath = LocalMotionFile;
+            if (string.IsNullOrWhiteSpace(localPath)) return "动图缓冲中…";
+            try
+            {
+                var fi = new FileInfo(localPath);
+                return fi.Exists ? $"动图 {FormatBytes(fi.Length)}" : "动图缓冲中…";
+            }
+            catch
+            {
+                return "动图缓冲中…";
+            }
+        }
+    }
     public string SanitizedImageUrl => HasImage ? LogSanitizer.SanitizeUrl(ImageUrl) : SanitizedMotionUrl;
     public string SanitizedMotionUrl => HasMotion ? LogSanitizer.SanitizeUrl(MotionUrl) : string.Empty;
 
@@ -117,6 +132,9 @@ public sealed class DouyinPageItem : INotifyPropertyChanged
             _localMotionFile = value;
             OnPropertyChanged();
             OnPropertyChanged(nameof(HasLocalMotion));
+            OnPropertyChanged(nameof(HasMotion));
+            OnPropertyChanged(nameof(MediaKindLabel));
+            OnPropertyChanged(nameof(HeaderLabel));
             OnPropertyChanged(nameof(MotionSizeLabel));
         }
     }
@@ -174,8 +192,11 @@ public sealed record DouyinSaveReport(
 /// </summary>
 public sealed class DouyinDesktopService
 {
+    private const long MaxPreviewImageBytes = 32L * 1024 * 1024;
+
     private readonly AppLogger _logger;
     private readonly SemaphoreSlim _webViewLock = new(1, 1);
+    private readonly SemaphoreSlim _envInitLock = new(1, 1);
     private readonly string _userDataFolder;
     private readonly string _previewCacheDir;
     private CoreWebView2Environment? _sharedEnv;
@@ -200,21 +221,34 @@ public sealed class DouyinDesktopService
             return _sharedEnv;
         }
 
-        // 强制禁用代理与后台联网组件 + 独立 userDataFolder + 对齐桌面 Chrome UA，避免直连业务或 Browser 后台流量泄露到系统代理
-        var options = new CoreWebView2EnvironmentOptions(
-            "--no-proxy-server --proxy-bypass-list=* --disable-background-networking --disable-component-update " +
-            "--disable-domain-reliability --disable-sync --no-pings --disable-breakpad " +
-            "--disable-client-side-phishing-detection " +
-            "--disable-features=msSmartScreenProtection,msEdgeOnRamp,EdgeServices,OptimizationHints,MediaRouter,AutofillServerCommunication " +
-            "--autoplay-policy=no-user-gesture-required")
+        await _envInitLock.WaitAsync();
+        try
         {
-            AllowSingleSignOnUsingOSPrimaryAccount = false
-        };
-        _sharedEnv = await CoreWebView2Environment.CreateAsync(
-            browserExecutableFolder: null,
-            userDataFolder: _userDataFolder,
-            options: options);
-        return _sharedEnv;
+            if (_sharedEnv is not null)
+            {
+                return _sharedEnv;
+            }
+
+            // 强制禁用代理与后台联网组件 + 独立 userDataFolder + 对齐桌面 Chrome UA，避免直连业务或 Browser 后台流量泄露到系统代理
+            var options = new CoreWebView2EnvironmentOptions(
+                "--no-proxy-server --proxy-bypass-list=* --disable-background-networking --disable-component-update " +
+                "--disable-domain-reliability --disable-sync --no-pings --disable-breakpad " +
+                "--disable-client-side-phishing-detection " +
+                "--disable-features=msSmartScreenProtection,msEdgeOnRamp,EdgeServices,OptimizationHints,MediaRouter,AutofillServerCommunication " +
+                "--autoplay-policy=no-user-gesture-required")
+            {
+                AllowSingleSignOnUsingOSPrimaryAccount = false
+            };
+            _sharedEnv = await CoreWebView2Environment.CreateAsync(
+                browserExecutableFolder: null,
+                userDataFolder: _userDataFolder,
+                options: options);
+            return _sharedEnv;
+        }
+        finally
+        {
+            _envInitLock.Release();
+        }
     }
 
     public async Task EnsureWebViewInitializedAsync(WebView2 webView)
@@ -552,17 +586,27 @@ public sealed class DouyinDesktopService
 
             var tmpWebp = Path.Combine(_previewCacheDir, $"prev_{page.PageIndex}_{Guid.NewGuid():N}{DouyinLinkUtils.GuessImageExtension(page.ImageUrl)}");
             var tmpPng = Path.Combine(_previewCacheDir, $"prev_{page.PageIndex}_{Guid.NewGuid():N}.png");
+            Process? proc = null;
             try
             {
                 await File.WriteAllBytesAsync(tmpWebp, bytes, ct);
                 var psi = new ProcessStartInfo
                 {
                     FileName = ffmpegPath,
-                    Arguments = $"-y -loglevel error -i \"{tmpWebp}\" \"{tmpPng}\"",
                     CreateNoWindow = true,
                     UseShellExecute = false
                 };
-                using var proc = Process.Start(psi) ?? throw new InvalidOperationException("无法启动 FFmpeg 预览转码。");
+                psi.ArgumentList.Add("-y");
+                psi.ArgumentList.Add("-loglevel");
+                psi.ArgumentList.Add("error");
+                psi.ArgumentList.Add("-i");
+                psi.ArgumentList.Add(tmpWebp);
+                psi.ArgumentList.Add(tmpPng);
+                proc = Process.Start(psi) ?? throw new InvalidOperationException("无法启动 FFmpeg 预览转码。");
+                using var cancelReg = ct.Register(() =>
+                {
+                    try { if (!proc.HasExited) proc.Kill(entireProcessTree: true); } catch { }
+                });
                 await proc.WaitForExitAsync(ct);
                 var pngBytes = await File.ReadAllBytesAsync(tmpPng, ct);
                 using var msPng = new MemoryStream(pngBytes);
@@ -580,6 +624,19 @@ public sealed class DouyinDesktopService
             }
             finally
             {
+                if (proc is not null)
+                {
+                    try
+                    {
+                        if (!proc.HasExited)
+                        {
+                            proc.Kill(entireProcessTree: true);
+                            proc.WaitForExit(2000);
+                        }
+                    }
+                    catch { }
+                    proc.Dispose();
+                }
                 try { if (File.Exists(tmpWebp)) File.Delete(tmpWebp); } catch { }
                 try { if (File.Exists(tmpPng)) File.Delete(tmpPng); } catch { }
             }
@@ -598,16 +655,16 @@ public sealed class DouyinDesktopService
         CancellationToken ct = default)
     {
         if (!page.HasMotion) return null;
-        if (page.HasLocalMotion)
+        if (page.HasLocalMotion && IsPathInsideDirectory(page.LocalMotionFile!, _previewCacheDir))
         {
             return page.LocalMotionFile;
         }
-        if (!page.MotionUrl.StartsWith("http", StringComparison.OrdinalIgnoreCase) && File.Exists(page.MotionUrl))
+        if (!NetworkSplitPolicy.IsSafeHttpUrl(page.MotionUrl))
         {
-            page.LocalMotionFile = page.MotionUrl;
-            return page.LocalMotionFile;
+            throw new InvalidOperationException("动图媒体地址无效（仅允许 http/https 地址）。");
         }
-        var filePath = Path.Combine(_previewCacheDir, $"{workId}_p{page.PageIndex:D2}_motion.mp4");
+        var safeWorkId = SaveArchivePolicy.SanitizePathSegment(workId, "work", maxLength: 48);
+        var filePath = Path.Combine(_previewCacheDir, $"{safeWorkId}_p{page.PageIndex:D2}_motion.mp4");
         if (File.Exists(filePath) && new FileInfo(filePath).Length > 0)
         {
             page.LocalMotionFile = filePath;
@@ -637,7 +694,7 @@ public sealed class DouyinDesktopService
             rootOutputDir, archiveMode, result.Platform, result.Author, request?.GalleryTitle ?? result.Title, result.WorkId);
         Directory.CreateDirectory(postDir);
 
-        async Task<(string ActualPath, long Length)> SaveOneAsync(string key, string url, string path, string tag)
+        async Task<(string ActualPath, long Length)> SaveOneAsync(string key, string url, string? trustedLocalMotionPath, string path, string tag)
         {
             if (request is not null && request.CompletedAssets.TryGetValue(key, out var previous))
             {
@@ -647,9 +704,11 @@ public sealed class DouyinDesktopService
             }
 
             SavedAsset saved;
-            if (!url.StartsWith("http", StringComparison.OrdinalIgnoreCase) && File.Exists(url))
+            if (!string.IsNullOrWhiteSpace(trustedLocalMotionPath) &&
+                IsPathInsideDirectory(trustedLocalMotionPath, _previewCacheDir) &&
+                File.Exists(trustedLocalMotionPath))
             {
-                await using var localStream = File.OpenRead(url);
+                await using var localStream = File.OpenRead(trustedLocalMotionPath);
                 saved = await AssetTransfer.SaveAsync(localStream, path, localStream.Length, ct);
             }
             else
@@ -680,7 +739,7 @@ public sealed class DouyinDesktopService
             {
                 var ext = DouyinLinkUtils.GuessImageExtension(page.ImageUrl);
                 var imgPath = Path.Combine(postDir, $"{safeTitle}_{page.PageIndex:D2}{ext}");
-                var (actualImgPath, imgLen) = await SaveOneAsync($"{page.PageIndex}:image", page.ImageUrl, imgPath, $"保存静图 p{page.PageIndex}");
+                var (actualImgPath, imgLen) = await SaveOneAsync($"{page.PageIndex}:image", page.ImageUrl, null, imgPath, $"保存静图 p{page.PageIndex}");
                 imageSize = imgLen;
                 savedImages.Add(actualImgPath);
             }
@@ -688,7 +747,10 @@ public sealed class DouyinDesktopService
             if (page.HasMotion)
             {
                 var mp4Path = Path.Combine(postDir, $"{safeTitle}_{page.PageIndex:D2}_motion.mp4");
-                var (actualMp4Path, motionSize) = await SaveOneAsync($"{page.PageIndex}:motion", page.MotionUrl, mp4Path, $"保存动图 p{page.PageIndex}");
+                var trustedLocal = page.HasLocalMotion && IsPathInsideDirectory(page.LocalMotionFile!, _previewCacheDir)
+                    ? page.LocalMotionFile
+                    : null;
+                var (actualMp4Path, motionSize) = await SaveOneAsync($"{page.PageIndex}:motion", page.MotionUrl, trustedLocal, mp4Path, $"保存动图 p{page.PageIndex}");
                 savedVideos.Add(actualMp4Path);
                 page.SaveStatus = imageSize is not null
                     ? $"✓ 图 {imageSize.Value / 1024.0:F1} KB + 动图 {DouyinPageItem.FormatBytes(motionSize)}"
@@ -705,10 +767,43 @@ public sealed class DouyinDesktopService
         return new DouyinSaveReport(postDir, savedImages, savedVideos);
     }
 
+    private static bool IsPathInsideDirectory(string candidatePath, string rootDir)
+    {
+        try
+        {
+            var fullRoot = Path.GetFullPath(rootDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                + Path.DirectorySeparatorChar;
+            var fullCandidate = Path.GetFullPath(candidatePath);
+            return fullCandidate.StartsWith(fullRoot, StringComparison.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     private Task<byte[]> DownloadBytesAsync(string url, string tag,
         IReadOnlyDictionary<string, string>? customHeaders, bool useProxy, string? proxyAddress, CancellationToken ct) =>
-        ReadAssetAsync(url, tag, customHeaders, useProxy, proxyAddress, ct,
-            (content, token) => content.ReadAsByteArrayAsync(token));
+        ReadAssetAsync(url, tag, customHeaders, useProxy, proxyAddress, ct, async (content, token) =>
+        {
+            if (content.Headers.ContentLength is > MaxPreviewImageBytes)
+            {
+                throw new InvalidDataException("预览图片体积过大，已跳过内存加载（可直接保存原图）。");
+            }
+            await using var stream = await content.ReadAsStreamAsync(token);
+            using var ms = new MemoryStream();
+            var buf = new byte[65536];
+            int read;
+            while ((read = await stream.ReadAsync(buf, token)) > 0)
+            {
+                if (ms.Length + read > MaxPreviewImageBytes)
+                {
+                    throw new InvalidDataException("预览图片体积超出 32 MB 内存限制，已中止预览加载。");
+                }
+                ms.Write(buf, 0, read);
+            }
+            return ms.ToArray();
+        });
 
     private Task<SavedAsset> DownloadFileAsync(string url, string path, string tag,
         IReadOnlyDictionary<string, string>? customHeaders, bool useProxy, string? proxyAddress, CancellationToken ct,
@@ -723,6 +818,10 @@ public sealed class DouyinDesktopService
         IReadOnlyDictionary<string, string>? customHeaders, bool useProxy, string? proxyAddress, CancellationToken ct,
         Func<HttpContent, CancellationToken, Task<T>> read)
     {
+        if (!NetworkSplitPolicy.IsSafeHttpUrl(url))
+        {
+            throw new InvalidOperationException("媒体地址无效（仅允许 http/https 地址）。");
+        }
         using var client = useProxy
             ? MultiPlatformGalleryService.CreatePixivHttpClient(true, proxyAddress)
             : NetworkSplitPolicy.CreateDirectHttpClient(TimeSpan.FromSeconds(45));
@@ -793,9 +892,10 @@ public sealed class DouyinDesktopService
                 }
             }
 
-            if (!string.IsNullOrWhiteSpace(url))
+            if (NetworkSplitPolicy.IsSafeHttpUrl(url))
             {
-                list.Add(new DouyinImageItem(url, motion));
+                var safeMotion = NetworkSplitPolicy.IsSafeHttpUrl(motion) ? motion : string.Empty;
+                list.Add(new DouyinImageItem(url!, safeMotion));
             }
 
             idx++;

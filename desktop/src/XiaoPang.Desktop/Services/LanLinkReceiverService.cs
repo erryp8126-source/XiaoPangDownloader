@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.IO;
 using System.Net;
 using System.Net.NetworkInformation;
@@ -5,6 +6,7 @@ using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
 using XiaoPang.Core.Integration;
+using XiaoPang.Core.Network;
 
 namespace XiaoPang.Desktop.Services;
 
@@ -14,9 +16,12 @@ namespace XiaoPang.Desktop.Services;
 /// </summary>
 public sealed class LanLinkReceiverService : IDisposable
 {
+    private const int MaxConcurrentClients = 16;
+
     private readonly Action<string> _onUrlReceived;
     private readonly AppLogger? _logger;
     private readonly object _lock = new();
+    private readonly SemaphoreSlim _clientSlots = new(MaxConcurrentClients, MaxConcurrentClients);
     private TcpListener? _listener;
     private CancellationTokenSource? _cts;
     private Task? _acceptTask;
@@ -66,18 +71,31 @@ public sealed class LanLinkReceiverService : IDisposable
     {
         TcpListener? prevListener;
         CancellationTokenSource? prevCts;
+        Task? prevAccept;
         lock (_lock)
         {
             prevListener = _listener;
             prevCts = _cts;
+            prevAccept = _acceptTask;
             _listener = null;
             _cts = null;
+            _acceptTask = null;
             ListeningPort = 0;
         }
 
         try { prevCts?.Cancel(); } catch { }
         try { prevListener?.Stop(); } catch { }
-        prevCts?.Dispose();
+        if (prevCts is not null)
+        {
+            if (prevAccept is not null && !prevAccept.IsCompleted)
+            {
+                _ = prevAccept.ContinueWith(_ => { try { prevCts.Dispose(); } catch { } }, TaskScheduler.Default);
+            }
+            else
+            {
+                try { prevCts.Dispose(); } catch { }
+            }
+        }
     }
 
     public static IReadOnlyList<string> GetLocalLanIpv4Addresses()
@@ -129,7 +147,18 @@ public sealed class LanLinkReceiverService : IDisposable
             try
             {
                 client = await listener.AcceptTcpClientAsync(ct);
-                _ = Task.Run(() => HandleClientAsync(client, ct), ct);
+                if (!_clientSlots.Wait(0))
+                {
+                    client.Dispose();
+                    continue;
+                }
+                var accepted = client;
+                client = null;
+                _ = Task.Run(async () =>
+                {
+                    try { await HandleClientAsync(accepted, ct); }
+                    finally { _clientSlots.Release(); }
+                }, CancellationToken.None);
             }
             catch (OperationCanceledException)
             {
@@ -154,6 +183,12 @@ public sealed class LanLinkReceiverService : IDisposable
         {
             try
             {
+                if (client.Client.RemoteEndPoint is IPEndPoint remoteEp &&
+                    !NetworkSplitPolicy.IsPrivateOrLoopbackAddress(remoteEp.Address))
+                {
+                    return;
+                }
+
                 client.ReceiveTimeout = 5000;
                 client.SendTimeout = 5000;
                 using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -200,7 +235,12 @@ public sealed class LanLinkReceiverService : IDisposable
                 int contentLength = 0;
                 if (headers.TryGetValue("Content-Length", out var clRaw))
                 {
-                    int.TryParse(clRaw, out contentLength);
+                    if (!int.TryParse(clRaw, NumberStyles.None, CultureInfo.InvariantCulture, out contentLength))
+                    {
+                        await WriteResponseAsync(stream, 400, "Bad Request", "application/json; charset=utf-8",
+                            "{\"ok\":false,\"error\":\"Invalid Content-Length\"}", tok);
+                        return;
+                    }
                 }
 
                 if (contentLength > LanLinkReceiverLogic.MaxRequestBytes)
@@ -210,7 +250,7 @@ public sealed class LanLinkReceiverService : IDisposable
                     return;
                 }
 
-                var bodyBytes = new MemoryStream();
+                using var bodyBytes = new MemoryStream();
                 if (bodyStart < raw.Length)
                 {
                     bodyBytes.Write(raw, bodyStart, raw.Length - bodyStart);
@@ -322,7 +362,14 @@ public sealed class LanLinkReceiverService : IDisposable
             var kv = pair.Split('=', 2);
             if (kv.Length == 2 && kv[0].Equals(key, StringComparison.OrdinalIgnoreCase))
             {
-                return Uri.UnescapeDataString(kv[1].Replace('+', ' '));
+                try
+                {
+                    return Uri.UnescapeDataString(kv[1].Replace('+', ' '));
+                }
+                catch (UriFormatException)
+                {
+                    return null;
+                }
             }
         }
         return null;
@@ -341,6 +388,8 @@ public sealed class LanLinkReceiverService : IDisposable
                    $"Content-Type: {contentType}\r\n" +
                    $"Content-Length: {bodyBytes.Length}\r\n" +
                    "Cache-Control: no-store\r\n" +
+                   "Referrer-Policy: no-referrer\r\n" +
+                   "X-Content-Type-Options: nosniff\r\n" +
                    "Connection: close\r\n\r\n";
         var headBytes = Encoding.ASCII.GetBytes(head);
         await stream.WriteAsync(headBytes, ct);

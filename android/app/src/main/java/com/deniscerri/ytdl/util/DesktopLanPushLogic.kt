@@ -43,6 +43,9 @@ object DesktopLanPushLogic {
     private val tokenRegex = Regex("""^[A-Za-z0-9_-]{16,128}$""")
     private val ipv4Regex = Regex("""^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$""")
 
+    fun isValidToken(rawToken: String?): Boolean =
+        !rawToken.isNullOrBlank() && tokenRegex.matches(rawToken.trim())
+
     /**
      * Strictly permits only RFC1918 private LAN IPv4 addresses and loopback so pairing tokens
      * are never transmitted over cleartext HTTP to public internet hosts or link-local metadata IPs.
@@ -52,6 +55,10 @@ object DesktopLanPushLogic {
         if (host.isEmpty()) return false
         if (host == "localhost" || host == "127.0.0.1") return true
         val match = ipv4Regex.matchEntire(host) ?: return false
+        for (i in 1..4) {
+            val seg = match.groupValues[i]
+            if (seg.length > 1 && seg.startsWith('0')) return false
+        }
         val a = match.groupValues[1].toIntOrNull() ?: return false
         val b = match.groupValues[2].toIntOrNull() ?: return false
         val c = match.groupValues[3].toIntOrNull() ?: return false

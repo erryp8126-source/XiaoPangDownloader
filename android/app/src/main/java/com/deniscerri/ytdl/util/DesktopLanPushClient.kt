@@ -1,8 +1,8 @@
 package com.deniscerri.ytdl.util
 
 import android.content.Context
-import java.io.BufferedReader
-import java.io.InputStreamReader
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
 import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.Socket
@@ -24,13 +24,17 @@ object DesktopLanPushClient {
     private const val KEY_TOKEN = "lan_token"
     private const val CONNECT_TIMEOUT_MS = 4_000
     private const val READ_TIMEOUT_MS = 6_000
+    private const val MAX_STATUS_LINE_BYTES = 4_096
 
     fun loadPairedEndpoint(context: Context): DesktopLanPushLogic.LanEndpoint? {
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val host = prefs.getString(KEY_HOST, null)?.trim().orEmpty()
         val port = prefs.getInt(KEY_PORT, -1)
         val token = prefs.getString(KEY_TOKEN, null)?.trim().orEmpty()
-        if (!DesktopLanPushLogic.isAllowedLanHost(host) || port !in 1025..65535 || token.length < 16) {
+        if (!DesktopLanPushLogic.isAllowedLanHost(host) ||
+            port !in 1025..65535 ||
+            !DesktopLanPushLogic.isValidToken(token)
+        ) {
             return null
         }
         return DesktopLanPushLogic.LanEndpoint(host = host, port = port, token = token)
@@ -74,8 +78,7 @@ object DesktopLanPushClient {
                 write(requestBytes)
                 flush()
             }
-            val statusLine = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.ISO_8859_1))
-                .readLine()
+            val statusLine = readBoundedStatusLine(socket.getInputStream(), MAX_STATUS_LINE_BYTES)
             val code = DesktopLanPushLogic.parseHttpStatusCode(statusLine)
             DesktopLanPushLogic.classifyResponse(code)
         } catch (_: Exception) {
@@ -83,5 +86,16 @@ object DesktopLanPushClient {
         } finally {
             runCatching { socket.close() }
         }
+    }
+
+    private fun readBoundedStatusLine(input: InputStream, maxBytes: Int): String? {
+        val out = ByteArrayOutputStream(128)
+        while (out.size() < maxBytes) {
+            val b = input.read()
+            if (b == -1) break
+            if (b == '\n'.code) break
+            if (b != '\r'.code) out.write(b)
+        }
+        return if (out.size() == 0) null else out.toByteArray().toString(Charsets.ISO_8859_1)
     }
 }

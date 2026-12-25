@@ -18,8 +18,14 @@ public static class ProtocolRegistrar
         {
             using var cmdKey = Registry.CurrentUser.OpenSubKey(RootKeyPath + @"\shell\open\command");
             var value = cmdKey?.GetValue(null) as string;
-            return !string.IsNullOrWhiteSpace(value) &&
-                   value.Contains("XiaoPang.Desktop", StringComparison.OrdinalIgnoreCase);
+            if (string.IsNullOrWhiteSpace(value)) return false;
+
+            var exePath = Environment.ProcessPath;
+            if (!string.IsNullOrWhiteSpace(exePath))
+            {
+                return value.Contains(exePath, StringComparison.OrdinalIgnoreCase);
+            }
+            return value.Contains("XiaoPang.Desktop", StringComparison.OrdinalIgnoreCase);
         }
         catch
         {

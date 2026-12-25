@@ -330,4 +330,104 @@ public sealed class IterationV05Tests
         Assert.Equal("导出片段 GIF（00:05–末尾）", XiaoPang.Core.YtDlp.ClipRangeParser.FormatExportGifButtonLabel("5", ""));
         Assert.Equal("另存为 GIF（当前片段）", XiaoPang.Core.YtDlp.ClipRangeParser.FormatExportGifButtonLabel("", ""));
     }
+
+    [Fact]
+    public void NetworkSplitPolicyGuardsPublicUrlsPlatformHostsAndCookieDomains()
+    {
+        Assert.True(NetworkSplitPolicy.IsSafeHttpUrl("https://example.com/a.jpg"));
+        Assert.False(NetworkSplitPolicy.IsSafeHttpUrl(@"C:\Windows\win.ini"));
+        Assert.False(NetworkSplitPolicy.IsSafeHttpUrl(@"\\attacker\share\a.mp4"));
+        Assert.False(NetworkSplitPolicy.IsSafeHttpUrl("file:///C:/Windows/win.ini"));
+
+        Assert.True(NetworkSplitPolicy.IsPublicHttpUrl("https://v.douyin.com/abc/"));
+        Assert.False(NetworkSplitPolicy.IsPublicHttpUrl("http://127.0.0.1:8080/admin"));
+        Assert.False(NetworkSplitPolicy.IsPublicHttpUrl("http://localhost:18766/"));
+        Assert.False(NetworkSplitPolicy.IsPublicHttpUrl("http://192.168.1.1/"));
+        Assert.False(NetworkSplitPolicy.IsPublicHttpUrl("http://169.254.169.254/latest/meta-data/"));
+        Assert.False(NetworkSplitPolicy.IsPublicHttpUrl("http://[::1]/"));
+        Assert.False(NetworkSplitPolicy.IsPublicHttpUrl("http://[::ffff:127.0.0.1]/"));
+        Assert.False(NetworkSplitPolicy.IsPublicHttpUrl("https://user:pass@example.com/a"));
+        Assert.False(NetworkSplitPolicy.IsPublicHttpUrl("http://intranet/secret"));
+
+        Assert.True(NetworkSplitPolicy.IsPrivateOrLoopbackAddress(IPAddress.Loopback));
+        Assert.True(NetworkSplitPolicy.IsPrivateOrLoopbackAddress(IPAddress.Parse("192.168.0.100")));
+        Assert.True(NetworkSplitPolicy.IsPrivateOrLoopbackAddress(IPAddress.Parse("10.0.0.5")));
+        Assert.True(NetworkSplitPolicy.IsPrivateOrLoopbackAddress(IPAddress.Parse("::ffff:192.168.1.2")));
+        Assert.False(NetworkSplitPolicy.IsPrivateOrLoopbackAddress(IPAddress.Parse("8.8.8.8")));
+
+        Assert.True(NetworkSplitPolicy.MatchesCookieDomain(".douyin.com", ".douyin.com"));
+        Assert.True(NetworkSplitPolicy.MatchesCookieDomain("www.douyin.com", ".douyin.com"));
+        Assert.True(NetworkSplitPolicy.MatchesCookieDomain("douyin.com", ".douyin.com"));
+        Assert.False(NetworkSplitPolicy.MatchesCookieDomain("evil-douyin.com", ".douyin.com"));
+        Assert.False(NetworkSplitPolicy.MatchesCookieDomain("douyin.com.evil.com", ".douyin.com"));
+
+        Assert.True(NetworkSplitPolicy.IsAllowedPlatformHost(GalleryPlatform.Xiaohongshu, new Uri("https://www.xiaohongshu.com/explore/123"), requireHttps: true, forCookie: true));
+        Assert.False(NetworkSplitPolicy.IsAllowedPlatformHost(GalleryPlatform.Xiaohongshu, new Uri("http://www.xiaohongshu.com/explore/123"), requireHttps: true, forCookie: true));
+        Assert.False(NetworkSplitPolicy.IsAllowedPlatformHost(GalleryPlatform.Xiaohongshu, new Uri("https://xhslink.com/a/b"), requireHttps: true, forCookie: true));
+        Assert.True(NetworkSplitPolicy.IsAllowedPlatformHost(GalleryPlatform.Xiaohongshu, new Uri("http://xhslink.com/a/b"), requireHttps: false, forCookie: false));
+        Assert.False(NetworkSplitPolicy.IsAllowedPlatformHost(GalleryPlatform.Xiaohongshu, new Uri("https://evil.com/explore/123"), requireHttps: false, forCookie: false));
+        Assert.True(NetworkSplitPolicy.IsAllowedPlatformHost(GalleryPlatform.Kuaishou, new Uri("https://v.m.chenzhongtech.com/fw/photo/1"), requireHttps: true, forCookie: true));
+        Assert.False(NetworkSplitPolicy.IsAllowedPlatformHost(GalleryPlatform.Kuaishou, new Uri("https://evil-kuaishou.com/fw/photo/1"), requireHttps: false, forCookie: false));
+    }
+
+    [Fact]
+    public void ParsersDropLocalPathsAndUncUrlsAndEnforceReservedFileNames()
+    {
+        Assert.Equal(string.Empty, XStatusGalleryParser.UpgradePhotoToOrigUrl(@"C:\Windows\win.ini"));
+        Assert.Equal(string.Empty, XStatusGalleryParser.UpgradePhotoToOrigUrl(@"\\attacker\share\leak.jpg"));
+
+        const string hostileFx = """
+        {
+          "code": 200,
+          "tweet": {
+            "text": "Hostile",
+            "author": { "name": "Bad" },
+            "media": {
+              "all": [
+                { "type": "photo", "url": "C:\\Windows\\win.ini" },
+                { "type": "video", "url": "\\\\attacker\\share\\ntlm.mp4", "thumbnail_url": "file:///etc/passwd" },
+                { "type": "photo", "url": "https://pbs.twimg.com/media/GoodOne.jpg" }
+              ]
+            }
+          }
+        }
+        """;
+        var fx = XStatusGalleryParser.ParseFxTwitterJson("1234567890", hostileFx);
+        Assert.Single(fx.Pages);
+        Assert.Equal("https://pbs.twimg.com/media/GoodOne?format=jpg&name=orig", fx.Pages[0].ImageUrl);
+
+        Assert.False(PixivUgoiraPlanner.IsSafeSingleSegmentName("C:evil.jpg"));
+        Assert.False(PixivUgoiraPlanner.IsSafeSingleSegmentName("frame:ads.jpg"));
+        Assert.False(PixivUgoiraPlanner.IsSafeSingleSegmentName("CON.jpg"));
+        Assert.False(PixivUgoiraPlanner.IsSafeSingleSegmentName("nul.png"));
+        Assert.False(PixivUgoiraPlanner.IsSafeSingleSegmentName("COM1.jpg"));
+        Assert.False(PixivUgoiraPlanner.IsSafeSingleSegmentName("000000.jpg."));
+        Assert.True(PixivUgoiraPlanner.IsSafeSingleSegmentName("000000.jpg"));
+
+        const string untrustedZipMeta = """
+        { "body": { "originalSrc": "https://evil.example.com/a.zip", "frames": [ { "file": "000000.jpg", "delay": 50 } ] } }
+        """;
+        Assert.Throws<InvalidDataException>(() => PixivUgoiraPlanner.ParseUgoiraMetaJson(untrustedZipMeta));
+
+        Assert.Equal("CON_.txt", SaveArchivePolicy.SanitizePathSegment("CON.txt", "fallback"));
+        Assert.Equal("nul_.mp4", SaveArchivePolicy.SanitizePathSegment("nul.mp4", "fallback"));
+    }
+
+    [Fact]
+    public void UriProtocolLanPayloadAndYtDlpArgsHandleMalformedEscapesSsrfAndDashUrls()
+    {
+        Assert.False(XiaoPangUriProtocol.TryParseLaunchUri("xiaopang://parse?url=%ZZ", out _, out var err1));
+        Assert.NotNull(err1);
+        Assert.False(XiaoPangUriProtocol.TryParseLaunchUri("xiaopang://parse?url=http%3A%2F%2F127.0.0.1%3A8080%2F", out _, out _));
+        Assert.False(XiaoPangUriProtocol.TryParseLaunchUri("xiaopang://parse?url=http%3A%2F%2F169.254.169.254%2Flatest", out _, out _));
+
+        Assert.False(LanLinkReceiverLogic.TryExtractUrlFromPayload("url=%ZZ", "application/x-www-form-urlencoded", out _, out var err2));
+        Assert.NotNull(err2);
+        Assert.False(LanLinkReceiverLogic.TryExtractUrlFromPayload("""{"url":"http://127.0.0.1:18766/"}""", "application/json", out _, out _));
+        Assert.False(LanLinkReceiverLogic.TryExtractUrlFromPayload("""{"url":"http://192.168.1.1/"}""", "application/json", out _, out _));
+
+        var queryArgs = XiaoPang.Core.YtDlp.YtDlpArgumentBuilder.BuildQueryArguments("https://example.com/v", null);
+        Assert.Equal("--", queryArgs[^2]);
+        Assert.Equal("https://example.com/v", queryArgs[^1]);
+    }
 }

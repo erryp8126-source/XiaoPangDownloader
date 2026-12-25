@@ -23,7 +23,15 @@ class DesktopLanPushLogicTest {
         assertFalse(DesktopLanPushLogic.isAllowedLanHost("169.254.169.254"))
         assertFalse(DesktopLanPushLogic.isAllowedLanHost("evil.com"))
         assertFalse(DesktopLanPushLogic.isAllowedLanHost("0.0.0.0"))
+        assertFalse(DesktopLanPushLogic.isAllowedLanHost("010.0.0.1"))
+        assertFalse(DesktopLanPushLogic.isAllowedLanHost("192.168.001.5"))
+        assertFalse(DesktopLanPushLogic.isAllowedLanHost("192.168.1.01"))
         assertFalse(DesktopLanPushLogic.isAllowedLanHost(""))
+
+        assertTrue(DesktopLanPushLogic.isValidToken("0123456789abcdef0123456789abcdef"))
+        assertFalse(DesktopLanPushLogic.isValidToken("short"))
+        assertFalse(DesktopLanPushLogic.isValidToken("0123456789abcdef\r\nX-Inject: 1"))
+        assertFalse(DesktopLanPushLogic.isValidToken("0123456789abcdef!@#$"))
     }
 
     @Test

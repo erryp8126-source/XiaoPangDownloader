@@ -90,4 +90,45 @@ class XPhotoFallbackParserTest {
         assertEquals("webp", vxPost.photos[0].ext)
         assertEquals("X_ESA_Hubble_9999999999_p1.webp", XPhotoFallbackParser.buildSuggestedFileName(vxPost, vxPost.photos[0]))
     }
+
+    @Test
+    fun enforcesStrictApiAndPhotoAllowlistsAndDropsUntrustedRedirectOrSsrfTargets() {
+        assertTrue(XPhotoFallbackParser.isAllowedApiUrl("https://api.fxtwitter.com/status/1546290906046816256"))
+        assertTrue(XPhotoFallbackParser.isAllowedApiUrl("https://api.vxtwitter.com/Twitter/status/1546290906046816256"))
+        assertFalse(XPhotoFallbackParser.isAllowedApiUrl("http://api.fxtwitter.com/status/1546290906046816256"))
+        assertFalse(XPhotoFallbackParser.isAllowedApiUrl("https://user:pass@api.fxtwitter.com/status/1546290906046816256"))
+        assertFalse(XPhotoFallbackParser.isAllowedApiUrl("http://127.0.0.1:8080/status/1"))
+
+        assertTrue(XPhotoFallbackParser.isAllowedPhotoUrl("https://pbs.twimg.com/media/Abc123?format=jpg&name=orig"))
+        assertFalse(XPhotoFallbackParser.isAllowedPhotoUrl("http://pbs.twimg.com/media/Abc123.jpg"))
+        assertFalse(XPhotoFallbackParser.isAllowedPhotoUrl("https://evil.example.com/photo.jpg"))
+        assertFalse(XPhotoFallbackParser.isAllowedPhotoUrl("http://127.0.0.1/secret.jpg"))
+        assertFalse(XPhotoFallbackParser.isAllowedPhotoUrl("https://user:pass@pbs.twimg.com/media/Abc123.jpg"))
+
+        assertEquals(
+            "https://pbs.twimg.com/media/HttpOne?format=jpg&name=orig",
+            XPhotoFallbackParser.upgradePhotoToOrigUrl("http://pbs.twimg.com/media/HttpOne.jpg")
+        )
+
+        val hostileFx = """
+            {
+              "code": 200,
+              "tweet": {
+                "text": "Hostile",
+                "author": { "name": "Bad" },
+                "media": {
+                  "photos": [
+                    { "type": "photo", "url": "http://127.0.0.1:8080/internal.jpg" },
+                    { "type": "photo", "url": "https://evil.example.com/track.png" },
+                    { "type": "photo", "url": "https://pbs.twimg.com/media/LegitOne.jpg" }
+                  ]
+                }
+              }
+            }
+        """.trimIndent()
+        val parsed = XPhotoFallbackParser.parseFxTwitterJson("123456", hostileFx)
+        assertNotNull(parsed)
+        assertEquals(1, parsed!!.photos.size)
+        assertEquals("https://pbs.twimg.com/media/LegitOne?format=jpg&name=orig", parsed.photos[0].url)
+    }
 }

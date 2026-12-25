@@ -1,19 +1,26 @@
 package com.deniscerri.ytdl.util
 
+import android.Manifest
 import android.content.ContentValues
 import android.content.Context
+import android.content.pm.PackageManager
 import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.InputStream
 import java.net.HttpURLConnection
+import java.net.URI
 import java.net.URL
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 /**
@@ -27,6 +34,9 @@ object XPhotoFallbackClient {
     private const val CONNECT_TIMEOUT_MS = 10_000
     private const val READ_TIMEOUT_MS = 15_000
     private const val FOLDER_SUBDIR = "XiaoPangDownloader"
+    private const val MAX_REDIRECT_HOPS = 3
+    private const val MAX_METADATA_BYTES = 2 * 1024 * 1024
+    private const val MAX_PHOTO_BYTES = 25 * 1024 * 1024
 
     data class SavePhotosResult(
         val savedCount: Int,
@@ -79,61 +89,99 @@ object XPhotoFallbackClient {
         )
     }
 
-    private fun getStringWithSingleTransientRetry(targetUrl: String): String {
-        var lastError: Exception? = null
-        for (attempt in 0..1) {
-            val conn = (URL(targetUrl).openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = CONNECT_TIMEOUT_MS
-                readTimeout = READ_TIMEOUT_MS
-                instanceFollowRedirects = true
-                setRequestProperty("User-Agent", USER_AGENT)
-                setRequestProperty("Accept", "application/json")
-            }
-            try {
-                val code = conn.responseCode
-                if (code !in 200..299) {
-                    throw HttpStatusException(code)
-                }
-                return conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-            } catch (e: HttpStatusException) {
-                throw e
-            } catch (e: IOException) {
-                lastError = e
-                if (attempt == 0) Thread.sleep(300)
-            } finally {
-                conn.disconnect()
-            }
-        }
-        throw lastError ?: IOException("Failed to fetch X photo metadata")
+    private suspend fun getStringWithSingleTransientRetry(targetUrl: String): String {
+        val bytes = fetchBytesWithSafeRedirects(
+            targetUrl = targetUrl,
+            acceptHeader = "application/json",
+            maxBytes = MAX_METADATA_BYTES,
+            urlValidator = XPhotoFallbackParser::isAllowedApiUrl,
+        )
+        return bytes.toString(Charsets.UTF_8)
     }
 
-    private fun downloadBytesWithSingleTransientRetry(targetUrl: String): ByteArray {
+    private suspend fun downloadBytesWithSingleTransientRetry(targetUrl: String): ByteArray =
+        fetchBytesWithSafeRedirects(
+            targetUrl = targetUrl,
+            acceptHeader = null,
+            maxBytes = MAX_PHOTO_BYTES,
+            urlValidator = XPhotoFallbackParser::isAllowedPhotoUrl,
+        )
+
+    private suspend fun fetchBytesWithSafeRedirects(
+        targetUrl: String,
+        acceptHeader: String?,
+        maxBytes: Int,
+        urlValidator: (String?) -> Boolean,
+    ): ByteArray {
         var lastError: Exception? = null
         for (attempt in 0..1) {
-            val conn = (URL(targetUrl).openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = CONNECT_TIMEOUT_MS
-                readTimeout = READ_TIMEOUT_MS
-                instanceFollowRedirects = true
-                setRequestProperty("User-Agent", USER_AGENT)
-            }
             try {
-                val code = conn.responseCode
-                if (code !in 200..299) {
-                    throw HttpStatusException(code)
+                var currentUrl = targetUrl
+                for (hop in 0..MAX_REDIRECT_HOPS) {
+                    if (!urlValidator(currentUrl)) {
+                        throw IOException("Blocked untrusted URL target")
+                    }
+                    val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                        requestMethod = "GET"
+                        connectTimeout = CONNECT_TIMEOUT_MS
+                        readTimeout = READ_TIMEOUT_MS
+                        instanceFollowRedirects = false
+                        setRequestProperty("User-Agent", USER_AGENT)
+                        if (acceptHeader != null) setRequestProperty("Accept", acceptHeader)
+                    }
+                    try {
+                        val code = conn.responseCode
+                        if (code in 300..399) {
+                            val loc = conn.getHeaderField("Location")
+                                ?: throw IOException("Redirect without Location header")
+                            if (hop == MAX_REDIRECT_HOPS) {
+                                throw IOException("Too many redirects")
+                            }
+                            val resolved = runCatching { URI(currentUrl).resolve(loc).toString() }.getOrNull()
+                                ?: throw IOException("Malformed redirect target")
+                            if (!urlValidator(resolved)) {
+                                throw IOException("Blocked untrusted redirect target")
+                            }
+                            currentUrl = resolved
+                            continue
+                        }
+                        if (code !in 200..299) {
+                            throw HttpStatusException(code)
+                        }
+                        val contentLength = conn.contentLengthLong
+                        if (contentLength > maxBytes) {
+                            throw IOException("Response exceeds size limit")
+                        }
+                        return conn.inputStream.use { readBytesBounded(it, maxBytes) }
+                    } finally {
+                        conn.disconnect()
+                    }
                 }
-                return conn.inputStream.use { it.readBytes() }
+                throw IOException("Too many redirects")
             } catch (e: HttpStatusException) {
                 throw e
             } catch (e: IOException) {
                 lastError = e
-                if (attempt == 0) Thread.sleep(300)
-            } finally {
-                conn.disconnect()
+                if (attempt == 0) delay(300)
             }
         }
-        throw lastError ?: IOException("Failed to download X photo")
+        throw lastError ?: IOException("Failed to fetch X photo resource")
+    }
+
+    private fun readBytesBounded(input: InputStream, maxBytes: Int): ByteArray {
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(16 * 1024)
+        var total = 0
+        while (true) {
+            val read = input.read(buf)
+            if (read <= 0) break
+            total += read
+            if (total > maxBytes) {
+                throw IOException("Stream exceeded max allowed bytes ($maxBytes)")
+            }
+            out.write(buf, 0, read)
+        }
+        return out.toByteArray()
     }
 
     private fun saveImageBytes(context: Context, desiredName: String, bytes: ByteArray): Pair<String, Uri> {
@@ -166,11 +214,20 @@ object XPhotoFallbackClient {
                 throw e
             }
         } else {
+            val hasLegacyWritePerm = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.WRITE_EXTERNAL_STORAGE
+            ) == PackageManager.PERMISSION_GRANTED
             @Suppress("DEPRECATION")
-            val dir = File(
-                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES),
-                FOLDER_SUBDIR
-            )
+            val dir = if (hasLegacyWritePerm) {
+                File(
+                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES),
+                    FOLDER_SUBDIR
+                )
+            } else {
+                val appPics = context.getExternalFilesDir(Environment.DIRECTORY_PICTURES) ?: context.filesDir
+                File(appPics, FOLDER_SUBDIR)
+            }
             if (!dir.exists() && !dir.mkdirs()) {
                 throw IOException("Cannot create target directory")
             }
@@ -181,10 +238,10 @@ object XPhotoFallbackClient {
                 out.write(bytes)
                 out.flush()
             }
-            MediaScannerConnection.scanFile(context, arrayOf(target.absolutePath), arrayOf(mime), null)
-            val uri = runCatching {
-                FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", target)
-            }.getOrElse { Uri.fromFile(target) }
+            if (hasLegacyWritePerm) {
+                MediaScannerConnection.scanFile(context, arrayOf(target.absolutePath), arrayOf(mime), null)
+            }
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", target)
             return finalName to uri
         }
     }

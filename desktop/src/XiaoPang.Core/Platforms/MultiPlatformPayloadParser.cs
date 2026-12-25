@@ -13,6 +13,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using XiaoPang.Core.Douyin;
+using XiaoPang.Core.Network;
 
 namespace XiaoPang.Core.Platforms;
 
@@ -251,7 +252,7 @@ public static class MultiPlatformPayloadParser
                 {
                     u = GetStr(img, "url");
                 }
-                if (!string.IsNullOrWhiteSpace(u))
+                if (NetworkSplitPolicy.IsSafeHttpUrl(u))
                 {
                     rawImages.Add(u);
                 }
@@ -272,7 +273,7 @@ public static class MultiPlatformPayloadParser
             {
                 var u = GetStr(item, "urlSizeLarge");
                 if (string.IsNullOrWhiteSpace(u)) u = GetStr(item, "url");
-                if (!string.IsNullOrWhiteSpace(u))
+                if (NetworkSplitPolicy.IsSafeHttpUrl(u))
                 {
                     cover = XhsWatermarkFreeOrRaw(u);
                     break;
@@ -312,7 +313,7 @@ public static class MultiPlatformPayloadParser
                 var first = arr[0];
                 var url = GetStr(first, "masterUrl");
                 if (string.IsNullOrWhiteSpace(url)) url = GetStr(first, "master_url");
-                if (!string.IsNullOrWhiteSpace(url))
+                if (NetworkSplitPolicy.IsSafeHttpUrl(url))
                 {
                     return url;
                 }
@@ -389,7 +390,7 @@ public static class MultiPlatformPayloadParser
         var workId = string.IsNullOrWhiteSpace(bid) ? fallbackWorkId : bid;
         var author = TryGetObj(data, "user", out var userObj) ? GetStr(userObj, "screen_name") : string.Empty;
         var cover = pageInfo.ValueKind == JsonValueKind.Object && TryGetObj(pageInfo, "page_pic", out var picObj)
-            ? GetStr(picObj, "url")
+            ? EnsureHttps(GetStr(picObj, "url"))
             : string.Empty;
 
         var pages = new List<ParsedGalleryMedia>();
@@ -397,13 +398,13 @@ public static class MultiPlatformPayloadParser
         {
             foreach (var pic in pics.EnumerateArray())
             {
-                var largeUrl = TryGetObj(pic, "large", out var large) ? GetStr(large, "url") : string.Empty;
-                if (string.IsNullOrWhiteSpace(largeUrl))
+                var largeUrl = EnsureHttps(TryGetObj(pic, "large", out var large) ? GetStr(large, "url") : string.Empty);
+                if (!NetworkSplitPolicy.IsSafeHttpUrl(largeUrl))
                 {
                     continue;
                 }
                 var motion = EnsureHttps(GetStr(pic, "videoSrc"));
-                pages.Add(new ParsedGalleryMedia(EnsureHttps(largeUrl), motion));
+                pages.Add(new ParsedGalleryMedia(largeUrl, motion));
             }
         }
 
@@ -413,9 +414,10 @@ public static class MultiPlatformPayloadParser
             var rawVid = GetStr(urlsObj, "mp4_720p_mp4");
             if (string.IsNullOrWhiteSpace(rawVid)) rawVid = GetStr(urlsObj, "mp4_hd_mp4");
             if (string.IsNullOrWhiteSpace(rawVid)) rawVid = GetStr(urlsObj, "mp4_ld_mp4");
-            if (!string.IsNullOrWhiteSpace(rawVid))
+            var normalizedVid = EnsureHttps(rawVid);
+            if (NetworkSplitPolicy.IsSafeHttpUrl(normalizedVid))
             {
-                videoUrl = EnsureHttps(rawVid);
+                videoUrl = normalizedVid;
             }
         }
 
@@ -480,6 +482,7 @@ public static class MultiPlatformPayloadParser
             }
 
             if (!string.IsNullOrWhiteSpace(cdn) &&
+                !cdn.Contains('/') && !cdn.Contains('\\') && !cdn.Contains('@') &&
                 atlas.TryGetProperty("list", out var routes) &&
                 routes.ValueKind == JsonValueKind.Array)
             {
@@ -491,7 +494,11 @@ public static class MultiPlatformPayloadParser
                         if (!string.IsNullOrWhiteSpace(route))
                         {
                             var normalized = route.StartsWith('/') ? route[1..] : route;
-                            pages.Add(new ParsedGalleryMedia($"https://{cdn}/{normalized}"));
+                            var candidateUrl = $"https://{cdn.Trim()}/{normalized}";
+                            if (NetworkSplitPolicy.IsSafeHttpUrl(candidateUrl))
+                            {
+                                pages.Add(new ParsedGalleryMedia(candidateUrl));
+                            }
                         }
                     }
                 }
@@ -572,7 +579,7 @@ public static class MultiPlatformPayloadParser
                     if (TryGetObj(pageObj, "urls", out var urls))
                     {
                         var orig = GetStr(urls, "original");
-                        if (!string.IsNullOrWhiteSpace(orig))
+                        if (NetworkSplitPolicy.IsSafeHttpUrl(orig))
                         {
                             pages.Add(new ParsedGalleryMedia(orig));
                         }
@@ -584,7 +591,7 @@ public static class MultiPlatformPayloadParser
         if (pages.Count == 0 && TryGetObj(body, "urls", out var fallbackUrls))
         {
             var orig = GetStr(fallbackUrls, "original");
-            if (!string.IsNullOrWhiteSpace(orig))
+            if (NetworkSplitPolicy.IsSafeHttpUrl(orig))
             {
                 pages.Add(new ParsedGalleryMedia(orig));
             }
@@ -622,8 +629,29 @@ public static class MultiPlatformPayloadParser
     private static string EnsureHttps(string url)
     {
         if (string.IsNullOrWhiteSpace(url)) return string.Empty;
-        if (url.StartsWith("http", StringComparison.OrdinalIgnoreCase)) return url;
-        return url.StartsWith("//", StringComparison.Ordinal) ? $"https:{url}" : $"https://{url}";
+        var trimmed = url.Trim();
+        string candidate;
+        if (trimmed.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+        {
+            candidate = trimmed;
+        }
+        else if (trimmed.StartsWith("//", StringComparison.Ordinal))
+        {
+            candidate = $"https:{trimmed}";
+        }
+        else if (!trimmed.Contains("://", StringComparison.Ordinal) &&
+                 !trimmed.StartsWith('\\') &&
+                 !(trimmed.Length >= 2 && trimmed[1] == ':'))
+        {
+            candidate = $"https://{trimmed}";
+        }
+        else
+        {
+            return string.Empty;
+        }
+
+        return NetworkSplitPolicy.IsSafeHttpUrl(candidate) ? candidate : string.Empty;
     }
 
     private static string? FirstArrayItemUrl(JsonElement obj, string prop)
@@ -635,7 +663,7 @@ public static class MultiPlatformPayloadParser
         foreach (var item in arr.EnumerateArray())
         {
             var url = GetStr(item, "url");
-            if (!string.IsNullOrWhiteSpace(url)) return url;
+            if (NetworkSplitPolicy.IsSafeHttpUrl(url)) return url;
         }
         return null;
     }

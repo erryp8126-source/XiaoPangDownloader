@@ -2,6 +2,7 @@ using System.Globalization;
 using System.IO;
 using System.Text;
 using System.Text.Json;
+using XiaoPang.Core.Network;
 
 namespace XiaoPang.Core.Platforms;
 
@@ -14,6 +15,13 @@ public sealed record UgoiraMetadata(string ZipUrl, IReadOnlyList<UgoiraFrame> Fr
 /// </summary>
 public static class PixivUgoiraPlanner
 {
+    private static readonly HashSet<string> WindowsReservedNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "CON", "PRN", "AUX", "NUL",
+        "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+        "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"
+    };
+
     public static UgoiraMetadata ParseUgoiraMetaJson(string json)
     {
         if (string.IsNullOrWhiteSpace(json))
@@ -33,9 +41,9 @@ public static class PixivUgoiraPlanner
 
         if (string.IsNullOrWhiteSpace(zipUrl) ||
             !Uri.TryCreate(zipUrl, UriKind.Absolute, out var uri) ||
-            (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+            !NetworkSplitPolicy.IsAllowedPlatformHost(GalleryPlatform.Pixiv, uri, requireHttps: true))
         {
-            throw new InvalidDataException("Pixiv ugoira_meta does not contain a valid ZIP URL.");
+            throw new InvalidDataException("Pixiv ugoira_meta does not contain a valid trusted Pixiv ZIP URL.");
         }
 
         if (!body.TryGetProperty("frames", out var framesEl) || framesEl.ValueKind != JsonValueKind.Array)
@@ -73,9 +81,11 @@ public static class PixivUgoiraPlanner
     public static bool IsSafeSingleSegmentName(string? name)
     {
         if (string.IsNullOrWhiteSpace(name)) return false;
+        if (name != name.Trim() || name.EndsWith('.')) return false;
         if (name.Contains("..", StringComparison.Ordinal) ||
             name.Contains('/') ||
             name.Contains('\\') ||
+            name.Contains(':') ||
             name.Contains('\0') ||
             name.Contains('\r') ||
             name.Contains('\n') ||
@@ -83,6 +93,23 @@ public static class PixivUgoiraPlanner
         {
             return false;
         }
+
+        var invalid = Path.GetInvalidFileNameChars();
+        foreach (var ch in name)
+        {
+            if (char.IsControl(ch) || Array.IndexOf(invalid, ch) >= 0)
+            {
+                return false;
+            }
+        }
+
+        var dotIdx = name.IndexOf('.');
+        var stem = (dotIdx >= 0 ? name[..dotIdx] : name).TrimEnd(' ');
+        if (string.IsNullOrEmpty(stem) || WindowsReservedNames.Contains(stem))
+        {
+            return false;
+        }
+
         return true;
     }
 

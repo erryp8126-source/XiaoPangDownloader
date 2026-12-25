@@ -52,17 +52,29 @@ internal sealed class PendingDownloadStore(string directory)
         File.Delete(FileFor(item));
         if (item.Gallery is null && !string.IsNullOrWhiteSpace(item.SaveRoot))
         {
-            try
+            var roots = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
             {
-                var stagingDir = VideoIdentity.StagingDirectory(Path.Combine(item.SaveRoot, "yt-dlp"), item.Id);
-                if (Directory.Exists(stagingDir))
-                {
-                    Directory.Delete(stagingDir, recursive: true);
-                }
+                Path.Combine(item.SaveRoot, "yt-dlp")
+            };
+            if (!string.IsNullOrWhiteSpace(item.VideoOutputDir))
+            {
+                roots.Add(item.VideoOutputDir);
             }
-            catch
+
+            foreach (var root in roots)
             {
-                // Best-effort cleanup of abandoned staging files.
+                try
+                {
+                    var stagingDir = VideoIdentity.StagingDirectory(root, item.Id);
+                    if (Directory.Exists(stagingDir))
+                    {
+                        Directory.Delete(stagingDir, recursive: true);
+                    }
+                }
+                catch
+                {
+                    // Best-effort cleanup of abandoned staging files.
+                }
             }
         }
     }

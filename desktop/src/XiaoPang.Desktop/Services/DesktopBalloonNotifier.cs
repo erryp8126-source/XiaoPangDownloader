@@ -35,6 +35,7 @@ public sealed class DesktopBalloonNotifier : IDisposable
     private HwndSource? _hwndSource;
     private IntPtr _hwnd;
     private IntPtr _hIcon;
+    private bool _ownsIcon;
     private bool _iconAdded;
     private string? _lastOutputDir;
 
@@ -96,14 +97,15 @@ public sealed class DesktopBalloonNotifier : IDisposable
         _hwndSource = HwndSource.FromHwnd(_hwnd);
         _hwndSource?.AddHook(WndProc);
 
-        var exePath = Process.GetCurrentProcess().MainModule?.FileName;
+        var exePath = Environment.ProcessPath;
         if (!string.IsNullOrWhiteSpace(exePath) && File.Exists(exePath))
         {
             _hIcon = ExtractIconW(IntPtr.Zero, exePath, 0);
+            _ownsIcon = _hIcon != IntPtr.Zero && _hIcon != new IntPtr(1);
         }
-        if (_hIcon == IntPtr.Zero || _hIcon == new IntPtr(1))
+        if (!_ownsIcon)
         {
-            _hIcon = LoadIconW(IntPtr.Zero, new IntPtr(32512)); // IDI_APPLICATION
+            _hIcon = LoadIconW(IntPtr.Zero, new IntPtr(32512)); // IDI_APPLICATION (shared handle, do not destroy)
         }
     }
 
@@ -118,7 +120,13 @@ public sealed class DesktopBalloonNotifier : IDisposable
                 HideIcon();
                 if (!string.IsNullOrWhiteSpace(dir) && Directory.Exists(dir))
                 {
-                    try { Process.Start(new ProcessStartInfo("explorer.exe", dir) { UseShellExecute = true }); } catch { }
+                    try
+                    {
+                        var psi = new ProcessStartInfo("explorer.exe") { UseShellExecute = false };
+                        psi.ArgumentList.Add(dir);
+                        Process.Start(psi);
+                    }
+                    catch { }
                 }
                 else
                 {
@@ -163,11 +171,12 @@ public sealed class DesktopBalloonNotifier : IDisposable
             _hwndSource.RemoveHook(WndProc);
             _hwndSource = null;
         }
-        if (_hIcon != IntPtr.Zero && _hIcon != new IntPtr(1))
+        if (_ownsIcon && _hIcon != IntPtr.Zero && _hIcon != new IntPtr(1))
         {
             try { DestroyIcon(_hIcon); } catch { }
-            _hIcon = IntPtr.Zero;
         }
+        _hIcon = IntPtr.Zero;
+        _ownsIcon = false;
     }
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]

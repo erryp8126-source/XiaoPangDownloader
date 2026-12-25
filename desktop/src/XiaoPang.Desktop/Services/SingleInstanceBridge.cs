@@ -1,6 +1,7 @@
 using System.IO;
 using System.IO.Pipes;
 using System.Text;
+using XiaoPang.Core.Integration;
 
 namespace XiaoPang.Desktop.Services;
 
@@ -66,8 +67,9 @@ public sealed class SingleInstanceBridge : IDisposable
                     PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
 
                 await server.WaitForConnectionAsync(ct);
-                using var reader = new StreamReader(server, Encoding.UTF8, leaveOpen: true);
-                var line = await reader.ReadLineAsync(ct);
+                using var readCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                readCts.CancelAfter(TimeSpan.FromSeconds(2));
+                var line = await ReadBoundedLineAsync(server, XiaoPangUriProtocol.MaxUriLength, readCts.Token);
                 if (!string.IsNullOrWhiteSpace(line))
                 {
                     _onUriReceived(line.Trim());
@@ -82,6 +84,29 @@ public sealed class SingleInstanceBridge : IDisposable
                 try { await Task.Delay(250, ct); } catch { break; }
             }
         }
+    }
+
+    private static async Task<string?> ReadBoundedLineAsync(Stream stream, int maxChars, CancellationToken ct)
+    {
+        var maxBytes = maxChars * 4;
+        using var ms = new MemoryStream();
+        var buf = new byte[512];
+        while (ms.Length < maxBytes)
+        {
+            int got = await stream.ReadAsync(buf.AsMemory(0, Math.Min(buf.Length, maxBytes - (int)ms.Length)), ct);
+            if (got <= 0) break;
+            int nlIdx = Array.IndexOf(buf, (byte)'\n', 0, got);
+            if (nlIdx >= 0)
+            {
+                ms.Write(buf, 0, nlIdx);
+                break;
+            }
+            ms.Write(buf, 0, got);
+        }
+
+        if (ms.Length == 0) return null;
+        var text = Encoding.UTF8.GetString(ms.GetBuffer(), 0, (int)ms.Length).TrimEnd('\r');
+        return text.Length <= maxChars ? text : null;
     }
 
     public void Dispose()
