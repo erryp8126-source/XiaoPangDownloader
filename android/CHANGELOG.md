@@ -1,5 +1,12 @@
 # 小庞下载器（拾流）Changelog
 
+> # 1.9.1.34 (2026-12-26)
+
+- **加固理由**：收口实况照片（Live Photo）动图轨道真实性校验、混合图文/视频保存方式一致性、解析期 MIME 探测并发/连接生命周期，以及落盘音频容器真实类型核验的边界缺口，同时确保兼容 Android 7.0+（`minSdk 24`）且绝不误伤网盘/普通文件下载。
+- **结构化 ISO-BMFF 轨道与真实音频容器校验**：新增 `IsoBmffTrackInspector` 有界随机读取 `moov/trak/mdia/hdlr` 轨道处理器（支持尾置 `moov`、64 位 `mdat` 与多分片跨片读取，不整文件入内存），修复含 `"video"` 元数据的合法 M4A 误拒与无真实轨道占位标记误放行；严格区分带音轨视频与纯音频，按检测到的真实容器后缀命名并拒绝 HTML/JSON/视频伪装（严格限定 `DownloadPlatform.VIDEO`）。
+- **实况动图 API 24+ 兼容校验**：`DownloadManager.hasReadableVideoTrack` 移除 API 28+ `MediaExtractor.getSampleSize` 依赖与大样本盲放行，改用 `selectTrack` + `sampleTrackIndex` + `readSampleData` 有界阶梯缓冲实际读取正数视频样本并确保释放 `MediaExtractor`。
+- **解析探测与保存方式收口**：消除 `AudioMediaGuard.sanitizeParseResult` 重载默认参数歧义并保持主资源与无扩展名 `motionUrl` 双回调独立；`VideoHttp.probeContentType` 增加短总超时与取消零泄漏关闭；混合作品在卡片、预览、多选与批量下载全入口严格遵循当前 `MediaSaveMode`，补齐五语言错误提示与行为单测。
+
 > # 1.9.1.33 (2026-12-26)
 
 - 云析解析结果页（图集/混合内容）新增「静图 | 实况 | 视频」三选一保存方式：含实况项默认「实况」，否则默认「静图」；无对应素材的选项置灰不可选但不隐藏；「全部下载」与单项下载图标同步遵循当前所选方式。
