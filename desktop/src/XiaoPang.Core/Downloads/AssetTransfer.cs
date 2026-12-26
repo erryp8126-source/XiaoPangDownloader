@@ -29,7 +29,8 @@ public static class AssetTransfer
         long? expectedSize,
         CancellationToken ct,
         bool overwriteExisting = false,
-        Action<string>? validateTempFile = null)
+        Action<string>? validateTempFile = null,
+        Func<string, string>? resolveFinalFileName = null)
     {
         var destDir = Path.GetDirectoryName(path)!;
         Directory.CreateDirectory(destDir);
@@ -55,17 +56,26 @@ public static class AssetTransfer
                 throw new InvalidDataException("文件不完整，请重试。");
             ct.ThrowIfCancellationRequested();
             validateTempFile?.Invoke(temp);
+            var targetFileName = resolveFinalFileName is not null
+                ? resolveFinalFileName(temp)
+                : Path.GetFileName(path);
+            if (string.IsNullOrWhiteSpace(targetFileName) ||
+                targetFileName.IndexOfAny([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar]) >= 0)
+            {
+                throw new InvalidDataException("目标文件名无效，已拒绝保存。");
+            }
             ct.ThrowIfCancellationRequested();
 
             string finalPath;
             if (overwriteExisting)
             {
-                File.Move(temp, path, overwrite: true);
-                finalPath = path;
+                var resolvedPath = Path.Combine(destDir, targetFileName);
+                File.Move(temp, resolvedPath, overwrite: true);
+                finalPath = resolvedPath;
             }
             else
             {
-                finalPath = FileNameCollisionPolicy.MoveTempFileAtomically(temp, destDir, Path.GetFileName(path));
+                finalPath = FileNameCollisionPolicy.MoveTempFileAtomically(temp, destDir, targetFileName);
             }
             return new SavedAsset(Path.GetFileName(finalPath), length, Convert.ToHexString(hash.GetHashAndReset()));
         }

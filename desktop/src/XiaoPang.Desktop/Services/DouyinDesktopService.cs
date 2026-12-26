@@ -695,29 +695,39 @@ public sealed class DouyinDesktopService
         CancellationToken ct = default)
     {
         if (!page.HasMotion) return null;
+
+        // 共用路径核验：支持 URL 动图缓存与 Pixiv Ugoira 本地合成文件（无 motionUrl 时仅放行 Pixiv 当前作品第 1 页）
+        var trustedLocal = AudioMediaGuard.ResolveTrustedLocalMotionFile(
+            platform,
+            workId,
+            page.PageIndex,
+            page.MotionUrl,
+            page.LocalMotionFile,
+            _previewCacheDir);
+        if (trustedLocal is not null)
+        {
+            page.LocalMotionFile = trustedLocal;
+            return trustedLocal;
+        }
+
+        // 旧本地路径无效或与当前作品不匹配：仅清空引用，不误删目录外文件
+        page.LocalMotionFile = null;
+
+        if (string.IsNullOrWhiteSpace(page.MotionUrl))
+        {
+            throw new InvalidDataException("本地合成动图无效或与当前作品不匹配，已拒绝预览。");
+        }
         if (!NetworkSplitPolicy.IsSafeHttpUrl(page.MotionUrl))
         {
-            page.LocalMotionFile = null;
             throw new InvalidOperationException("动图媒体地址无效（仅允许 http/https 地址）。");
         }
         if (AudioMediaGuard.IsAudioExtension(page.MotionUrl))
         {
-            page.LocalMotionFile = null;
             throw new InvalidDataException("动图媒体地址为音频扩展名，已拒绝按视频加载。");
         }
 
         var cacheFileName = AudioMediaGuard.BuildMotionCacheFileName(platform, workId, page.PageIndex, page.MotionUrl);
         var filePath = Path.Combine(_previewCacheDir, cacheFileName);
-
-        if (page.HasLocalMotion &&
-            IsPathInsideDirectory(page.LocalMotionFile!, _previewCacheDir) &&
-            string.Equals(Path.GetFullPath(page.LocalMotionFile!), Path.GetFullPath(filePath), StringComparison.OrdinalIgnoreCase) &&
-            AudioMediaGuard.IsValidMotionVideoFile(page.LocalMotionFile))
-        {
-            return page.LocalMotionFile;
-        }
-
-        page.LocalMotionFile = null;
 
         if (File.Exists(filePath))
         {
@@ -726,7 +736,10 @@ public sealed class DouyinDesktopService
                 page.LocalMotionFile = filePath;
                 return filePath;
             }
-            try { File.Delete(filePath); } catch { }
+            if (AudioMediaGuard.IsPathInsideDirectory(filePath, _previewCacheDir))
+            {
+                try { File.Delete(filePath); } catch { }
+            }
         }
 
         await DownloadFileAsync(
@@ -767,16 +780,32 @@ public sealed class DouyinDesktopService
             {
                 var prevPath = Path.Combine(postDir, previous.FileName);
                 if (await previous.MatchesAsync(prevPath, ct))
-                    return (prevPath, previous.Length);
+                {
+                    // 断点复用同样须校验真实视频轨，防止把旧断点里的音频文件当动图视频复用
+                    if (!rejectAudioContentType || AudioMediaGuard.IsValidMotionVideoFile(prevPath))
+                    {
+                        return (prevPath, previous.Length);
+                    }
+                    _logger.Warn("DIRECT/SAVE", $"断点复用校验拒绝非视频文件 key={key}");
+                }
             }
 
             SavedAsset saved;
             if (!string.IsNullOrWhiteSpace(trustedLocalMotionPath) &&
-                IsPathInsideDirectory(trustedLocalMotionPath, _previewCacheDir) &&
+                AudioMediaGuard.IsPathInsideDirectory(trustedLocalMotionPath, _previewCacheDir) &&
                 File.Exists(trustedLocalMotionPath))
             {
+                Action<string>? localValidator = rejectAudioContentType
+                    ? tempPath =>
+                    {
+                        if (!AudioMediaGuard.IsValidMotionVideoFile(tempPath))
+                        {
+                            throw new InvalidDataException("本地动图文件不是有效视频内容，已拒绝按 MP4 保存。");
+                        }
+                    }
+                    : null;
                 await using var localStream = File.OpenRead(trustedLocalMotionPath);
-                saved = await AssetTransfer.SaveAsync(localStream, path, localStream.Length, ct);
+                saved = await AssetTransfer.SaveAsync(localStream, path, localStream.Length, ct, overwriteExisting: false, validateTempFile: localValidator);
             }
             else
             {
@@ -813,7 +842,7 @@ public sealed class DouyinDesktopService
 
             if (page.HasMotion)
             {
-                if (AudioMediaGuard.IsAudioExtension(page.MotionUrl))
+                if (!string.IsNullOrWhiteSpace(page.MotionUrl) && AudioMediaGuard.IsAudioExtension(page.MotionUrl))
                 {
                     page.LocalMotionFile = null;
                     _logger.Warn("DIRECT/SAVE", $"audio/ 防护：跳过音频扩展名动图 URL p{page.PageIndex}");
@@ -821,20 +850,20 @@ public sealed class DouyinDesktopService
                 else
                 {
                     var mp4Path = Path.Combine(postDir, $"{safeTitle}_{page.PageIndex:D2}_motion.mp4");
-                    var expectedCachePath = Path.Combine(
-                        _previewCacheDir,
-                        AudioMediaGuard.BuildMotionCacheFileName(result.Platform, result.WorkId, page.PageIndex, page.MotionUrl));
-                    string? trustedLocal = null;
-                    if (page.HasLocalMotion &&
-                        IsPathInsideDirectory(page.LocalMotionFile!, _previewCacheDir) &&
-                        string.Equals(Path.GetFullPath(page.LocalMotionFile!), Path.GetFullPath(expectedCachePath), StringComparison.OrdinalIgnoreCase) &&
-                        AudioMediaGuard.IsValidMotionVideoFile(page.LocalMotionFile))
-                    {
-                        trustedLocal = page.LocalMotionFile;
-                    }
-                    else if (page.HasLocalMotion)
+                    var trustedLocal = AudioMediaGuard.ResolveTrustedLocalMotionFile(
+                        result.Platform,
+                        result.WorkId,
+                        page.PageIndex,
+                        page.MotionUrl,
+                        page.LocalMotionFile,
+                        _previewCacheDir);
+                    if (trustedLocal is null && page.HasLocalMotion)
                     {
                         page.LocalMotionFile = null;
+                    }
+                    if (trustedLocal is null && string.IsNullOrWhiteSpace(page.MotionUrl))
+                    {
+                        throw new InvalidDataException($"第 {page.PageIndex} 页本地动图校验失败或与当前作品不匹配，已拒绝保存。");
                     }
                     var (actualMp4Path, motionSize) = await SaveOneAsync($"{page.PageIndex}:motion", page.MotionUrl, trustedLocal, mp4Path, $"保存动图 p{page.PageIndex}", rejectAudioContentType: true);
                     savedVideos.Add(actualMp4Path);
@@ -893,23 +922,17 @@ public sealed class DouyinDesktopService
                 {
                     throw new InvalidDataException(headerCheck.RejectReason ?? "背景音乐响应类型无效，已拒绝保存。");
                 }
-                var fileName = AudioMediaGuard.EnsureAudioFileName(safeStem, music.PlayUrl, ctHeader);
-                var targetPath = Path.Combine(postDir, fileName);
+                // 先下载到临时文件并校验真实音频容器，再按检测到的实际格式原子防重命名落盘
+                var placeholderPath = Path.Combine(postDir, $"{safeStem}.audio");
                 await using var stream = await content.ReadAsStreamAsync(token);
                 return await AssetTransfer.SaveAsync(
                     stream,
-                    targetPath,
+                    placeholderPath,
                     content.Headers.ContentLength,
                     token,
                     overwriteExisting: false,
-                    validateTempFile: tempPath =>
-                    {
-                        var validation = AudioMediaGuard.ValidateAudioFile(tempPath, ctHeader, music.PlayUrl);
-                        if (!validation.IsValid)
-                        {
-                            throw new InvalidDataException(validation.RejectReason ?? "背景音乐内容校验失败，已取消保存。");
-                        }
-                    });
+                    resolveFinalFileName: tempPath =>
+                        AudioMediaGuard.ResolveValidatedAudioFileName(tempPath, safeStem, ctHeader, music.PlayUrl));
             });
 
         var actualPath = Path.Combine(postDir, saved.FileName);

@@ -399,10 +399,17 @@ public sealed class MultiPlatformGalleryService
 
         var safeWorkId = SaveArchivePolicy.SanitizePathSegment(workId, "ugoira", maxLength: 32);
         Directory.CreateDirectory(previewCacheDir);
-        var finalMp4 = Path.Combine(previewCacheDir, $"pixiv_ugoira_{safeWorkId}.mp4");
-        if (File.Exists(finalMp4) && new FileInfo(finalMp4).Length > 0)
+        var finalMp4 = Path.Combine(previewCacheDir, AudioMediaGuard.BuildPixivUgoiraCacheFileName(workId));
+        if (File.Exists(finalMp4))
         {
-            return (finalMp4, null);
+            if (AudioMediaGuard.IsValidMotionVideoFile(finalMp4))
+            {
+                return (finalMp4, null);
+            }
+            if (AudioMediaGuard.IsPathInsideDirectory(finalMp4, previewCacheDir))
+            {
+                try { File.Delete(finalMp4); } catch { }
+            }
         }
 
         var workDir = Path.Combine(Path.GetTempPath(), $"XiaoPangUgoira_{safeWorkId}_{Guid.NewGuid():N}");

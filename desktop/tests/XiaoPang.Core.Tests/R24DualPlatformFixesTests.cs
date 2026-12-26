@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 
+using System.Buffers.Binary;
 using System.Text;
 using XiaoPang.Core.Douyin;
 using XiaoPang.Core.Downloads;
@@ -43,10 +44,13 @@ public class R24DualPlatformFixesTests
         var id3Audio = new byte[] { (byte)'I', (byte)'D', (byte)'3', 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x11, 0x22, 0x33 };
         Assert.False(AudioMediaGuard.IsValidMotionVideoPayload(id3Audio));
 
-        var m4aAudio = BuildFtypBox("M4A ", "isom", "M4A ")
+        var fakeConcatM4a = BuildFtypBox("M4A ", "isom", "M4A ")
             .Concat(Encoding.ASCII.GetBytes("moov....trak....mdia....hdlr....soun"))
             .ToArray();
-        Assert.False(AudioMediaGuard.IsValidMotionVideoPayload(m4aAudio));
+        Assert.False(AudioMediaGuard.IsValidMotionVideoPayload(fakeConcatM4a));
+
+        var realM4aAudio = BuildMinimalIsoBmffContainer("M4A ", ["isom", "M4A "], "soun");
+        Assert.False(AudioMediaGuard.IsValidMotionVideoPayload(realM4aAudio));
 
         var htmlBytes = Encoding.UTF8.GetBytes("<!DOCTYPE html><html><body>Access Denied</body></html>");
         Assert.False(AudioMediaGuard.IsValidMotionVideoPayload(htmlBytes));
@@ -54,9 +58,14 @@ public class R24DualPlatformFixesTests
         var jsonBytes = Encoding.UTF8.GetBytes("{\"code\":403,\"message\":\"forbidden\"}");
         Assert.False(AudioMediaGuard.IsValidMotionVideoPayload(jsonBytes));
 
-        var realMp4 = BuildFtypBox("isom", "iso2", "avc1")
+        // 仅靠拼字符串、无合法嵌套 ISO box 尺寸的伪造样本必须拒绝
+        var fakeConcatMp4 = BuildFtypBox("isom", "iso2", "avc1")
             .Concat(Encoding.ASCII.GetBytes("moov....trak....mdia....hdlr....vide"))
             .ToArray();
+        Assert.False(AudioMediaGuard.IsValidMotionVideoPayload(fakeConcatMp4));
+
+        // 结构合法的精简 ISO-BMFF (ftyp + moov/trak/mdia/hdlr=vide) 正常识别为真视频
+        var realMp4 = BuildMinimalIsoBmffContainer("isom", ["iso2", "avc1"], "vide");
         Assert.True(AudioMediaGuard.IsValidMotionVideoPayload(realMp4));
     }
 
@@ -181,14 +190,17 @@ public class R24DualPlatformFixesTests
         var plainText = Encoding.UTF8.GetBytes("Access denied by origin server because signature expired.");
         Assert.False(AudioMediaGuard.ValidateAudioPayload(plainText, "application/octet-stream", "https://cdn.example.com/a.mp3").IsValid);
 
-        var mp4Video = BuildFtypBox("isom", "iso2", "avc1")
+        var fakeConcatMp4Video = BuildFtypBox("isom", "iso2", "avc1")
             .Concat(Encoding.ASCII.GetBytes("moov....trak....hdlr....vide"))
             .ToArray();
-        Assert.False(AudioMediaGuard.ValidateAudioPayload(mp4Video, "audio/mp4", "https://cdn.example.com/fake.m4a").IsValid);
+        Assert.False(AudioMediaGuard.ValidateAudioPayload(fakeConcatMp4Video, "audio/mp4", "https://cdn.example.com/fake.m4a").IsValid);
 
-        // Moov-at-end MP4 video (vide marker only in tail)
+        var realMp4Video = BuildMinimalIsoBmffContainer("isom", ["iso2", "avc1"], "vide");
+        Assert.False(AudioMediaGuard.ValidateAudioPayload(realMp4Video, "audio/mp4", "https://cdn.example.com/fake.m4a").IsValid);
+
+        // Moov-at-end MP4 video (valid moov/trak/mdia/hdlr=vide in tail)
         var mp4HeadOnly = BuildFtypBox("isom", "mp42");
-        var mp4Tail = Encoding.ASCII.GetBytes("moov....trak....hdlr....vide....avc1");
+        var mp4Tail = BuildMoovWithHandler("vide");
         Assert.False(AudioMediaGuard.ValidateAudioPayload(mp4HeadOnly, "audio/mp4", "https://cdn.example.com/fake.m4a", mp4Tail).IsValid);
 
         // video/* Content-Type always rejected
@@ -208,10 +220,15 @@ public class R24DualPlatformFixesTests
         var adtsAac = new byte[] { 0xFF, 0xF1, 0x50, 0x80, 0x02, 0x1F, 0xFC, 0x00 };
         Assert.True(AudioMediaGuard.ValidateAudioPayload(adtsAac, "audio/aac", "https://cdn.example.com/bgm.aac").IsValid);
 
-        var m4a = BuildFtypBox("M4A ", "isom", "M4A ")
+        var fakeConcatM4a = BuildFtypBox("M4A ", "isom", "M4A ")
             .Concat(Encoding.ASCII.GetBytes("moov....trak....hdlr....soun"))
             .ToArray();
-        Assert.True(AudioMediaGuard.ValidateAudioPayload(m4a, "audio/mp4", "https://cdn.example.com/bgm.m4a").IsValid);
+        Assert.False(AudioMediaGuard.ValidateAudioPayload(fakeConcatM4a, "audio/mp4", "https://cdn.example.com/bgm.m4a").IsValid);
+
+        var m4a = BuildMinimalIsoBmffContainer("M4A ", ["isom", "M4A "], "soun");
+        var m4aResult = AudioMediaGuard.ValidateAudioPayload(m4a, "audio/mp4", "https://cdn.example.com/bgm.m4a");
+        Assert.True(m4aResult.IsValid);
+        Assert.Equal("m4a", m4aResult.DetectedExtension);
 
         var flac = new byte[] { (byte)'f', (byte)'L', (byte)'a', (byte)'C', 0x00, 0x00, 0x00, 0x22 };
         Assert.True(AudioMediaGuard.ValidateAudioPayload(flac, "audio/flac", "https://cdn.example.com/bgm").IsValid);
@@ -250,14 +267,11 @@ public class R24DualPlatformFixesTests
         }
     }
 
-    private static byte[] BuildFtypBox(string majorBrand, params string[] compatBrands)
+    internal static byte[] BuildFtypBox(string majorBrand, params string[] compatBrands)
     {
         int size = 16 + compatBrands.Length * 4;
         var buf = new byte[size];
-        buf[0] = (byte)((size >> 24) & 0xFF);
-        buf[1] = (byte)((size >> 16) & 0xFF);
-        buf[2] = (byte)((size >> 8) & 0xFF);
-        buf[3] = (byte)(size & 0xFF);
+        BinaryPrimitives.WriteUInt32BigEndian(buf.AsSpan(0, 4), (uint)size);
         Encoding.ASCII.GetBytes("ftyp").CopyTo(buf, 4);
         Encoding.ASCII.GetBytes(majorBrand).CopyTo(buf, 8);
         for (int i = 0; i < compatBrands.Length; i++)
@@ -265,5 +279,49 @@ public class R24DualPlatformFixesTests
             Encoding.ASCII.GetBytes(compatBrands[i]).CopyTo(buf, 16 + i * 4);
         }
         return buf;
+    }
+
+    internal static byte[] BuildIsoBox(string type, params byte[][] payloads)
+    {
+        int payloadLen = payloads.Sum(p => p.Length);
+        int total = 8 + payloadLen;
+        var buf = new byte[total];
+        BinaryPrimitives.WriteUInt32BigEndian(buf.AsSpan(0, 4), (uint)total);
+        Encoding.ASCII.GetBytes(type).CopyTo(buf, 4);
+        int offset = 8;
+        foreach (var p in payloads)
+        {
+            p.CopyTo(buf, offset);
+            offset += p.Length;
+        }
+        return buf;
+    }
+
+    internal static byte[] BuildHdlrBox(string handlerType, string handlerName = "Handler")
+    {
+        var nameBytes = Encoding.UTF8.GetBytes(handlerName + "\0");
+        // FullBox(4: version+flags) + pre_defined(4) + handler_type(4) + reserved(12) + name
+        var payload = new byte[24 + nameBytes.Length];
+        Encoding.ASCII.GetBytes(handlerType).CopyTo(payload, 8);
+        nameBytes.CopyTo(payload, 24);
+        return BuildIsoBox("hdlr", payload);
+    }
+
+    internal static byte[] BuildMoovWithHandler(string handlerType, string handlerName = "Handler", params byte[][] extraMoovChildren)
+    {
+        var hdlr = BuildHdlrBox(handlerType, handlerName);
+        var mdia = BuildIsoBox("mdia", hdlr);
+        var trak = BuildIsoBox("trak", mdia);
+        var children = new List<byte[]> { trak };
+        children.AddRange(extraMoovChildren);
+        return BuildIsoBox("moov", children.ToArray());
+    }
+
+    internal static byte[] BuildMinimalIsoBmffContainer(string majorBrand, string[] compatBrands, string handlerType, string handlerName = "Handler")
+    {
+        var ftyp = BuildFtypBox(majorBrand, compatBrands);
+        var moov = BuildMoovWithHandler(handlerType, handlerName);
+        var mdat = BuildIsoBox("mdat", new byte[] { 0x00, 0x01, 0x02, 0x03 });
+        return ftyp.Concat(moov).Concat(mdat).ToArray();
     }
 }
