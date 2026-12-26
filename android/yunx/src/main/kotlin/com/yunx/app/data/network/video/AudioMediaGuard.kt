@@ -233,8 +233,9 @@ object AudioMediaGuard {
      * 2. 对结构确认的普通非分片标准 MP4（具备 `ftyp` 标准 MP4 品牌、`moov`、非空 `mdat`、无 `moof`/`mvex`/`styp`
      *    分片与 QuickTime `qt  ` 特征，且每条 `vide`/`soun` 轨均含有效 `stsd` 及 `stsz`/`stz2` `sample_count > 0`），
      *    直接原样采用 [motionFile]，不执行二次重封装，完整保留原始音视频轨与时间戳；
-     * 3. 其余容器（如微博 `.mov` 或分片容器）尝试 [remuxToMp4] 换封装，仅当换封装产物不含空 `stbl`/零样本异常媒体轨
-     *    且具备可读视频轨及样本时采用；若换封装失败或产出空 `stbl` 异常轨，回退至已验证的 [motionFile]。
+     * 3. 其余容器（如微博 `.mov` 或分片容器）尝试 [remuxToMp4] 换封装，仅当换封装产物不含空 `stbl`/零样本异常媒体轨、
+     *    未丢失原件已确认存在的音轨、且具备可读视频轨及样本时采用；若换封装失败、产出空 `stbl` 异常轨或丢掉原件音轨，
+     *    回退至已验证的 [motionFile]。
      */
     fun selectValidatedMotionVideoFile(
         motionFile: File,
@@ -253,7 +254,11 @@ object AudioMediaGuard {
             remuxedFile.length() > 0L
         ) {
             val remuxCheck = inspectMotionContainer(remuxedFile)
-            if (remuxCheck.isAcceptableRemuxOutput && hasVideoTrack(remuxedFile)) {
+            val lostOriginalAudioTrack = motionCheck.hasAudioTrack && !remuxCheck.hasAudioTrack
+            if (remuxCheck.isAcceptableRemuxOutput &&
+                !lostOriginalAudioTrack &&
+                hasVideoTrack(remuxedFile)
+            ) {
                 return remuxedFile
             }
         }
@@ -602,7 +607,8 @@ object AudioMediaGuard {
     private data class MotionContainerInspection(
         val passesPrecheck: Boolean,
         val isDirectStandardMp4: Boolean = false,
-        val isAcceptableRemuxOutput: Boolean = false
+        val isAcceptableRemuxOutput: Boolean = false,
+        val hasAudioTrack: Boolean = false
     )
 
     internal fun passesMotionContainerPrecheck(file: File): Boolean =
@@ -645,7 +651,8 @@ object AudioMediaGuard {
             return MotionContainerInspection(
                 passesPrecheck = true,
                 isDirectStandardMp4 = summary.isStandardUnfragmentedMp4Video,
-                isAcceptableRemuxOutput = !summary.hasExplicitlyEmptyMediaTrack && !summary.hasQuickTimeBrand
+                isAcceptableRemuxOutput = !summary.hasExplicitlyEmptyMediaTrack && !summary.hasQuickTimeBrand,
+                hasAudioTrack = summary.hasAudioTrack
             )
         }
         return MotionContainerInspection(

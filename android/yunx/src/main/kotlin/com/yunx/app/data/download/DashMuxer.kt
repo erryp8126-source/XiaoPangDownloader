@@ -113,71 +113,254 @@ object DashMuxer {
     }
 
     /**
-     * 把 [input]（任意 ISO BMFF：`.mov` / `.m4s` / `.mp4`）的**全部轨道**原样重封装成标准 mp4。
+     * 把 [input]（任意 ISO BMFF：`.mov` / `.m4s` / `.mp4`）的**全部音视频轨道**原样重封装成标准 mp4。
      *
      * 用途：微博的动图是 `.mov`（QuickTime 封装），而「动态照片」里内嵌的那段要声明成 `video/mp4`
      * （见 [MotionPhotoWriter]），所以先换成标准 mp4 容器 —— 只搬样本，不重编码。
      *
-     * @return 成功与否；输入没有可用轨道、或写出为空时返回 false
+     * 实况单文件重封装保护（独立于双文件 B 站 DASH [mux]，绝不影响 [mux] / [copySamples]）：
+     * - 按 `sampleTrackIndex < 0` 与 `advance()` 判定真实 EOF，避免音轨开头的负 PTS 编码器预卷样本（如 `-46440us`）
+     *   被误判为整条音轨结束而产出 0 样本空轨；
+     * - 音轨开头负 PTS 预卷样本按有界上限跳过，后续非负时间戳原样写入（不平移、不硬截为 0）；视频轨若遇负时间，
+     *   不丢关键帧、不硬截为 0，直接返回失败由上层回退已验证原件；
+     * - 任何音视频轨读轨失败、注册失败或有效写入样本数为 0 一律返回 `false` 并清理半成品，绝不静默丢轨。
+     *
+     * @return 成功与否；任一音视频轨无效、无视频轨或写出为空时返回 false
      */
     fun remuxToMp4(input: File, outFile: File): Boolean {
-        val trackCount = runCatching {
-            MediaExtractor().let { probe ->
-                try {
-                    probe.setDataSource(input.absolutePath)
-                    probe.trackCount
-                } finally {
-                    probe.release()
+        val formatsByIndex = HashMap<Int, MediaFormat>()
+        return executeSingleFileRemux(
+            probeTrackCount = {
+                MediaExtractor().let { probe ->
+                    try {
+                        probe.setDataSource(input.absolutePath)
+                        probe.trackCount
+                    } finally {
+                        runCatching { probe.release() }
+                    }
+                }
+            },
+            openTrackAt = { index ->
+                val track = selectTrackAt(input, index) ?: return@executeSingleFileRemux null
+                formatsByIndex[index] = track.format
+                AndroidSingleFileRemuxTrackSource(index, track.extractor, track.format)
+            },
+            createMuxer = {
+                val rawMuxer = MediaMuxer(outFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+                AndroidSingleFileRemuxMuxerSink(rawMuxer) { trackIndex ->
+                    formatsByIndex[trackIndex]
+                        ?: throw IllegalStateException("Missing MediaFormat for track $trackIndex")
+                }
+            },
+            outFile = outFile,
+            onLog = { isError, message, throwable ->
+                if (isError) {
+                    if (throwable != null) Log.e(TAG, message, throwable) else Log.e(TAG, message)
+                } else {
+                    Log.d(TAG, message)
                 }
             }
-        }.getOrElse {
-            Log.e(TAG, "DashMuxer.remuxToMp4: 读取轨道失败 ${it.message}")
-            return false
-        }
-        if (trackCount <= 0) return false
+        )
+    }
 
-        val muxer = try {
-            MediaMuxer(outFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+    internal const val MIN_REMUX_SAMPLE_BUFFER_BYTES = 64 * 1024
+    internal const val DEFAULT_REMUX_SAMPLE_BUFFER_BYTES = 2 * 1024 * 1024
+    internal const val MAX_REMUX_SAMPLE_BUFFER_BYTES = 32 * 1024 * 1024
+    internal const val MAX_AUDIO_PREROLL_NEGATIVE_SAMPLES = 256
+    internal const val MAX_ZERO_BYTE_SAMPLES_PER_TRACK = 64
+
+    internal fun executeSingleFileRemux(
+        probeTrackCount: () -> Int,
+        openTrackAt: (Int) -> SingleFileRemuxTrackSource?,
+        createMuxer: () -> SingleFileRemuxMuxerSink,
+        outFile: File,
+        maxSampleBufferBytes: Int = MAX_REMUX_SAMPLE_BUFFER_BYTES,
+        onLog: (isError: Boolean, message: String, throwable: Throwable?) -> Unit = { _, _, _ -> }
+    ): Boolean {
+        val trackCount = try {
+            probeTrackCount()
         } catch (e: Throwable) {
-            Log.e(TAG, "DashMuxer.remuxToMp4: 创建 MediaMuxer 失败 ${e.message}")
+            onLog(true, "DashMuxer.remuxToMp4: 读取轨道失败 ${e.message}", e)
+            if (outFile.exists()) runCatching { outFile.delete() }
             return false
         }
-        val tracks = mutableListOf<Pair<Track, Int>>()
+        if (trackCount <= 0) {
+            if (outFile.exists()) runCatching { outFile.delete() }
+            return false
+        }
+
+        var muxer: SingleFileRemuxMuxerSink? = null
+        val openedTracks = mutableListOf<SingleFileRemuxTrackSource>()
+        var succeeded = false
         try {
-            // 所有轨道必须在 start() 之前登记完
+            val activeMuxer = createMuxer().also { muxer = it }
+            val registeredTracks = mutableListOf<Pair<SingleFileRemuxTrackSource, Int>>()
+            var hasVideoTrack = false
+            var orientationApplied = false
+
             for (index in 0 until trackCount) {
-                val track = selectTrackAt(input, index) ?: continue
-                val muxerIndex = muxer.addTrack(track.format)
-                tracks += track to muxerIndex
-                if (track.format.getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true) {
-                    // 竖屏素材的旋转角要写进 moov（MediaMuxer 只认 start 之前设置）
-                    muxer.setOrientationHint(track.format.getInteger(MediaFormat.KEY_ROTATION, 0))
+                val track = openTrackAt(index)
+                if (track == null) {
+                    onLog(true, "DashMuxer.remuxToMp4: 读取第 $index 条轨道失败", null)
+                    return false
+                }
+                openedTracks += track
+
+                val mime = track.mime.orEmpty()
+                if (mime.isBlank()) {
+                    onLog(true, "DashMuxer.remuxToMp4: 第 $index 条轨道缺少 MIME", null)
+                    return false
+                }
+                val isVideo = mime.startsWith("video/", ignoreCase = true)
+                val isAudio = mime.startsWith("audio/", ignoreCase = true)
+                if (!isVideo && !isAudio) {
+                    // 非音视频附属元数据轨（如 QuickTime tmcd）不写入 MP4，也不计入音视频丢轨
+                    continue
+                }
+
+                val muxerIndex = activeMuxer.addTrack(index)
+                registeredTracks += track to muxerIndex
+                if (isVideo) {
+                    hasVideoTrack = true
+                    if (!orientationApplied) {
+                        activeMuxer.setOrientationHint(track.rotationDegrees)
+                        orientationApplied = true
+                    }
                 }
             }
-            if (tracks.isEmpty()) {
-                Log.w(TAG, "DashMuxer.remuxToMp4: 没有可搬运的轨道")
+
+            if (!hasVideoTrack || registeredTracks.isEmpty()) {
+                onLog(true, "DashMuxer.remuxToMp4: 没有可搬运的视频轨道", null)
                 return false
             }
-            muxer.start()
-            // 重封装不需要进度（本地文件、秒级完成）
-            val noProgress = ProgressTracker(0L) { }
-            tracks.forEach { (track, muxerIndex) -> copySamples(track, muxer, muxerIndex, noProgress) }
-            muxer.stop()
-            val ok = outFile.length() > 0
-            Log.d(
-                TAG,
-                "DashMuxer.remuxToMp4: 轨道=${tracks.size} in=${input.length()} out=${outFile.length()} ok=$ok"
-            )
-            return ok
+
+            activeMuxer.start()
+            for ((track, muxerIndex) in registeredTracks) {
+                val writtenSamples = copySingleFileRemuxTrack(
+                    track = track,
+                    muxer = activeMuxer,
+                    muxerTrackIndex = muxerIndex,
+                    maxSampleBufferBytes = maxSampleBufferBytes
+                )
+                if (writtenSamples <= 0) {
+                    onLog(
+                        true,
+                        "DashMuxer.remuxToMp4: 已登记轨道 ${track.trackIndex}(${track.mime}) 无有效样本($writtenSamples)",
+                        null
+                    )
+                    return false
+                }
+            }
+            activeMuxer.stop()
+            succeeded = outFile.exists() && outFile.length() > 0L
+            onLog(false, "DashMuxer.remuxToMp4: 轨道=${registeredTracks.size} out=${outFile.length()} ok=$succeeded", null)
+            return succeeded
         } catch (e: Throwable) {
-            Log.e(TAG, "DashMuxer.remuxToMp4: 重封装失败 ${e.message}", e)
+            onLog(true, "DashMuxer.remuxToMp4: 重封装失败 ${e.message}", e)
             return false
         } finally {
-            runCatching { muxer.release() }
-            tracks.forEach { (track, _) -> track.release() }
-            // 失败产物不留半成品（同 mux）
-            if (!outFile.exists() || outFile.length() == 0L) runCatching { outFile.delete() }
+            runCatching { muxer?.close() }
+            openedTracks.forEach { track -> runCatching { track.close() } }
+            if (!succeeded || !outFile.exists() || outFile.length() <= 0L) {
+                runCatching { if (outFile.exists()) outFile.delete() }
+            }
         }
+    }
+
+    private fun copySingleFileRemuxTrack(
+        track: SingleFileRemuxTrackSource,
+        muxer: SingleFileRemuxMuxerSink,
+        muxerTrackIndex: Int,
+        maxSampleBufferBytes: Int
+    ): Int {
+        val safeMax = maxSampleBufferBytes.coerceAtLeast(MIN_REMUX_SAMPLE_BUFFER_BYTES)
+        val defaultCap = DEFAULT_REMUX_SAMPLE_BUFFER_BYTES.coerceIn(MIN_REMUX_SAMPLE_BUFFER_BYTES, safeMax)
+        var capacity = if (track.maxInputSizeHint > 0) {
+            track.maxInputSizeHint.coerceIn(MIN_REMUX_SAMPLE_BUFFER_BYTES, safeMax)
+        } else {
+            defaultCap
+        }
+        var buffer = ByteBuffer.allocate(capacity)
+        val isAudio = track.mime.orEmpty().startsWith("audio/", ignoreCase = true)
+        var writtenSamples = 0
+        var skippedNegativePreroll = 0
+        var skippedZeroByteSamples = 0
+
+        while (true) {
+            val currentTrack = track.sampleTrackIndex
+            if (currentTrack < 0) {
+                break
+            }
+            if (currentTrack != track.trackIndex) {
+                return -1
+            }
+
+            val timeUs = track.sampleTimeUs
+            if (timeUs < 0L) {
+                if (isAudio && writtenSamples == 0) {
+                    skippedNegativePreroll++
+                    if (skippedNegativePreroll > MAX_AUDIO_PREROLL_NEGATIVE_SAMPLES) {
+                        return -1
+                    }
+                    if (!track.advance()) {
+                        break
+                    }
+                    continue
+                }
+                return -1
+            }
+
+            var size: Int
+            while (true) {
+                buffer.clear()
+                size = try {
+                    track.readSampleData(buffer)
+                } catch (_: IllegalArgumentException) {
+                    if (capacity >= safeMax) {
+                        return -1
+                    }
+                    val nextCap = minOf(safeMax, capacity * 2)
+                    if (nextCap <= capacity) {
+                        return -1
+                    }
+                    capacity = nextCap
+                    buffer = ByteBuffer.allocate(capacity)
+                    continue
+                }
+                break
+            }
+
+            if (size < 0) {
+                return if (track.sampleTrackIndex < 0) writtenSamples else -1
+            }
+            if (size == 0) {
+                skippedZeroByteSamples++
+                if (skippedZeroByteSamples > MAX_ZERO_BYTE_SAMPLES_PER_TRACK) {
+                    return -1
+                }
+                if (!track.advance()) {
+                    break
+                }
+                continue
+            }
+
+            buffer.position(0)
+            buffer.limit(size)
+            muxer.writeSampleData(
+                muxerTrackIndex = muxerTrackIndex,
+                buffer = buffer,
+                offset = 0,
+                size = size,
+                presentationTimeUs = timeUs,
+                isSyncSample = track.isSyncSample
+            )
+            writtenSamples++
+
+            if (!track.advance()) {
+                break
+            }
+        }
+        return writtenSamples
     }
 
     /** 抽出 [file] 的第 [index] 条轨道（已 selectTrack）；失败返回 null 并释放抽取器 */
@@ -277,5 +460,117 @@ private class ProgressTracker(
         if (total > 0) {
             onProgress(((done * 100) / total).toInt().coerceIn(0, 100))
         }
+    }
+}
+
+/** 单文件实况 `remuxToMp4` 的纯 Kotlin 轨道读取抽象（API 24+ 兼容，便于无设备行为测试）。 */
+internal interface SingleFileRemuxTrackSource : AutoCloseable {
+    val trackIndex: Int
+    val mime: String?
+    val rotationDegrees: Int get() = 0
+    val maxInputSizeHint: Int get() = -1
+    val sampleTrackIndex: Int
+    val sampleTimeUs: Long
+    val isSyncSample: Boolean
+    fun readSampleData(buffer: ByteBuffer): Int
+    fun advance(): Boolean
+    override fun close()
+}
+
+/** 单文件实况 `remuxToMp4` 的纯 Kotlin 封装写出抽象（API 24+ 兼容）。 */
+internal interface SingleFileRemuxMuxerSink : AutoCloseable {
+    fun addTrack(sourceTrackIndex: Int): Int
+    fun setOrientationHint(degrees: Int)
+    fun start()
+    fun writeSampleData(
+        muxerTrackIndex: Int,
+        buffer: ByteBuffer,
+        offset: Int,
+        size: Int,
+        presentationTimeUs: Long,
+        isSyncSample: Boolean
+    )
+    fun stop()
+    override fun close()
+}
+
+private class AndroidSingleFileRemuxTrackSource(
+    override val trackIndex: Int,
+    private val extractor: MediaExtractor,
+    format: MediaFormat
+) : SingleFileRemuxTrackSource {
+
+    override val mime: String? = runCatching { format.getString(MediaFormat.KEY_MIME) }.getOrNull()
+
+    override val rotationDegrees: Int = runCatching {
+        if (format.containsKey(MediaFormat.KEY_ROTATION)) {
+            format.getInteger(MediaFormat.KEY_ROTATION)
+        } else 0
+    }.getOrDefault(0)
+
+    override val maxInputSizeHint: Int = runCatching {
+        if (format.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
+            format.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE)
+        } else -1
+    }.getOrDefault(-1)
+
+    override val sampleTrackIndex: Int
+        get() = extractor.sampleTrackIndex
+
+    override val sampleTimeUs: Long
+        get() = extractor.sampleTime
+
+    override val isSyncSample: Boolean
+        get() = (extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0
+
+    override fun readSampleData(buffer: ByteBuffer): Int =
+        extractor.readSampleData(buffer, 0)
+
+    override fun advance(): Boolean = extractor.advance()
+
+    override fun close() {
+        runCatching { extractor.unselectTrack(trackIndex) }
+        runCatching { extractor.release() }
+    }
+}
+
+private class AndroidSingleFileRemuxMuxerSink(
+    private val muxer: MediaMuxer,
+    private val formatProvider: (Int) -> MediaFormat
+) : SingleFileRemuxMuxerSink {
+    private val bufferInfo = MediaCodec.BufferInfo()
+
+    override fun addTrack(sourceTrackIndex: Int): Int =
+        muxer.addTrack(formatProvider(sourceTrackIndex))
+
+    override fun setOrientationHint(degrees: Int) {
+        muxer.setOrientationHint(degrees)
+    }
+
+    override fun start() {
+        muxer.start()
+    }
+
+    override fun writeSampleData(
+        muxerTrackIndex: Int,
+        buffer: ByteBuffer,
+        offset: Int,
+        size: Int,
+        presentationTimeUs: Long,
+        isSyncSample: Boolean
+    ) {
+        bufferInfo.offset = offset
+        bufferInfo.size = size
+        bufferInfo.presentationTimeUs = presentationTimeUs
+        bufferInfo.flags = if (isSyncSample) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
+        muxer.writeSampleData(muxerTrackIndex, buffer, bufferInfo)
+    }
+
+    override fun stop() {
+        muxer.stop()
+    }
+
+    override fun close() {
+        runCatching { muxer.release() }
     }
 }
