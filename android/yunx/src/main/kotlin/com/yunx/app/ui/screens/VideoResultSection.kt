@@ -203,16 +203,18 @@ fun VideoResultSection(
 
     val requestSingleDownload: (VideoMedia) -> Unit = { media ->
         val effectiveMode = if (showSaveModeSelector) saveMode else MediaSaveMode.LIVE_PHOTO
-        val effectiveMedia = applySaveModeToMedia(media, effectiveMode)
-        val key = mediaDownloadKey(media, effectiveMode)
-        val transition = downloadState.onSingleClick(key)
-        if (transition.shouldEnqueue) {
-            downloadState = transition.state
-            onDownloadMedia(effectiveMedia) { ok ->
-                downloadState = if (ok) {
-                    downloadState.confirmSingleQueued(key)
-                } else {
-                    downloadState.rollbackSingleFailed(key)
+        if (isMediaAllowedInSaveMode(media, effectiveMode, showSaveModeSelector)) {
+            val effectiveMedia = applySaveModeToMedia(media, effectiveMode)
+            val key = mediaDownloadKey(media, effectiveMode)
+            val transition = downloadState.onSingleClick(key)
+            if (transition.shouldEnqueue) {
+                downloadState = transition.state
+                onDownloadMedia(effectiveMedia) { ok ->
+                    downloadState = if (ok) {
+                        downloadState.confirmSingleQueued(key)
+                    } else {
+                        downloadState.rollbackSingleFailed(key)
+                    }
                 }
             }
         }
@@ -258,11 +260,14 @@ fun VideoResultSection(
 
     val requestDownloadAll: (List<VideoMedia>) -> Unit = { targets ->
         val effectiveMode = if (showSaveModeSelector) saveMode else MediaSaveMode.LIVE_PHOTO
-        val targetPairs = targets.map { media ->
-            val key = mediaDownloadKey(media, effectiveMode)
-            val effectiveMedia = applySaveModeToMedia(media, effectiveMode)
-            key to effectiveMedia
-        }.distinctBy { it.first }
+        val expectedGen = downloadState.batchGeneration
+        val targetPairs = targets
+            .filter { isMediaAllowedInSaveMode(it, effectiveMode, showSaveModeSelector) }
+            .map { media ->
+                val key = mediaDownloadKey(media, effectiveMode)
+                val effectiveMedia = applySaveModeToMedia(media, effectiveMode)
+                key to effectiveMedia
+            }.distinctBy { it.first }
         val allKeys = targetPairs.map { it.first }
         val transition = downloadState.onBatchDownloadAllClick(allKeys)
         downloadState = transition.state
@@ -276,14 +281,21 @@ fun VideoResultSection(
                     .filter { (_, media) -> media.url in queuedUrls }
                     .map { (key, _) -> key }
                     .toSet()
-                downloadState = downloadState.completeBatch(attemptedKeys, queuedKeys, all = true)
+                downloadState = downloadState.completeBatch(
+                    attemptedKeys = attemptedKeys,
+                    succeededKeys = queuedKeys,
+                    all = true,
+                    expectedGeneration = expectedGen
+                )
             }
         }
     }
 
     val requestDownloadSelected: () -> Unit = {
         val effectiveMode = if (showSaveModeSelector) saveMode else MediaSaveMode.LIVE_PHOTO
-        val chosen = images.filter { it.url in selectedUrls }
+        val chosen = images.filter {
+            it.url in selectedUrls && isMediaAllowedInSaveMode(it, effectiveMode, showSaveModeSelector)
+        }
         val chosenPairs = chosen.map { media ->
             mediaDownloadKey(media, effectiveMode) to applySaveModeToMedia(media, effectiveMode)
         }.distinctBy { it.first }
@@ -353,7 +365,7 @@ fun VideoResultSection(
                         onSelectMode = { nextMode ->
                             if (nextMode != saveMode && saveModeAvailability.isEnabled(nextMode)) {
                                 saveMode = nextMode
-                                downloadState = downloadState.copy(batchAddedCount = null)
+                                downloadState = downloadState.onSaveModeChanged()
                             }
                         }
                     )
@@ -419,6 +431,7 @@ fun VideoResultSection(
                             result = result,
                             medias = downloadableMedias,
                             saveMode = if (showSaveModeSelector) saveMode else MediaSaveMode.LIVE_PHOTO,
+                            showSaveModeSelector = showSaveModeSelector,
                             backgroundMusic = backgroundMusic,
                             musicQueued = backgroundMusic?.let {
                                 downloadState.isQueued(backgroundMusicDownloadKey(it.url))
@@ -1217,6 +1230,7 @@ private fun VideoAndMixedContent(
     result: VideoParseResult,
     medias: List<VideoMedia>,
     saveMode: MediaSaveMode,
+    showSaveModeSelector: Boolean,
     backgroundMusic: VideoBackgroundMusic?,
     musicQueued: Boolean,
     showBodyBlock: Boolean,
@@ -1250,16 +1264,25 @@ private fun VideoAndMixedContent(
         }
 
         itemsIndexed(medias) { index, media ->
+            val downloadAllowed = isMediaAllowedInSaveMode(media, saveMode, showSaveModeSelector)
             VideoMediaCard(
                 index = index,
                 count = medias.size,
                 media = media,
                 saveMode = saveMode,
+                downloadEnabled = downloadAllowed,
                 mediaQueued = downloadState.isQueued(mediaDownloadKey(media, saveMode)),
                 audioQueued = downloadState.isQueued(audioDownloadKey(media)),
                 onDownload = { onDownloadMedia(media) },
                 onDownloadAudio = { onDownloadAudio(media) },
-                onPreview = { openMediaPreview(result, listOf(media), media, onDownloadMedia) }
+                onPreview = {
+                    openMediaPreview(
+                        result = result,
+                        group = listOf(media),
+                        clicked = media,
+                        onDownloadMedia = if (downloadAllowed) onDownloadMedia else null
+                    )
+                }
             )
         }
 
@@ -1311,6 +1334,7 @@ private fun VideoMediaCard(
     count: Int,
     media: VideoMedia,
     saveMode: MediaSaveMode,
+    downloadEnabled: Boolean,
     mediaQueued: Boolean,
     audioQueued: Boolean,
     onDownload: () -> Unit,
@@ -1400,6 +1424,7 @@ private fun VideoMediaCard(
                     if (mediaQueued) {
                         FilledTonalButton(
                             onClick = onDownload,
+                            enabled = downloadEnabled,
                             modifier = Modifier
                                 .weight(1f)
                                 .height(46.dp)
@@ -1415,6 +1440,7 @@ private fun VideoMediaCard(
                     } else {
                         Button(
                             onClick = onDownload,
+                            enabled = downloadEnabled,
                             modifier = Modifier
                                 .weight(1f)
                                 .height(46.dp)
@@ -1456,6 +1482,7 @@ private fun VideoMediaCard(
                 if (mediaQueued) {
                     FilledTonalButton(
                         onClick = onDownload,
+                        enabled = downloadEnabled,
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(44.dp)
@@ -1471,6 +1498,7 @@ private fun VideoMediaCard(
                 } else {
                     Button(
                         onClick = onDownload,
+                        enabled = downloadEnabled,
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(44.dp)
@@ -1519,7 +1547,7 @@ private fun openMediaPreview(
     result: VideoParseResult,
     group: List<VideoMedia>,
     clicked: VideoMedia,
-    onDownloadMedia: (VideoMedia) -> Unit
+    onDownloadMedia: ((VideoMedia) -> Unit)?
 ) {
     val source = group.filter { it.url.isNotBlank() }
     if (source.isEmpty()) return
@@ -1528,7 +1556,9 @@ private fun openMediaPreview(
         items = source.map { it.toPreviewMedia(result.title) },
         startIndex = if (startIndex >= 0) startIndex else 0,
         title = result.title.ifBlank { clicked.fileName },
-        onDownload = { index -> source.getOrNull(index)?.let(onDownloadMedia) }
+        onDownload = onDownloadMedia?.let { download ->
+            { index -> source.getOrNull(index)?.let(download) }
+        }
     )
 }
 

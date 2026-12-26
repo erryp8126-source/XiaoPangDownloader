@@ -31,7 +31,14 @@ import com.yunx.app.data.network.video.VideoParseResult
 import com.yunx.app.data.network.video.VideoParsers
 import com.yunx.app.data.network.video.VideoPlatform
 import com.yunx.app.util.AppStrings
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import okhttp3.OkHttpClient
+import java.util.Locale
 
 /**
  * 视频链接解析仓库：把「识别链接 → 展开短链 → 按平台取 Cookie → 交给解析器」串成一步。
@@ -114,32 +121,108 @@ class VideoParseRepository internal constructor(
     )
 
     /**
-     * 统一 `audio/` 类型防护（覆盖全部解析器）并按需探测背景音乐的 `Content-Type`：
-     * - 任何扩展名为 mp3/m4a/aac 或响应 `Content-Type` 以 `audio/` 开头的 URL 一律不得生成 `VIDEO` 项；
-     * - 背景音乐若 URL 本身未显式携带音频扩展名，则轻量探测响应头以便准确保存为 `.mp3` 或 `.m4a`。
+     * 统一 `audio/` 类型防护（覆盖全部解析器、视频项与无扩展名动图 `motionUrl`）并按需探测背景音乐的 `Content-Type`：
+     * - 同一次解析内对相同 `(url, headers)` 仅探测一次并复用结果；
+     * - 探测受有界并发（最多 [MAX_PROBE_CONCURRENCY] 路）与单次短超时约束，取消可立即传播，失败不阻塞正常视频。
      */
-    private suspend fun guardAudioAndResolveMusicMime(result: VideoParseResult): VideoParseResult {
-        val probedVideoTypes = LinkedHashMap<String, String>()
-        for (media in result.medias) {
-            if (media.kind != VideoMediaKind.VIDEO || media.url.isBlank() || media.isHls) continue
-            if (AudioMediaGuard.isAudioExtension(media.url)) continue
-            if (media.url !in probedVideoTypes) {
-                val ct = VideoHttp.probeContentType(media.url, media.headers, clientProvider)
-                if (!ct.isNullOrBlank()) {
-                    probedVideoTypes[media.url] = ct
+    private suspend fun guardAudioAndResolveMusicMime(result: VideoParseResult): VideoParseResult =
+        guardAudioAndResolveMusicMime(result) { url, headers ->
+            VideoHttp.probeContentType(url, headers, clientProvider)
+        }
+
+    internal companion object {
+        internal const val MAX_PROBE_CONCURRENCY = 3
+
+        private data class ProbeKey(
+            val url: String,
+            val headers: List<Pair<String, String>>
+        )
+
+        private fun probeKeyOf(url: String, headers: Map<String, String>): ProbeKey = ProbeKey(
+            url = url.trim(),
+            headers = headers.entries
+                .map { (k, v) -> k.trim().lowercase(Locale.ROOT) to v.trim() }
+                .sortedWith(compareBy<Pair<String, String>>({ it.first }, { it.second }))
+        )
+
+        internal suspend fun guardAudioAndResolveMusicMime(
+            result: VideoParseResult,
+            maxConcurrency: Int = MAX_PROBE_CONCURRENCY,
+            probe: suspend (url: String, headers: Map<String, String>) -> String?
+        ): VideoParseResult {
+            val targets = LinkedHashMap<ProbeKey, Pair<String, Map<String, String>>>()
+
+            for (media in result.medias) {
+                when (media.kind) {
+                    VideoMediaKind.VIDEO -> {
+                        if (media.url.isNotBlank() && !media.isHls && !AudioMediaGuard.isAudioExtension(media.url)) {
+                            val key = probeKeyOf(media.url, media.headers)
+                            targets.putIfAbsent(key, media.url to media.headers)
+                        }
+                    }
+                    VideoMediaKind.IMAGE -> {
+                        if (media.motionUrl.isNotBlank() && !AudioMediaGuard.isAudioExtension(media.motionUrl)) {
+                            val key = probeKeyOf(media.motionUrl, media.headers)
+                            targets.putIfAbsent(key, media.motionUrl to media.headers)
+                        }
+                    }
+                    VideoMediaKind.AUDIO -> Unit
                 }
             }
-        }
-        val sanitized = AudioMediaGuard.sanitizeParseResult(result) { media -> probedVideoTypes[media.url] }
-        val music = sanitized.music ?: return sanitized
-        if (music.url.isBlank() || music.mimeType.isNotBlank() || AudioMediaGuard.isAudioExtension(music.url)) {
-            return sanitized
-        }
-        val probedMusicCt = VideoHttp.probeContentType(music.url, music.headers, clientProvider).orEmpty()
-        return if (probedMusicCt.isNotBlank()) {
-            sanitized.copy(music = music.copy(mimeType = probedMusicCt))
-        } else {
-            sanitized
+
+            val music = result.music
+            if (music != null &&
+                music.url.isNotBlank() &&
+                music.mimeType.isBlank() &&
+                !AudioMediaGuard.isAudioExtension(music.url)
+            ) {
+                val key = probeKeyOf(music.url, music.headers)
+                targets.putIfAbsent(key, music.url to music.headers)
+            }
+
+            val probedTypes: Map<ProbeKey, String> = if (targets.isEmpty()) {
+                emptyMap()
+            } else {
+                val semaphore = Semaphore(maxConcurrency.coerceAtLeast(1))
+                coroutineScope {
+                    targets.entries.map { (key, target) ->
+                        async {
+                            semaphore.withPermit {
+                                val ct = try {
+                                    probe(target.first, target.second)
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (_: Exception) {
+                                    null
+                                }
+                                if (!ct.isNullOrBlank()) key to ct else null
+                            }
+                        }
+                    }.awaitAll().filterNotNull().toMap()
+                }
+            }
+
+            val sanitized = AudioMediaGuard.sanitizeParseResult(
+                result = result,
+                contentTypeProvider = { media -> probedTypes[probeKeyOf(media.url, media.headers)] },
+                motionContentTypeProvider = { media ->
+                    if (media.motionUrl.isBlank()) null else probedTypes[probeKeyOf(media.motionUrl, media.headers)]
+                }
+            )
+
+            val sanitizedMusic = sanitized.music ?: return sanitized
+            if (sanitizedMusic.url.isBlank() ||
+                sanitizedMusic.mimeType.isNotBlank() ||
+                AudioMediaGuard.isAudioExtension(sanitizedMusic.url)
+            ) {
+                return sanitized
+            }
+            val probedMusicCt = probedTypes[probeKeyOf(sanitizedMusic.url, sanitizedMusic.headers)].orEmpty()
+            return if (probedMusicCt.isNotBlank()) {
+                sanitized.copy(music = sanitizedMusic.copy(mimeType = probedMusicCt))
+            } else {
+                sanitized
+            }
         }
     }
 }

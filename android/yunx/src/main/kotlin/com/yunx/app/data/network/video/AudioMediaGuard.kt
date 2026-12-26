@@ -20,18 +20,55 @@
 
 package com.yunx.app.data.network.video
 
+import com.yunx.app.data.download.DownloadPlatform
+import java.io.File
+import java.io.RandomAccessFile
 import java.util.Locale
+
+enum class AudioPayloadRejectReason {
+    EMPTY,
+    HTML_OR_XML,
+    JSON,
+    PLAIN_TEXT,
+    IMAGE,
+    VIDEO,
+    UNSUPPORTED_OR_INVALID
+}
+
+data class AudioPayloadValidationResult(
+    val isValid: Boolean,
+    val detectedExtension: String? = null,
+    val rejectReason: AudioPayloadRejectReason? = null
+)
+
+sealed interface DownloadedMediaGuardDecision {
+    /** 允许保存，[resolvedFileName] 为按真实内容修正后的最终相对文件名。 */
+    data class Allow(val resolvedFileName: String) : DownloadedMediaGuardDecision
+
+    /** 仅针对视频平台音频任务在真实内容不合格时拒绝落盘，不污染网盘/普通文件。 */
+    data class Reject(val reason: AudioPayloadRejectReason) : DownloadedMediaGuardDecision
+}
 
 /**
  * 音频类型防护（纯 Kotlin，不依赖 Android/OkHttp）：
  *
  * 1. 任何解析器拿到的 URL，若响应 `Content-Type` 以 `audio/` 开头，或 URL 路径扩展名是
  *    `.mp3` / `.m4a` / `.aac`，一律不得当作视频处理，不得进入视频下载路径，也不得以 `.mp4` 命名保存。
- * 2. 背景音乐 / 音频文件按 `Content-Type` 或 URL 扩展名决定保存后缀，收敛为 `mp3` 或 `m4a`。
+ * 2. 背景音乐 / 音频文件落盘前按真实字节容器校验并决定最终扩展名，拒绝 HTTP 200 HTML/JSON/纯文本/图片/视频，
+ *    同时绝不将其他容器仅靠改后缀冒充 `.mp3`/`.m4a`。
  */
 object AudioMediaGuard {
 
     private val AUDIO_EXTENSIONS = setOf("mp3", "m4a", "aac")
+    private val AUDIO_FILE_EXTENSIONS = setOf("mp3", "m4a", "aac", "ogg", "flac", "wav", "mka")
+    private val REPLACEABLE_MEDIA_EXTENSIONS = setOf(
+        "mp4", "mov", "flv", "mkv", "webm", "m4v", "ts",
+        "mp3", "m4a", "aac", "ogg", "flac", "wav", "mka"
+    )
+
+    private const val HEAD_SCAN_BYTES = 65_536
+    private const val TAIL_SCAN_BYTES = 262_144
+    private const val PURE_AUDIO_MP4_GENERIC_MAX_SIZE = 30L * 1024L * 1024L
 
     /** 提取 URL 路径末段的文件扩展名（小写、不含点；无扩展名返回空串）。 */
     fun extractUrlExtension(url: String): String {
@@ -59,6 +96,14 @@ object AudioMediaGuard {
     fun isAudioResource(url: String, contentType: String? = null): Boolean =
         isAudioContentType(contentType) || isAudioExtension(url)
 
+    /** 文件名是否以音频扩展名结尾（保留目录前缀，只看末段文件名）。 */
+    fun isAudioFileName(fileName: String): Boolean {
+        val leaf = fileName.trim().substringAfterLast('/').substringAfterLast('\\')
+        val dot = leaf.lastIndexOf('.')
+        if (dot <= 0 || dot == leaf.lastIndex) return false
+        return leaf.substring(dot + 1).lowercase(Locale.ROOT) in AUDIO_FILE_EXTENSIONS
+    }
+
     /**
      * 判断音频保存扩展名（返回 `"mp3"` 或 `"m4a"`，绝不返回 `"mp4"`）：
      * 1. 优先依据 `Content-Type`（`audio/mpeg` / `audio/mp3` → `mp3`；`audio/mp4` / `audio/m4a` / `audio/x-m4a` / `audio/aac` → `m4a`）；
@@ -82,31 +127,56 @@ object AudioMediaGuard {
         }
     }
 
-    /** 若音频文件名误带 `.mp4` 等视频后缀，强制改写为 `.mp3` 或 `.m4a`。 */
+    /** 若音频文件名误带 `.mp4` 等视频后缀，强制改写为 `.mp3` 或 `.m4a`（保留相对目录前缀）。 */
     fun ensureAudioFileName(fileName: String, url: String, contentType: String? = null): String {
         val ext = resolveAudioExtension(url, contentType)
-        val trimmed = fileName.trim().ifEmpty { "audio" }
-        val dot = trimmed.lastIndexOf('.')
-        val stem = if (dot > 0) {
-            val currentExt = trimmed.substring(dot + 1).lowercase(Locale.ROOT)
-            if (currentExt in setOf("mp4", "mov", "flv", "mkv", "webm", "m4v", "ts", "mp3", "m4a", "aac")) {
-                trimmed.substring(0, dot)
-            } else {
-                trimmed
-            }
-        } else {
-            trimmed
-        }
-        return "$stem.$ext"
+        return applyDetectedAudioExtension(fileName, ext)
     }
 
     /**
-     * 对任意解析结果执行 `audio/` 防护：
-     * - 丢弃所有被识别为音频的 [VideoMediaKind.VIDEO] 项（不生成视频项、不进入视频下载路径）；
-     * - 清除 [VideoMediaKind.IMAGE] 上误指向音频的 `motionUrl`。
+     * 用校验出的实际容器扩展名改写文件名（保留相对目录前缀，例如 `专辑/bgm.mp3` → `专辑/bgm.m4a`）。
+     */
+    fun applyDetectedAudioExtension(fileName: String, detectedExtension: String): String {
+        val cleanExt = detectedExtension.trim().trimStart('.').lowercase(Locale.ROOT)
+        if (cleanExt.isEmpty()) return fileName
+        val trimmed = fileName.trim().ifEmpty { "audio" }
+        val slash = maxOf(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'))
+        val dirPrefix = if (slash >= 0) trimmed.substring(0, slash + 1) else ""
+        val leaf = if (slash >= 0) trimmed.substring(slash + 1).ifEmpty { "audio" } else trimmed
+        val dot = leaf.lastIndexOf('.')
+        val stem = if (dot > 0) {
+            val currentExt = leaf.substring(dot + 1).lowercase(Locale.ROOT)
+            if (currentExt in REPLACEABLE_MEDIA_EXTENSIONS) {
+                leaf.substring(0, dot)
+            } else {
+                leaf
+            }
+        } else {
+            leaf
+        }
+        return "$dirPrefix$stem.$cleanExt"
+    }
+
+    /**
+     * 对任意解析结果执行 `audio/` 防护（保持原有单回调源兼容：尾随 lambda 明确绑定到 [contentTypeProvider]）。
      */
     fun sanitizeParseResult(
         result: VideoParseResult,
+        contentTypeProvider: (VideoMedia) -> String? = { null }
+    ): VideoParseResult = sanitizeParseResult(
+        result = result,
+        motionContentTypeProvider = { null },
+        contentTypeProvider = contentTypeProvider
+    )
+
+    /**
+     * 对任意解析结果执行 `audio/` 防护（同时支持探测无扩展名 `IMAGE.motionUrl` 的响应类型）：
+     * - 丢弃所有被识别为音频的 [VideoMediaKind.VIDEO] 项（不生成视频项、不进入视频下载路径）；
+     * - 清除 [VideoMediaKind.IMAGE] 上误指向音频的 `motionUrl`（含扩展名与响应头 `audio/`）。
+     */
+    fun sanitizeParseResult(
+        result: VideoParseResult,
+        motionContentTypeProvider: (VideoMedia) -> String?,
         contentTypeProvider: (VideoMedia) -> String? = { null }
     ): VideoParseResult {
         val cleaned = result.medias.mapNotNull { media ->
@@ -116,7 +186,8 @@ object AudioMediaGuard {
                     if (isAudioResource(media.url, ct)) null else media
                 }
                 VideoMediaKind.IMAGE -> {
-                    if (media.motionUrl.isNotBlank() && isAudioExtension(media.motionUrl)) {
+                    val motionCt = if (media.motionUrl.isNotBlank()) motionContentTypeProvider(media) else null
+                    if (media.motionUrl.isNotBlank() && isAudioResource(media.motionUrl, motionCt)) {
                         media.copy(motionUrl = "", quality = "")
                     } else {
                         media
@@ -135,6 +206,268 @@ object AudioMediaGuard {
         return if (cleaned == result.medias) result else result.copy(medias = cleaned)
     }
 
+    /**
+     * 动态照片动图轨道选择与校验：
+     * 1. 先核验原始 [motionFile] 自身确实具备可读真实视频轨及样本（否则即使纯音频 M4A 也会被 remux 成无画面 MP4）；
+     * 2. 再尝试 [remuxToMp4] 换封装（兼容微博 `.mov` 等），仅当换封装产物同样具备可读视频轨及样本时采用；
+     * 3. 换封装失败时若原始文件已通过真实视频轨校验（例如正常 `.mp4`），允许退回 [motionFile]；
+     * 4. 原文件本身无有效视频轨及样本时直接返回 null，绝不合成动态照片。
+     */
+    fun selectValidatedMotionVideoFile(
+        motionFile: File,
+        remuxedFile: File,
+        remuxToMp4: (File, File) -> Boolean,
+        hasVideoTrack: (File) -> Boolean
+    ): File? {
+        if (!motionFile.exists() || motionFile.length() <= 0L) return null
+        if (!hasVideoTrack(motionFile)) return null
+        if (remuxToMp4(motionFile, remuxedFile) &&
+            remuxedFile.exists() &&
+            remuxedFile.length() > 0L &&
+            hasVideoTrack(remuxedFile)
+        ) {
+            return remuxedFile
+        }
+        return motionFile
+    }
+
+    /**
+     * 下载落盘前按来源 [platform] 决定是否执行音频真实内容校验与真实类型改名：
+     * - 非 [DownloadPlatform.VIDEO] 来源（所有网盘、普通手动链接、GitHub、磁力）：直接放行，绝不误伤网盘 `.mp3` 或删除分片；
+     * - [DownloadPlatform.VIDEO] 音频任务：校验真实字节容器，不合格则拒绝保存；合格则按真实容器类型修正最终扩展名；
+     * - [DownloadPlatform.VIDEO] 普通 `.mp4` 视频任务（解析探测缺失/失败时的兜底）：若实际收到纯音频字节，修正为真实音频后缀，绝不把纯音频存成 `.mp4`。
+     */
+    fun evaluateDownloadedMedia(
+        platform: String,
+        fileName: String,
+        url: String,
+        isSpecialPostProcess: Boolean,
+        chunkFiles: List<File>
+    ): DownloadedMediaGuardDecision {
+        if (platform != DownloadPlatform.VIDEO || isSpecialPostProcess) {
+            return DownloadedMediaGuardDecision.Allow(fileName)
+        }
+        if (isAudioFileName(fileName) || isAudioExtension(url)) {
+            val validation = validateAudioChunks(chunkFiles, contentType = null, url = url)
+            if (!validation.isValid) {
+                return DownloadedMediaGuardDecision.Reject(
+                    validation.rejectReason ?: AudioPayloadRejectReason.UNSUPPORTED_OR_INVALID
+                )
+            }
+            val resolvedName = validation.detectedExtension
+                ?.takeIf { it.isNotBlank() }
+                ?.let { applyDetectedAudioExtension(fileName, it) }
+                ?: fileName
+            return DownloadedMediaGuardDecision.Allow(resolvedName)
+        }
+        if (fileName.endsWith(".mp4", ignoreCase = true)) {
+            val detectedAudioExt = detectPureAudioFromChunks(chunkFiles)
+            if (!detectedAudioExt.isNullOrBlank()) {
+                return DownloadedMediaGuardDecision.Allow(
+                    applyDetectedAudioExtension(fileName, detectedAudioExt)
+                )
+            }
+        }
+        return DownloadedMediaGuardDecision.Allow(fileName)
+    }
+
+    /** 是否应将此入队任务保留给内置下载器执行本地音频校验（仅限 VIDEO 平台音频任务，不影响网盘/磁力/普通视频）。 */
+    fun requiresBuiltInAudioValidation(
+        platform: String,
+        fileName: String,
+        url: String,
+        isSpecialPostProcess: Boolean
+    ): Boolean = platform == DownloadPlatform.VIDEO &&
+        !isSpecialPostProcess &&
+        (isAudioFileName(fileName) || isAudioExtension(url))
+
+    fun validateAudioContentTypeHeader(contentType: String?): AudioPayloadValidationResult {
+        val mediaType = normalizeMediaType(contentType)
+        if (mediaType.isEmpty()) return AudioPayloadValidationResult(isValid = true)
+        if (mediaType in setOf("application/json", "application/ld+json")) {
+            return AudioPayloadValidationResult(false, rejectReason = AudioPayloadRejectReason.JSON)
+        }
+        if (mediaType.startsWith("text/html") ||
+            mediaType in setOf("application/xml", "application/xhtml+xml")
+        ) {
+            return AudioPayloadValidationResult(false, rejectReason = AudioPayloadRejectReason.HTML_OR_XML)
+        }
+        if (mediaType.startsWith("text/") ||
+            mediaType in setOf("application/javascript", "application/x-javascript")
+        ) {
+            return AudioPayloadValidationResult(false, rejectReason = AudioPayloadRejectReason.PLAIN_TEXT)
+        }
+        if (mediaType.startsWith("image/")) {
+            return AudioPayloadValidationResult(false, rejectReason = AudioPayloadRejectReason.IMAGE)
+        }
+        if (mediaType.startsWith("video/")) {
+            return AudioPayloadValidationResult(false, rejectReason = AudioPayloadRejectReason.VIDEO)
+        }
+        return AudioPayloadValidationResult(isValid = true)
+    }
+
+    /**
+     * 基于真实字节头（及可选文件尾）与 Content-Type 校验音频内容，并返回真实容器扩展名：
+     * - 明确拒绝 HTTP 200 HTML/XML、JSON、纯文本、图片、视频容器；
+     * - 真实返回检测到的容器后缀（`mp3` / `m4a` / `aac` / `ogg` / `flac` / `wav` / `webm` / `mka`），
+     *   绝不把 Ogg/FLAC/WAV/WebM 等其他容器伪装改名为 `mp3`/`m4a`。
+     */
+    fun validateAudioPayload(
+        headerBytes: ByteArray,
+        contentType: String? = null,
+        url: String = "",
+        tailBytes: ByteArray = ByteArray(0)
+    ): AudioPayloadValidationResult {
+        if (headerBytes.isEmpty()) {
+            return AudioPayloadValidationResult(false, rejectReason = AudioPayloadRejectReason.EMPTY)
+        }
+        val ctCheck = validateAudioContentTypeHeader(contentType)
+        if (!ctCheck.isValid) return ctCheck
+
+        if (looksLikeHtmlOrXml(headerBytes)) {
+            return AudioPayloadValidationResult(false, rejectReason = AudioPayloadRejectReason.HTML_OR_XML)
+        }
+        if (looksLikeJson(headerBytes)) {
+            return AudioPayloadValidationResult(false, rejectReason = AudioPayloadRejectReason.JSON)
+        }
+        if (looksLikeImage(headerBytes)) {
+            return AudioPayloadValidationResult(false, rejectReason = AudioPayloadRejectReason.IMAGE)
+        }
+        if (looksLikeObviousVideoContainer(headerBytes)) {
+            return AudioPayloadValidationResult(false, rejectReason = AudioPayloadRejectReason.VIDEO)
+        }
+
+        // ID3 MP3
+        if (headerBytes.size >= 3 && headerBytes[0] == 'I'.code.toByte() &&
+            headerBytes[1] == 'D'.code.toByte() && headerBytes[2] == '3'.code.toByte()
+        ) {
+            return AudioPayloadValidationResult(true, "mp3")
+        }
+
+        // Ogg（真实返回 ogg，不冒充 mp3/m4a）
+        if (headerBytes.size >= 4 && matchesFourCc(headerBytes, 0, "OggS")) {
+            if (containsAscii(headerBytes, "theora") || containsAscii(headerBytes, "VP80")) {
+                return AudioPayloadValidationResult(false, rejectReason = AudioPayloadRejectReason.VIDEO)
+            }
+            return AudioPayloadValidationResult(true, "ogg")
+        }
+
+        // FLAC（真实返回 flac）
+        if (headerBytes.size >= 4 && matchesFourCc(headerBytes, 0, "fLaC")) {
+            return AudioPayloadValidationResult(true, "flac")
+        }
+
+        // WAV（真实返回 wav）
+        if (headerBytes.size >= 12 &&
+            matchesFourCc(headerBytes, 0, "RIFF") &&
+            matchesFourCc(headerBytes, 8, "WAVE")
+        ) {
+            return AudioPayloadValidationResult(true, "wav")
+        }
+
+        // ISO BMFF (M4A / 通用 isom/mp42/dash 音频容器)
+        if (isIsoBmff(headerBytes)) {
+            if (hasIsoBmffVideoIndicators(headerBytes, tailBytes)) {
+                return AudioPayloadValidationResult(false, rejectReason = AudioPayloadRejectReason.VIDEO)
+            }
+            if (hasIsoBmffAudioBrand(headerBytes) ||
+                hasIsoBmffAudioTrackMarker(headerBytes, tailBytes) ||
+                isAudioContentType(contentType)
+            ) {
+                return AudioPayloadValidationResult(true, "m4a")
+            }
+            return AudioPayloadValidationResult(false, rejectReason = AudioPayloadRejectReason.UNSUPPORTED_OR_INVALID)
+        }
+
+        // ADTS AAC 裸流（真实返回 aac，不冒充 mp3/m4a）
+        if (isAdtsAacFrame(headerBytes)) {
+            return AudioPayloadValidationResult(true, "aac")
+        }
+
+        // 无 ID3 头的 MP3 帧同步（支持开头少量零字节填充）
+        if (isMp3Stream(headerBytes)) {
+            return AudioPayloadValidationResult(true, "mp3")
+        }
+
+        // EBML (WebM/MKV 音频流：真实返回 webm / mka，不冒充 mp3/m4a)
+        if (isEbml(headerBytes)) {
+            if (containsEbmlVideoCodec(headerBytes) || containsEbmlVideoCodec(tailBytes)) {
+                return AudioPayloadValidationResult(false, rejectReason = AudioPayloadRejectReason.VIDEO)
+            }
+            if (containsEbmlAudioCodec(headerBytes) || containsEbmlAudioCodec(tailBytes)) {
+                val ext = if (containsAscii(headerBytes, "webm")) "webm" else "mka"
+                return AudioPayloadValidationResult(true, ext)
+            }
+            return AudioPayloadValidationResult(false, rejectReason = AudioPayloadRejectReason.UNSUPPORTED_OR_INVALID)
+        }
+
+        if (looksLikePlainText(headerBytes)) {
+            return AudioPayloadValidationResult(false, rejectReason = AudioPayloadRejectReason.PLAIN_TEXT)
+        }
+
+        if (isAudioContentType(contentType)) {
+            return AudioPayloadValidationResult(true, resolveAudioExtension(url, contentType))
+        }
+
+        return AudioPayloadValidationResult(false, rejectReason = AudioPayloadRejectReason.UNSUPPORTED_OR_INVALID)
+    }
+
+    fun validateAudioFile(
+        file: File,
+        contentType: String? = null,
+        url: String = ""
+    ): AudioPayloadValidationResult {
+        if (!file.exists() || file.length() <= 0L) {
+            return AudioPayloadValidationResult(false, rejectReason = AudioPayloadRejectReason.EMPTY)
+        }
+        return validateAudioChunks(listOf(file), contentType, url)
+    }
+
+    fun validateAudioChunks(
+        chunkFiles: List<File>,
+        contentType: String? = null,
+        url: String = ""
+    ): AudioPayloadValidationResult {
+        val validFiles = chunkFiles.filter { it.exists() && it.length() > 0L }
+        if (validFiles.isEmpty()) {
+            return AudioPayloadValidationResult(false, rejectReason = AudioPayloadRejectReason.EMPTY)
+        }
+        val (head, tail) = readHeadAndTailAcrossFiles(validFiles, HEAD_SCAN_BYTES, TAIL_SCAN_BYTES)
+        return validateAudioPayload(head, contentType, url, tail)
+    }
+
+    /**
+     * 针对 `.mp4` 视频任务在解析探测缺失/失败时的严格兜底检测：
+     * 仅当文件确凿为纯音频（非 MP4 视频容器的纯音频，或含完整 moov / M4A 品牌且无任何视频轨标记的纯音频 MP4）时
+     * 返回真实音频扩展名；对真实 MP4 视频（包括超大文件与 moov 较大的视频）绝不误判。
+     */
+    fun detectPureAudioFromChunks(chunkFiles: List<File>): String? {
+        val validFiles = chunkFiles.filter { it.exists() && it.length() > 0L }
+        if (validFiles.isEmpty()) return null
+        val totalSize = validFiles.sumOf { it.length() }
+        val (head, tail) = readHeadAndTailAcrossFiles(validFiles, HEAD_SCAN_BYTES, TAIL_SCAN_BYTES)
+        if (head.isEmpty()) return null
+
+        if (isIsoBmff(head)) {
+            if (hasIsoBmffVideoIndicators(head, tail)) return null
+            if (hasIsoBmffAudioBrand(head)) return "m4a"
+            val fullMoovVisible = containsAscii(head, "moov") || containsAscii(tail, "moov")
+            if (totalSize <= PURE_AUDIO_MP4_GENERIC_MAX_SIZE &&
+                fullMoovVisible &&
+                hasIsoBmffAudioTrackMarker(head, tail)
+            ) {
+                return "m4a"
+            }
+            return null
+        }
+
+        val validation = validateAudioPayload(head, contentType = null, url = "", tailBytes = tail)
+        return if (validation.isValid) validation.detectedExtension else null
+    }
+
+    fun detectPureAudioFromFile(file: File): String? =
+        if (file.exists() && file.length() > 0L) detectPureAudioFromChunks(listOf(file)) else null
+
     /** 归一化抖音等平台偶发的毫秒时长字段（> 36000 视为毫秒，转为秒）。 */
     fun normalizeDurationSeconds(rawDuration: Long): Int {
         if (rawDuration <= 0L) return 0
@@ -142,6 +475,261 @@ object AudioMediaGuard {
         return seconds.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
     }
 
+    private fun readHeadAndTailAcrossFiles(
+        files: List<File>,
+        maxHead: Int,
+        maxTail: Int
+    ): Pair<ByteArray, ByteArray> {
+        val totalSize = files.sumOf { it.length() }
+        if (totalSize <= 0L) return ByteArray(0) to ByteArray(0)
+
+        val headLen = minOf(totalSize, maxHead.toLong()).toInt()
+        val head = ByteArray(headLen)
+        var headPos = 0
+        for (file in files) {
+            if (headPos >= headLen) break
+            file.inputStream().use { input ->
+                while (headPos < headLen) {
+                    val n = input.read(head, headPos, headLen - headPos)
+                    if (n <= 0) break
+                    headPos += n
+                }
+            }
+        }
+        val headSlice = if (headPos == headLen) head else head.copyOf(headPos)
+
+        if (totalSize <= headSlice.size.toLong()) {
+            return headSlice to ByteArray(0)
+        }
+
+        val tailLen = minOf(totalSize - headSlice.size.toLong(), maxTail.toLong()).toInt()
+        val tail = ByteArray(tailLen)
+        var remaining = tailLen
+        for (idx in files.lastIndex downTo 0) {
+            if (remaining <= 0) break
+            val file = files[idx]
+            val fLen = file.length()
+            if (fLen <= 0L) continue
+            val toRead = minOf(fLen, remaining.toLong()).toInt()
+            val destOffset = remaining - toRead
+            RandomAccessFile(file, "r").use { raf ->
+                raf.seek(fLen - toRead)
+                raf.readFully(tail, destOffset, toRead)
+            }
+            remaining -= toRead
+        }
+        val tailSlice = if (remaining == 0) tail else tail.copyOfRange(remaining, tailLen)
+        return headSlice to tailSlice
+    }
+
     private fun normalizeMediaType(contentType: String?): String =
         contentType?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT).orEmpty()
+
+    private fun trimLeadingBomAndWhitespaceOffset(data: ByteArray): Int {
+        var i = 0
+        if (data.size >= 3 &&
+            (data[0].toInt() and 0xFF) == 0xEF &&
+            (data[1].toInt() and 0xFF) == 0xBB &&
+            (data[2].toInt() and 0xFF) == 0xBF
+        ) {
+            i = 3
+        }
+        while (i < data.size) {
+            val b = data[i].toInt() and 0xFF
+            if (b == ' '.code || b == '\t'.code || b == '\r'.code || b == '\n'.code) i++ else break
+        }
+        return i
+    }
+
+    private fun startsWithAsciiIgnoreCase(data: ByteArray, offset: Int, prefix: String): Boolean {
+        if (offset + prefix.length > data.size) return false
+        for (i in prefix.indices) {
+            var b = data[offset + i].toInt() and 0xFF
+            if (b in 'A'.code..'Z'.code) b += 32
+            var p = prefix[i].code
+            if (p in 'A'.code..'Z'.code) p += 32
+            if (b != p) return false
+        }
+        return true
+    }
+
+    private fun looksLikeHtmlOrXml(data: ByteArray): Boolean {
+        val off = trimLeadingBomAndWhitespaceOffset(data)
+        return startsWithAsciiIgnoreCase(data, off, "<!doctype") ||
+            startsWithAsciiIgnoreCase(data, off, "<html") ||
+            startsWithAsciiIgnoreCase(data, off, "<head") ||
+            startsWithAsciiIgnoreCase(data, off, "<body") ||
+            startsWithAsciiIgnoreCase(data, off, "<script") ||
+            startsWithAsciiIgnoreCase(data, off, "<?xml") ||
+            startsWithAsciiIgnoreCase(data, off, "<svg") ||
+            startsWithAsciiIgnoreCase(data, off, "<meta") ||
+            startsWithAsciiIgnoreCase(data, off, "<error")
+    }
+
+    private fun looksLikeJson(data: ByteArray): Boolean {
+        val off = trimLeadingBomAndWhitespaceOffset(data)
+        if (off + 2 > data.size) return false
+        val first = data[off].toInt() and 0xFF
+        if (first != '{'.code && first != '['.code) return false
+        val limit = minOf(data.size, off + 256)
+        for (i in off until limit) {
+            val b = data[i].toInt() and 0xFF
+            if (b < 0x20 && b != '\r'.code && b != '\n'.code && b != '\t'.code) return false
+        }
+        return true
+    }
+
+    private fun looksLikePlainText(data: ByteArray): Boolean {
+        if (data.size < 16) return false
+        val limit = minOf(data.size, 256)
+        var printable = 0
+        for (i in 0 until limit) {
+            val b = data[i].toInt() and 0xFF
+            if ((b in 0x20..0x7E) || b == '\r'.code || b == '\n'.code || b == '\t'.code) printable++
+        }
+        return printable * 100 >= limit * 95
+    }
+
+    private fun looksLikeImage(data: ByteArray): Boolean {
+        if (data.size >= 3 && (data[0].toInt() and 0xFF) == 0xFF &&
+            (data[1].toInt() and 0xFF) == 0xD8 && (data[2].toInt() and 0xFF) == 0xFF
+        ) return true
+        if (data.size >= 8 && (data[0].toInt() and 0xFF) == 0x89 &&
+            data[1] == 'P'.code.toByte() && data[2] == 'N'.code.toByte() && data[3] == 'G'.code.toByte()
+        ) return true
+        if (data.size >= 6 && matchesFourCc(data, 0, "GIF8")) return true
+        if (data.size >= 12 && matchesFourCc(data, 0, "RIFF") && matchesFourCc(data, 8, "WEBP")) return true
+        return false
+    }
+
+    private fun looksLikeObviousVideoContainer(header: ByteArray): Boolean {
+        if (header.size >= 4 && header[0] == 'F'.code.toByte() &&
+            header[1] == 'L'.code.toByte() && header[2] == 'V'.code.toByte() && header[3] == 0x01.toByte()
+        ) return true
+        if (header.size >= 12 && matchesFourCc(header, 0, "RIFF") && matchesFourCc(header, 8, "AVI ")) return true
+        if (header.size >= 4 && (header[0].toInt() and 0xFF) == 0x30 &&
+            (header[1].toInt() and 0xFF) == 0x26 && (header[2].toInt() and 0xFF) == 0xB2 &&
+            (header[3].toInt() and 0xFF) == 0x75
+        ) return true
+        if (header.size >= 377 && (header[0].toInt() and 0xFF) == 0x47 &&
+            (header[188].toInt() and 0xFF) == 0x47 && (header[376].toInt() and 0xFF) == 0x47
+        ) return true
+        return false
+    }
+
+    private fun isIsoBmff(header: ByteArray): Boolean =
+        header.size >= 12 && matchesFourCc(header, 4, "ftyp")
+
+    private fun isEbml(header: ByteArray): Boolean =
+        header.size >= 4 && (header[0].toInt() and 0xFF) == 0x1A &&
+            (header[1].toInt() and 0xFF) == 0x45 &&
+            (header[2].toInt() and 0xFF) == 0xDF &&
+            (header[3].toInt() and 0xFF) == 0xA3
+
+    private fun isAdtsAacFrame(header: ByteArray): Boolean {
+        if (header.size < 7) return false
+        val b0 = header[0].toInt() and 0xFF
+        val b1 = header[1].toInt() and 0xFF
+        val b2 = header[2].toInt() and 0xFF
+        if (b0 != 0xFF || (b1 and 0xF6) != 0xF0) return false
+        val sampleFreqIdx = (b2 ushr 2) and 0x0F
+        return sampleFreqIdx != 0x0F
+    }
+
+    private fun isMp3Stream(header: ByteArray): Boolean {
+        if (isMp3FrameSyncAt(header, 0)) return true
+        // 兼容开头有少量 0x00 填充字节的合法 MP3
+        var off = 0
+        val maxZeroScan = minOf(header.size - 4, 1024)
+        while (off < maxZeroScan && header[off] == 0.toByte()) off++
+        return off > 0 && isMp3FrameSyncAt(header, off)
+    }
+
+    private fun isMp3FrameSyncAt(header: ByteArray, offset: Int): Boolean {
+        if (offset + 4 > header.size) return false
+        val b0 = header[offset].toInt() and 0xFF
+        val b1 = header[offset + 1].toInt() and 0xFF
+        val b2 = header[offset + 2].toInt() and 0xFF
+        if (b0 != 0xFF || (b1 and 0xE0) != 0xE0) return false
+        val versionBits = (b1 ushr 3) and 0x03
+        val layerBits = (b1 ushr 1) and 0x03
+        val bitrateIndex = (b2 ushr 4) and 0x0F
+        val sampleRateIndex = (b2 ushr 2) and 0x03
+        return versionBits != 0x01 && layerBits != 0x00 && bitrateIndex != 0x00 &&
+            bitrateIndex != 0x0F && sampleRateIndex != 0x03
+    }
+
+    private fun hasIsoBmffAudioBrand(header: ByteArray): Boolean {
+        if (header.size < 12) return false
+        if (matchesFourCc(header, 8, "M4A ") || matchesFourCc(header, 8, "M4B ") || matchesFourCc(header, 8, "F4A ")) {
+            return true
+        }
+        if (header.size < 16) return false
+        val boxSize = ((header[0].toInt() and 0xFF) shl 24) or
+            ((header[1].toInt() and 0xFF) shl 16) or
+            ((header[2].toInt() and 0xFF) shl 8) or
+            (header[3].toInt() and 0xFF)
+        val limit = minOf(header.size, if (boxSize in 17..256) boxSize else 64)
+        var off = 16
+        while (off + 4 <= limit) {
+            if (matchesFourCc(header, off, "M4A ") || matchesFourCc(header, off, "M4B ") || matchesFourCc(header, off, "F4A ")) {
+                return true
+            }
+            off += 4
+        }
+        return false
+    }
+
+    private fun hasIsoBmffAudioTrackMarker(header: ByteArray, tail: ByteArray): Boolean =
+        containsAscii(header, "soun") || containsAscii(tail, "soun") ||
+            containsAscii(header, "mp4a") || containsAscii(tail, "mp4a") ||
+            containsAscii(header, "Opus") || containsAscii(tail, "Opus") ||
+            containsAscii(header, "fLaC") || containsAscii(tail, "fLaC") ||
+            containsAscii(header, "alac") || containsAscii(tail, "alac")
+
+    private fun hasIsoBmffVideoIndicators(header: ByteArray, tail: ByteArray): Boolean {
+        if (header.size >= 12) {
+            if (matchesFourCc(header, 8, "qt  ") || matchesFourCc(header, 8, "M4V ") ||
+                matchesFourCc(header, 8, "avc1") || matchesFourCc(header, 8, "hev1") || matchesFourCc(header, 8, "hvc1")
+            ) {
+                return true
+            }
+        }
+        return containsAscii(header, "vide") || containsAscii(tail, "vide") ||
+            containsAscii(header, "avc1") || containsAscii(tail, "avc1") ||
+            containsAscii(header, "hvc1") || containsAscii(tail, "hvc1") ||
+            containsAscii(header, "hev1") || containsAscii(tail, "hev1") ||
+            containsAscii(header, "vp09") || containsAscii(tail, "vp09") ||
+            containsAscii(header, "av01") || containsAscii(tail, "av01") ||
+            containsAscii(header, "mp4v") || containsAscii(tail, "mp4v")
+    }
+
+    private fun containsEbmlVideoCodec(data: ByteArray): Boolean =
+        containsAscii(data, "V_VP8") || containsAscii(data, "V_VP9") ||
+            containsAscii(data, "V_AV1") || containsAscii(data, "V_MPEG4")
+
+    private fun containsEbmlAudioCodec(data: ByteArray): Boolean =
+        containsAscii(data, "A_OPUS") || containsAscii(data, "A_VORBIS") ||
+            containsAscii(data, "A_AAC") || containsAscii(data, "A_MPEG")
+
+    private fun matchesFourCc(data: ByteArray, offset: Int, fourCc: String): Boolean =
+        offset + 4 <= data.size &&
+            data[offset] == fourCc[0].code.toByte() &&
+            data[offset + 1] == fourCc[1].code.toByte() &&
+            data[offset + 2] == fourCc[2].code.toByte() &&
+            data[offset + 3] == fourCc[3].code.toByte()
+
+    private fun containsAscii(haystack: ByteArray, needle: String): Boolean {
+        if (needle.isEmpty() || haystack.size < needle.length) return false
+        val first = needle[0].code.toByte()
+        val maxStart = haystack.size - needle.length
+        outer@ for (i in 0..maxStart) {
+            if (haystack[i] != first) continue
+            for (j in 1 until needle.length) {
+                if (haystack[i + j] != needle[j].code.toByte()) continue@outer
+            }
+            return true
+        }
+        return false
+    }
 }

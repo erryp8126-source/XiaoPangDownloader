@@ -21,14 +21,23 @@ package com.yunx.app.data.network.video
 import com.yunx.app.R
 import com.yunx.app.data.network.HttpClients
 import com.yunx.app.util.AppStrings
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.FormBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody
 import okhttp3.Response
 import org.json.JSONObject
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 /**
  * 视频解析各平台共用的 HTTP 小工具。
@@ -210,43 +219,88 @@ object VideoHttp {
     /** 把 `\\"` 还原成 `"`（AcFun 的内嵌 JSON 会被转义一层，参考实现也是手工还原） */
     fun unescapeQuotes(text: String): String = text.replace("\\\"", "\"").replace("\\\\/", "/")
 
+    private const val DEFAULT_PROBE_TIMEOUT_MS = 3_500L
+
     /**
      * 轻量探测远端资源的 `Content-Type`（只读响应头，不下载正文）：
-     * 1. 先发 `HEAD`；
-     * 2. 若服务器不支持 HEAD（405/403/501 等）或未返回 `Content-Type`，回退一次 `GET + Range: bytes=0-0` 读头后立即关闭。
-     * 网络错误或超时返回 null（不阻塞主解析流程）。
+     * 1. 全程受短总超时 [timeoutMs] 约束（覆盖 HEAD + Range 回退），不会拖慢主解析；
+     * 2. 协程取消时立即取消底层 OkHttp Call，且绝不吞掉 [CancellationException]；
+     * 3. 网络错误或超时返回 null（不阻塞主解析流程）。
      */
     suspend fun probeContentType(
         url: String,
         headers: Map<String, String> = emptyMap(),
-        clientProvider: () -> OkHttpClient = { HttpClients.apiClient() }
-    ): String? = withContext(Dispatchers.IO) {
-        if (url.isBlank()) return@withContext null
-        val client = clientProvider()
-        val okHeaders = buildHeaders(headers)
-        runCatching {
-            val headReq = Request.Builder().url(url).headers(okHeaders).head().build()
-            client.newCall(headReq).execute().use { resp ->
-                if (resp.isSuccessful) {
-                    resp.header("Content-Type")?.takeIf { it.isNotBlank() }?.let { return@withContext it }
+        clientProvider: () -> OkHttpClient = { HttpClients.apiClient() },
+        timeoutMs: Long = DEFAULT_PROBE_TIMEOUT_MS
+    ): String? {
+        if (url.isBlank()) return null
+        val boundedTimeout = timeoutMs.coerceAtLeast(200L)
+        return withTimeoutOrNull(boundedTimeout) {
+            withContext(Dispatchers.IO) {
+                val baseClient = clientProvider()
+                val probeClient = baseClient.newBuilder()
+                    .connectTimeout(boundedTimeout, TimeUnit.MILLISECONDS)
+                    .readTimeout(boundedTimeout, TimeUnit.MILLISECONDS)
+                    .callTimeout(boundedTimeout, TimeUnit.MILLISECONDS)
+                    .build()
+                val okHeaders = buildHeaders(headers)
+
+                try {
+                    val headReq = Request.Builder().url(url).headers(okHeaders).head().build()
+                    executeProbeContentType(probeClient.newCall(headReq), allowPartial = false)
+                        ?.let { return@withContext it }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // HEAD failed; fall through to Range 0-0 within the remaining total timeout
                 }
-            }
-        }
-        runCatching {
-            val rangeHeaders = okhttp3.Headers.Builder().apply {
-                headers.forEach { (k, v) -> if (!k.equals("Range", ignoreCase = true)) add(k, v) }
-                add("Range", "bytes=0-0")
-            }.build()
-            val getReq = Request.Builder().url(url).headers(rangeHeaders).get().build()
-            client.newCall(getReq).execute().use { resp ->
-                if (resp.isSuccessful || resp.code == 206) {
-                    resp.header("Content-Type")?.takeIf { it.isNotBlank() }
-                } else {
+
+                try {
+                    val rangeHeaders = okhttp3.Headers.Builder().apply {
+                        headers.forEach { (k, v) -> if (!k.equals("Range", ignoreCase = true)) add(k, v) }
+                        add("Range", "bytes=0-0")
+                    }.build()
+                    val getReq = Request.Builder().url(url).headers(rangeHeaders).get().build()
+                    executeProbeContentType(probeClient.newCall(getReq), allowPartial = true)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
                     null
                 }
             }
-        }.getOrNull()
+        }
     }
+
+    /**
+     * 在回调内立即 `response.use { ... }` 关闭响应并只传出纯字符串 `Content-Type`，
+     * 彻底杜绝 `resume` 与协程取消/超时竞态导致的 `Response` 泄漏。
+     */
+    private suspend fun executeProbeContentType(call: Call, allowPartial: Boolean): String? =
+        suspendCancellableCoroutine { cont ->
+            cont.invokeOnCancellation {
+                runCatching { call.cancel() }
+            }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (cont.isActive) {
+                        cont.resumeWithException(e)
+                    }
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    val contentType = response.use { resp ->
+                        if (resp.isSuccessful || (allowPartial && resp.code == 206)) {
+                            resp.header("Content-Type")?.takeIf { it.isNotBlank() }
+                        } else {
+                            null
+                        }
+                    }
+                    if (cont.isActive) {
+                        cont.resume(contentType)
+                    }
+                }
+            })
+        }
 
     /** 把解析出的直链归一化成 https —— **必须做，否则直链在 OkHttp 层就被系统拦下**。
      *

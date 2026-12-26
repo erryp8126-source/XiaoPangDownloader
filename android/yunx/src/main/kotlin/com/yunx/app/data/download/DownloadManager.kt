@@ -687,10 +687,10 @@ class DownloadManager(
         // ★ 全应用唯一的文件名归一化点（issue #215）：任务文件名都从这里进库，所以内置下载器与
         //   Gopeed 引擎两条路径一起修。上游会把「同名冲突」写成 `x.apk (1)`（后缀被顶到最后，
         //   系统按末尾后缀认类型 ⇒ 安装器打不开），也会把 MIME 兜底扩展名叠上去变成 `x.md.txt`。
+        val isSpecialPostProcess = audioOnly || mergeAudioUrl.isNotBlank() || motionUrl.isNotBlank()
         val audioGuardedName = if (
-            !audioOnly &&
-            mergeAudioUrl.isBlank() &&
-            motionUrl.isBlank() &&
+            taskPlatform == DownloadPlatform.VIDEO &&
+            !isSpecialPostProcess &&
             rawName.endsWith(".mp4", ignoreCase = true) &&
             AudioMediaGuard.isAudioExtension(url)
         ) {
@@ -758,9 +758,15 @@ class DownloadManager(
             )
             return id
         }
+        val needLocalAudioValidation = AudioMediaGuard.requiresBuiltInAudioValidation(
+            platform = taskPlatform,
+            fileName = safeName,
+            url = url,
+            isSpecialPostProcess = isSpecialPostProcess
+        )
         if (shouldUseEngine(
                 taskPlatform,
-                needMerge = mergeAudioUrl.isNotBlank() || motionUrl.isNotBlank() || audioOnly
+                needMerge = isSpecialPostProcess || needLocalAudioValidation
             )
         ) {
             // 任务登记、下载页展示、完成清理回调都与内置下载器完全一致，只有「执行」交给 Gopeed 引擎
@@ -1030,6 +1036,44 @@ class DownloadManager(
                 File(dir, realName).absolutePath
             }
         }
+        var finalSavedPath = savedPath
+        if (task.platform == DownloadPlatform.VIDEO &&
+            !isMagnetTask &&
+            finalDisplayName.endsWith(".mp4", ignoreCase = true)
+        ) {
+            val renamed = withContext(Dispatchers.IO) {
+                val actualFile = File(finalSavedPath)
+                if (!actualFile.isFile) return@withContext null
+                val detectedAudioExt = AudioMediaGuard.detectPureAudioFromFile(actualFile) ?: return@withContext null
+                val targetDisplayName = DownloadFileNames.normalize(
+                    AudioMediaGuard.applyDetectedAudioExtension(finalDisplayName, detectedAudioExt)
+                )
+                val targetSafe = DownloadPathPolicy.sanitize(targetDisplayName, "audio_${task.id}") ?: return@withContext null
+                val parentDir = actualFile.parentFile ?: return@withContext null
+                val resolvedLeaf = DownloadPathPolicy.reserveNonCollidingFileName(
+                    taskId = task.id,
+                    destDir = parentDir,
+                    baseRoot = dir,
+                    fileName = targetSafe.fileName
+                )
+                val renamedFile = File(parentDir, resolvedLeaf)
+                if (actualFile.renameTo(renamedFile)) {
+                    val updatedRel = if (targetSafe.relativeDirectory.isNotBlank()) {
+                        "${targetSafe.relativeDirectory}/$resolvedLeaf"
+                    } else {
+                        resolvedLeaf
+                    }
+                    renamedFile.absolutePath to updatedRel
+                } else {
+                    null
+                }
+            }
+            if (renamed != null) {
+                finalSavedPath = renamed.first
+                finalDisplayName = syncSavedFileName(task.id, finalDisplayName, renamed.second)
+                Log.w(TAG, "引擎任务 audio/ 兜底改名：id=${task.id} -> $finalDisplayName")
+            }
+        }
         // 平均速度 = 引擎给出的总大小 ÷ 本段运行时长（暂停/继续会重置起点，与内置下载器口径一致）
         val startedAt = taskStartTimes.remove(task.id) ?: 0L
         val avgSpeed = if (startedAt > 0L && size > 0L) {
@@ -1038,14 +1082,14 @@ class DownloadManager(
         } else {
             0L
         }
-        dao.complete(task.id, DownloadTaskEntity.STATUS_COMPLETED, savedPath, avgSpeed)
+        dao.complete(task.id, DownloadTaskEntity.STATUS_COMPLETED, finalSavedPath, avgSpeed)
         _stats.update { it - task.id }
-        Log.d(TAG, "引擎任务完成：yunxId=${task.id} engineId=${task.engineTaskId} path=$savedPath size=$size " +
+        Log.d(TAG, "引擎任务完成：yunxId=${task.id} engineId=${task.engineTaskId} path=$finalSavedPath size=$size " +
             "avg=$avgSpeed files=${detail?.fileCount ?: -1} folder=${detail?.folder ?: false}")
         DiagnosticLog.log(
             DiagnosticLog.DOWNLOAD, "engine_task_complete", taskId = task.id, status = "completed",
             size = size,
-            summary = "path=$savedPath 文件数=${detail?.fileCount ?: -1} 目录=${detail?.folder ?: false}"
+            summary = "path=$finalSavedPath 文件数=${detail?.fileCount ?: -1} 目录=${detail?.folder ?: false}"
         )
         if (isMagnetTask && realName != task.fileName) {
             // 磁力：把界面上占位的显示名换成真正的种子名（失败只记日志，不影响已完成状态）。
@@ -1501,22 +1545,6 @@ class DownloadManager(
             return
         }
 
-        // audio/ 类型兜底防护：若普通视频任务（非仅音频抽轨、非合轨/动图）以 `.mp4` 命名，
-        // 且服务端响应 Content-Type 以 `audio/` 开头，拒绝以 `.mp4` 命名，同步修正为 `.mp3`/`.m4a`。
-        if (task.platform == DownloadPlatform.VIDEO && task.fileName.endsWith(".mp4", ignoreCase = true)) {
-            val probedCt = VideoHttp.probeContentType(task.url, headers) { HttpClients.downloadClient() }
-            if (AudioMediaGuard.isAudioResource(task.url, probedCt)) {
-                val fixedName = DownloadFileNames.normalize(
-                    AudioMediaGuard.ensureAudioFileName(task.fileName, task.url, probedCt)
-                )
-                if (fixedName != task.fileName) {
-                    dao.updateFileName(id, fixedName)
-                    task = task.copy(fileName = fixedName)
-                    Log.w(TAG, "runTask: id=$id audio/ 防护触发（ct=$probedCt），修正保存名为 $fixedName")
-                }
-            }
-        }
-
         // 总大小以服务器探测为准（Range0-0 的 Content-Range 是真实总大小），
         // 避免各平台传入的 size 与实际不符导致分片区间错误 → 文件截断/膨胀损坏
         // 镜像主 URL 探测失败且带回退直连时（GitHub 下载），整任务切到原始直连重下，避免镜像挂掉整任务失败
@@ -1947,7 +1975,7 @@ class DownloadManager(
             }
             if (retryOk) {
                 Log.d(TAG, "runTask: id=$id 重试补齐所有区间，开始合并")
-                finishDownload(id, chunkDir, finalChunkFiles(chunkDir, mainPoolCount), task.fileName, total)
+                finishDownload(id, task, chunkDir, finalChunkFiles(chunkDir, mainPoolCount), task.fileName, total)
                 return
             }
             // 重试仍失败：回退单流
@@ -1956,7 +1984,7 @@ class DownloadManager(
             return
         }
         Log.d(TAG, "runTask: id=$id 所有区间完成，开始合并")
-        finishDownload(id, chunkDir, finalChunkFiles(chunkDir, mainPoolCount), task.fileName, total)
+        finishDownload(id, task, chunkDir, finalChunkFiles(chunkDir, mainPoolCount), task.fileName, total)
     }
 
     /** 最终合并文件列表：主池 part_0..part_{n-1}（连续前半段）+ 弹性区 seg_{start}_{end} 按 start 排序（后半段） */
@@ -1995,7 +2023,7 @@ class DownloadManager(
         if (!ok) throw IllegalStateException(
             failReason.get() ?: AppStrings.get(R.string.ed_all_chunks_failed)
         )
-        finishDownload(id, chunkDir, listOf(fullFile), task.fileName, total)
+        finishDownload(id, task, chunkDir, listOf(fullFile), task.fileName, total)
     }
 
     /** 流式降级下载：总大小未知时单分片开放区间下载（Range: bytes=from-），读到 EOF */
@@ -2043,7 +2071,7 @@ class DownloadManager(
             if (!ok2) throw IllegalStateException(AppStrings.get(R.string.ed_download_range_and_full_failed))
         }
         if (!isTaskActive()) return
-        finishDownload(id, chunkDir, listOf(partFile), task.fileName, 0)
+        finishDownload(id, task, chunkDir, listOf(partFile), task.fileName, 0)
     }
 
     /** HLS（m3u8 转码流，如 UC play）下载：拉取分片合并 → 保存 → 完成回调 */
@@ -2274,8 +2302,16 @@ class DownloadManager(
         try {
             streamUrlToFile(task.url, headers, stillFile, id, task.fileName, progress, lastAt, totalBytes, streamRecorder)
             streamUrlToFile(task.motionUrl, headers, motionFile, id, task.fileName, progress, lastAt, totalBytes, streamRecorder)
-            // 动图资源在容器里声明为 video/mp4：微博给的是 .mov，先换封装；换封装失败则退回原文件再试
-            val video = if (DashMuxer.remuxToMp4(motionFile, remuxedFile)) remuxedFile else motionFile
+            // 动图资源必须校验真实可读视频轨：先尝试换封装为 MP4，仅当换封装产物或原文件含有效视频轨时才合成，
+            // 绝不把音频/非视频原文件写入动态照片。
+            val video = withContext(Dispatchers.IO) {
+                AudioMediaGuard.selectValidatedMotionVideoFile(
+                    motionFile = motionFile,
+                    remuxedFile = remuxedFile,
+                    remuxToMp4 = { src, dst -> DashMuxer.remuxToMp4(src, dst) },
+                    hasVideoTrack = ::hasReadableVideoTrack
+                )
+            } ?: throw IllegalStateException(AppStrings.get(R.string.ed_motion_photo_failed))
             if (!MotionPhotoWriter.write(stillFile, video, mergedFile)) {
                 throw IllegalStateException(AppStrings.get(R.string.ed_motion_photo_failed))
             }
@@ -2432,6 +2468,7 @@ class DownloadManager(
      */
     private suspend fun finishDownload(
         id: Long,
+        task: DownloadTaskEntity,
         chunkDir: File,
         chunkFiles: List<File>,
         fileName: String,
@@ -2445,6 +2482,34 @@ class DownloadManager(
             if (!part.exists() || part.length() <= 0) {
                 Log.e(TAG, "finishDownload: id=$id 分片缺失/为空 $part")
                 throw IllegalStateException(AppStrings.get(R.string.ed_chunk_missing))
+            }
+        }
+        // 1.5) 仅对 DownloadPlatform.VIDEO 来源媒体执行真实音频内容校验与真实类型命名（网盘与普通下载任务保持原样）
+        val isSpecialPostProcess = task.audioOnly || task.mergeAudioUrl.isNotBlank() || task.motionUrl.isNotBlank()
+        var effectiveFileName = fileName
+        if (task.platform == DownloadPlatform.VIDEO && !isSpecialPostProcess) {
+            val guardDecision = withContext(Dispatchers.IO) {
+                AudioMediaGuard.evaluateDownloadedMedia(
+                    platform = task.platform,
+                    fileName = fileName,
+                    url = task.url,
+                    isSpecialPostProcess = false,
+                    chunkFiles = chunkFiles
+                )
+            }
+            when (guardDecision) {
+                is com.yunx.app.data.network.video.DownloadedMediaGuardDecision.Reject -> {
+                    Log.e(TAG, "finishDownload: id=$id 视频来源音频内容校验拒绝 file=$fileName reason=${guardDecision.reason}")
+                    chunkDir.deleteRecursively()
+                    throw IllegalStateException(audioRejectMessage(guardDecision.reason))
+                }
+                is com.yunx.app.data.network.video.DownloadedMediaGuardDecision.Allow -> {
+                    val normalized = DownloadFileNames.normalize(guardDecision.resolvedFileName)
+                    if (normalized != effectiveFileName) {
+                        effectiveFileName = syncSavedFileName(id, effectiveFileName, normalized)
+                        Log.i(TAG, "finishDownload: id=$id 按真实容器类型更新文件名 -> $effectiveFileName")
+                    }
+                }
             }
         }
         // 下载调试：合并顺序 + 完整性与大小校验（校验口径 = 每片非空 + 每片字节数之和，见下方 written == total）
@@ -2490,21 +2555,21 @@ class DownloadManager(
             if (now - lastNotifyTs.get() >= notifyThrottleMs) {
                 lastNotifyTs.set(now)
                 DownloadService.update(
-                    context, fileName, percent, DownloadService.MERGE_TEXT, showSpeedProvider()
+                    context, effectiveFileName, percent, DownloadService.MERGE_TEXT, showSpeedProvider()
                 )
             }
         }
         DiagnosticLog.log(
             DiagnosticLog.DOWNLOAD, "merge_start", taskId = id, status = "merging", size = mergeTotal,
-            summary = "分片数=${chunkFiles.size} 目标=$fileName"
+            summary = "分片数=${chunkFiles.size} 目标=$effectiveFileName"
         )
-        DownloadDebugLog.record(id, "开始合并", "分片数=${chunkFiles.size} 目标=$fileName 合计=$mergeTotal")
+        DownloadDebugLog.record(id, "开始合并", "分片数=${chunkFiles.size} 目标=$effectiveFileName 合计=$mergeTotal")
         reportMergeProgress(0L)
         // 全量 SHA-256（设置项，默认关）：合并这一遍本来就在读所有字节，顺带算掉即可，不额外读盘。
         // ★ 只在「下载调试」开着时才算：摘要只写进调试日志，调试关着算它没有任何去处（设置页也把该开关藏了）
         val fullShaEnabled = settings.downloadDebug && settings.fullFileSha256
         val (savedPath, actualRelName) = withContext(Dispatchers.IO) {
-            val dest = DownloadSaver.openDestination(context, fileName, saveDirProvider())
+            val dest = DownloadSaver.openDestination(context, effectiveFileName, saveDirProvider())
                 ?: throw IllegalStateException(AppStrings.get(R.string.ed_create_target_failed))
             try {
                 val out = dest.open() ?: throw IllegalStateException(AppStrings.get(R.string.ed_open_target_failed))
@@ -2551,7 +2616,7 @@ class DownloadManager(
                 throw e
             }
         }
-        val finalName = syncSavedFileName(id, fileName, actualRelName)
+        val finalName = syncSavedFileName(id, effectiveFileName, actualRelName)
         completeWithAvg(id, savedPath, total)
         Log.d(TAG, "finishDownload: id=$id 下载完成 savedPath=$savedPath file=$finalName size=$total")
         DiagnosticLog.log(
@@ -2571,6 +2636,48 @@ class DownloadManager(
             id, "清理临时文件",
             "分片已随合并边写边删；删除分片目录 ${chunkDir.name}（${chunkFiles.size} 片）"
         )
+    }
+
+    private fun audioRejectMessage(reason: com.yunx.app.data.network.video.AudioPayloadRejectReason): String = when (reason) {
+        com.yunx.app.data.network.video.AudioPayloadRejectReason.HTML_OR_XML ->
+            AppStrings.get(R.string.ed_html_page_error)
+        com.yunx.app.data.network.video.AudioPayloadRejectReason.VIDEO ->
+            AppStrings.get(R.string.ed_audio_received_video)
+        else ->
+            AppStrings.get(R.string.ed_invalid_audio_content)
+    }
+
+    private fun hasReadableVideoTrack(file: File): Boolean {
+        if (!file.exists() || file.length() <= 0L) return false
+        val extractor = android.media.MediaExtractor()
+        return try {
+            extractor.setDataSource(file.absolutePath)
+            for (i in 0 until extractor.trackCount) {
+                val format = extractor.getTrackFormat(i)
+                val mime = format.getString(android.media.MediaFormat.KEY_MIME).orEmpty()
+                if (mime.startsWith("video/", ignoreCase = true)) {
+                    extractor.selectTrack(i)
+                    val sampleTrack = extractor.sampleTrackIndex
+                    val sampleSize = extractor.sampleSize
+                    if (sampleTrack == i && sampleSize > 0L) {
+                        val maxRead = 4 * 1024 * 1024
+                        if (sampleSize > maxRead.toLong()) {
+                            return true
+                        }
+                        val buf = java.nio.ByteBuffer.allocate(sampleSize.toInt().coerceAtLeast(4096))
+                        if (extractor.readSampleData(buf, 0) > 0) {
+                            return true
+                        }
+                    }
+                    extractor.unselectTrack(i)
+                }
+            }
+            false
+        } catch (_: Exception) {
+            false
+        } finally {
+            runCatching { extractor.release() }
+        }
     }
 
     private suspend fun syncSavedFileName(id: Long, currentName: String, actualRelName: String): String {

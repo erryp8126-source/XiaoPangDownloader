@@ -31,6 +31,8 @@
     <string name="ed_range_retry_failed">La plage %1$s-%2$s échoue toujours après nouvelle tentative</string>
     <string name="ed_all_chunks_failed">Échec des téléchargements par fragments et en flux unique</string>
     <string name="ed_html_page_error">Échec du téléchargement : lien expiré ou Referer requis (page HTML renvoyée)</string>
+    <string name="ed_invalid_audio_content">Échec du téléchargement : la réponse n\'est pas un fichier audio valide</string>
+    <string name="ed_audio_received_video">Échec du téléchargement : le lien audio a renvoyé une vidéo et a été refusé</string>
     <string name="ed_http_error">Échec du téléchargement HTTP %1$d</string>
     <string name="ed_notif_downloading_default">Téléchargement…</string>
     <string name="ed_notif_merging">Fusion des fragments en cours ; ne fermez pas l\'application avant la fin</string>

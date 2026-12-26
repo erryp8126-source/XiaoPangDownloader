@@ -31,6 +31,8 @@
     <string name="ed_range_retry_failed">區間 %1$s-%2$s 重試仍失敗</string>
     <string name="ed_all_chunks_failed">分片與單流下載均失敗</string>
     <string name="ed_html_page_error">下載失敗：連結已失效或需要 Referer（返回 HTML 頁）</string>
+    <string name="ed_invalid_audio_content">下載失敗：回應內容不是有效的音訊檔案</string>
+    <string name="ed_audio_received_video">下載失敗：音訊連結返回了視訊內容，已拒絕按音訊儲存</string>
     <string name="ed_http_error">下載失敗 HTTP %1$d</string>
     <string name="ed_notif_downloading_default">下載中…</string>
     <string name="ed_notif_merging">正在合併分片，完成前請勿關閉應用程式</string>

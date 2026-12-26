@@ -31,6 +31,8 @@
     <string name="ed_range_retry_failed">レンジ %1$s-%2$s は再試行しても失敗しました</string>
     <string name="ed_all_chunks_failed">チャンクと単一ストリームの両方のダウンロードに失敗しました</string>
     <string name="ed_html_page_error">ダウンロードに失敗しました：リンクが無効か Referer が必要です（HTML ページが返されました）</string>
+    <string name="ed_invalid_audio_content">ダウンロードに失敗しました：応答内容が有効な音声ファイルではありません</string>
+    <string name="ed_audio_received_video">ダウンロードに失敗しました：音声リンクから動画データが返されたため保存を拒否しました</string>
     <string name="ed_http_error">ダウンロードに失敗しました HTTP %1$d</string>
     <string name="ed_notif_downloading_default">ダウンロード中…</string>
     <string name="ed_notif_merging">チャンクを結合しています。完了までアプリを閉じないでください</string>

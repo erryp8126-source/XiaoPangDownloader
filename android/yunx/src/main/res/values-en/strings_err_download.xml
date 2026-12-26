@@ -31,6 +31,8 @@
     <string name="ed_range_retry_failed">Range %1$s-%2$s still failed after retry</string>
     <string name="ed_all_chunks_failed">Both chunked and single-stream downloads failed</string>
     <string name="ed_html_page_error">Download failed: link expired or Referer required (HTML page returned)</string>
+    <string name="ed_invalid_audio_content">Download failed: response is not a valid audio file</string>
+    <string name="ed_audio_received_video">Download failed: audio link returned video content and was rejected</string>
     <string name="ed_http_error">Download failed: HTTP %1$d</string>
     <string name="ed_notif_downloading_default">Downloading…</string>
     <string name="ed_notif_merging">Merging chunks; keep the app open until it finishes</string>

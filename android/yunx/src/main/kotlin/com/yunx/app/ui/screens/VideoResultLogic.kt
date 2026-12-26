@@ -87,7 +87,8 @@ data class VideoResultDownloadState(
     val queuedKeys: Set<String> = emptySet(),
     val inFlightKeys: Set<String> = emptySet(),
     val batchAddedCount: Int? = null,
-    val batchInFlight: Boolean = false
+    val batchInFlight: Boolean = false,
+    val batchGeneration: Long = 0L
 ) {
     fun statusOf(key: String): MediaDownloadState =
         if (key in queuedKeys) MediaDownloadState.QUEUED else MediaDownloadState.IDLE
@@ -160,15 +161,28 @@ data class VideoResultDownloadState(
         )
     }
 
-    /** 按实际入队的媒体更新标记。部分失败时保留补下入口。 */
-    fun completeBatch(attemptedKeys: List<String>, succeededKeys: Set<String>, all: Boolean): VideoResultDownloadState {
+    /** 切换保存方式时递增代际并清空旧模式的批量完成态，避免旧批次完成回写污染新模式 */
+    fun onSaveModeChanged(): VideoResultDownloadState = copy(
+        batchAddedCount = null,
+        batchInFlight = false,
+        batchGeneration = batchGeneration + 1L
+    )
+
+    /** 按实际入队的媒体更新标记。部分失败时保留补下入口；代际过期时不回写新模式的 batchAddedCount。 */
+    fun completeBatch(
+        attemptedKeys: List<String>,
+        succeededKeys: Set<String>,
+        all: Boolean,
+        expectedGeneration: Long? = null
+    ): VideoResultDownloadState {
         val attempted = attemptedKeys.toSet()
         val accepted = succeededKeys.intersect(attempted)
-        val complete = all && accepted.isNotEmpty() && accepted == attempted
+        val sameGeneration = expectedGeneration == null || expectedGeneration == batchGeneration
+        val complete = sameGeneration && all && accepted.isNotEmpty() && accepted == attempted
         return copy(
             queuedKeys = queuedKeys + accepted,
             inFlightKeys = inFlightKeys - attempted,
-            batchInFlight = if (all) false else batchInFlight,
+            batchInFlight = if (all && sameGeneration) false else batchInFlight,
             batchAddedCount = if (complete) accepted.size else batchAddedCount
         )
     }
@@ -275,6 +289,43 @@ fun applySaveModeToMedia(media: VideoMedia, mode: MediaSaveMode): VideoMedia = w
     }
     MediaSaveMode.LIVE_PHOTO, MediaSaveMode.VIDEO -> media
 }
+
+/**
+ * 当前保存方式是否允许下载该媒体项：
+ * - 未展示三选一选择器（如纯视频结果）时全部放行；
+ * - 独立音频项（[VideoMediaKind.AUDIO]）不受静图/实况/视频模式限制；
+ * - [MediaSaveMode.STATIC] / [MediaSaveMode.LIVE_PHOTO] 仅允许图片项（不允许单下视频项）；
+ * - [MediaSaveMode.VIDEO] 仅允许非音频视频项（不允许单下图片项）。
+ */
+fun isMediaAllowedInSaveMode(
+    media: VideoMedia,
+    mode: MediaSaveMode,
+    showSaveModeSelector: Boolean = true
+): Boolean {
+    if (!showSaveModeSelector) return true
+    return when (media.kind) {
+        VideoMediaKind.AUDIO -> media.url.isNotBlank()
+        VideoMediaKind.IMAGE -> (mode == MediaSaveMode.STATIC || mode == MediaSaveMode.LIVE_PHOTO) &&
+            media.url.isNotBlank()
+        VideoMediaKind.VIDEO -> mode == MediaSaveMode.VIDEO &&
+            media.url.isNotBlank() &&
+            !AudioMediaGuard.isAudioExtension(media.url)
+    }
+}
+
+/** 预览页内下载按钮是否可用（与卡片主下载遵循同一保存方式约束，但预览查看本身始终放行） */
+fun canDownloadInPreview(
+    media: VideoMedia,
+    mode: MediaSaveMode,
+    showSaveModeSelector: Boolean = true
+): Boolean = isMediaAllowedInSaveMode(media, mode, showSaveModeSelector)
+
+/** 按当前保存方式过滤多选或批量待下载媒体列表 */
+fun filterAllowedMediasForSaveMode(
+    medias: List<VideoMedia>,
+    mode: MediaSaveMode,
+    showSaveModeSelector: Boolean = true
+): List<VideoMedia> = medias.filter { isMediaAllowedInSaveMode(it, mode, showSaveModeSelector) }
 
 /** 按当前选中的保存方式筛选「全部下载」对应的原始媒体条目（保留原始 `motionUrl` 以便计算模式区分的状态键） */
 fun selectRawBatchMediasForSaveMode(medias: List<VideoMedia>, mode: MediaSaveMode): List<VideoMedia> = when (mode) {
