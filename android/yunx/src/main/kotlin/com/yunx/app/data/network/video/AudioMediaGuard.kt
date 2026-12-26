@@ -228,10 +228,13 @@ object AudioMediaGuard {
 
     /**
      * 动态照片动图轨道选择与校验：
-     * 1. 先核验原始 [motionFile] 自身确实具备可读真实视频轨及样本（否则即使纯音频 M4A 也会被 remux 成无画面 MP4）；
-     * 2. 再尝试 [remuxToMp4] 换封装（兼容微博 `.mov` 等），仅当换封装产物同样具备可读视频轨及样本时采用；
-     * 3. 换封装失败时若原始文件已通过真实视频轨校验（例如正常 `.mp4`），允许退回 [motionFile]；
-     * 4. 原文件本身无有效视频轨及样本时直接返回 null，绝不合成动态照片。
+     * 1. 单次有界容器结构预检 + [hasVideoTrack]（`MediaExtractor` 可读视频样本校验），拒绝纯音频伪装、
+     *    空视频样本表与不可读视频流；
+     * 2. 对结构确认的普通非分片标准 MP4（具备 `ftyp` 标准 MP4 品牌、`moov`、非空 `mdat`、无 `moof`/`mvex`/`styp`
+     *    分片与 QuickTime `qt  ` 特征，且每条 `vide`/`soun` 轨均含有效 `stsd` 及 `stsz`/`stz2` `sample_count > 0`），
+     *    直接原样采用 [motionFile]，不执行二次重封装，完整保留原始音视频轨与时间戳；
+     * 3. 其余容器（如微博 `.mov` 或分片容器）尝试 [remuxToMp4] 换封装，仅当换封装产物不含空 `stbl`/零样本异常媒体轨
+     *    且具备可读视频轨及样本时采用；若换封装失败或产出空 `stbl` 异常轨，回退至已验证的 [motionFile]。
      */
     fun selectValidatedMotionVideoFile(
         motionFile: File,
@@ -239,16 +242,20 @@ object AudioMediaGuard {
         remuxToMp4: (File, File) -> Boolean,
         hasVideoTrack: (File) -> Boolean
     ): File? {
-        if (!motionFile.exists() || motionFile.length() <= 0L) return null
-        if (!passesMotionContainerPrecheck(motionFile)) return null
+        val motionCheck = inspectMotionContainer(motionFile)
+        if (!motionCheck.passesPrecheck) return null
         if (!hasVideoTrack(motionFile)) return null
+        if (motionCheck.isDirectStandardMp4) {
+            return motionFile
+        }
         if (remuxToMp4(motionFile, remuxedFile) &&
             remuxedFile.exists() &&
-            remuxedFile.length() > 0L &&
-            passesMotionContainerPrecheck(remuxedFile) &&
-            hasVideoTrack(remuxedFile)
+            remuxedFile.length() > 0L
         ) {
-            return remuxedFile
+            val remuxCheck = inspectMotionContainer(remuxedFile)
+            if (remuxCheck.isAcceptableRemuxOutput && hasVideoTrack(remuxedFile)) {
+                return remuxedFile
+            }
         }
         return motionFile
     }
@@ -592,26 +599,60 @@ object AudioMediaGuard {
         return seconds.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
     }
 
-    internal fun passesMotionContainerPrecheck(file: File): Boolean {
-        if (!file.exists() || file.length() <= 0L) return false
+    private data class MotionContainerInspection(
+        val passesPrecheck: Boolean,
+        val isDirectStandardMp4: Boolean = false,
+        val isAcceptableRemuxOutput: Boolean = false
+    )
+
+    internal fun passesMotionContainerPrecheck(file: File): Boolean =
+        inspectMotionContainer(file).passesPrecheck
+
+    private fun inspectMotionContainer(file: File): MotionContainerInspection {
+        if (!file.exists() || file.length() <= 0L) {
+            return MotionContainerInspection(passesPrecheck = false)
+        }
         val head = readHeadAcrossFiles(listOf(file), HEAD_SCAN_BYTES)
-        if (head.isEmpty()) return false
-        if (looksLikeHtmlOrXml(head) || looksLikeJson(head)) return false
+        if (head.isEmpty()) return MotionContainerInspection(passesPrecheck = false)
+        if (looksLikeHtmlOrXml(head) || looksLikeJson(head)) {
+            return MotionContainerInspection(passesPrecheck = false)
+        }
         if (head.size >= 3 && head[0] == 'I'.code.toByte() &&
             head[1] == 'D'.code.toByte() && head[2] == '3'.code.toByte()
-        ) return false
-        if (head.size >= 4 && matchesFourCc(head, 0, "fLaC")) return false
+        ) return MotionContainerInspection(passesPrecheck = false)
+        if (head.size >= 4 && matchesFourCc(head, 0, "fLaC")) {
+            return MotionContainerInspection(passesPrecheck = false)
+        }
         if (head.size >= 4 && matchesFourCc(head, 0, "OggS") &&
             !containsAscii(head, "theora") && !containsAscii(head, "VP80")
-        ) return false
-        if (head.size >= 12 && matchesFourCc(head, 0, "RIFF") && matchesFourCc(head, 8, "WAVE")) return false
-        if (isAdtsAacFrame(head) || isMp3Stream(head)) return false
+        ) return MotionContainerInspection(passesPrecheck = false)
+        if (head.size >= 12 && matchesFourCc(head, 0, "RIFF") && matchesFourCc(head, 8, "WAVE")) {
+            return MotionContainerInspection(passesPrecheck = false)
+        }
+        if (isAdtsAacFrame(head) || isMp3Stream(head)) {
+            return MotionContainerInspection(passesPrecheck = false)
+        }
 
         if (IsoBmffTrackInspector.looksLikeIsoBmffHeader(head)) {
             val summary = IsoBmffTrackInspector.inspectFile(file)
-            return summary.isIsoBmff && summary.hasMoov && summary.hasVideoTrack
+            val passesPrecheck = summary.isIsoBmff &&
+                summary.hasMoov &&
+                summary.hasVideoTrack &&
+                !summary.allVideoTracksExplicitlyEmpty
+            if (!passesPrecheck) {
+                return MotionContainerInspection(passesPrecheck = false)
+            }
+            return MotionContainerInspection(
+                passesPrecheck = true,
+                isDirectStandardMp4 = summary.isStandardUnfragmentedMp4Video,
+                isAcceptableRemuxOutput = !summary.hasExplicitlyEmptyMediaTrack && !summary.hasQuickTimeBrand
+            )
         }
-        return true
+        return MotionContainerInspection(
+            passesPrecheck = true,
+            isDirectStandardMp4 = false,
+            isAcceptableRemuxOutput = true
+        )
     }
 
     private fun evaluateIsoBmffAudioSummary(summary: IsoBmffTrackSummary): AudioPayloadValidationResult {

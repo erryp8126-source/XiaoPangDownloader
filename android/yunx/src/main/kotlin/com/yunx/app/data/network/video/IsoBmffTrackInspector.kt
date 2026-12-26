@@ -21,12 +21,40 @@ data class IsoBmffTrackSummary(
     val hasVideoTrack: Boolean = false,
     val hasAudioTrack: Boolean = false,
     val majorBrand: String = "",
-    val hasAudioOnlyBrand: Boolean = false
-)
+    val hasAudioOnlyBrand: Boolean = false,
+    val hasFtyp: Boolean = false,
+    val hasQuickTimeBrand: Boolean = false,
+    val hasNonEmptyMdat: Boolean = false,
+    val isFragmented: Boolean = false,
+    val allMediaTracksHaveNonEmptySamples: Boolean = false,
+    val hasExplicitlyEmptyMediaTrack: Boolean = false,
+    val allVideoTracksExplicitlyEmpty: Boolean = false
+) {
+    /**
+     * 结构确认的普通非分片标准 MP4 视频（不按文件后缀、不可只看品牌）：
+     * - 具备 `ftyp`（标准 MP4 主品牌，排除 QuickTime `qt  ` 与纯音频品牌）、`moov` 与非空 `mdat`；
+     * - 不含任何 `moof` / `mvex` / `styp` 分片结构；
+     * - 含真实 `vide` 轨，且 `moov` 内每一条 `vide` / `soun` 轨均具备完整非空样本表
+     *   （有效 `stsd` 描述项且 `stsz` 或 `stz2` 的 `sample_count > 0`），无任何空 `stbl` 异常轨。
+     */
+    val isStandardUnfragmentedMp4Video: Boolean
+        get() = isIsoBmff &&
+            hasFtyp &&
+            hasMoov &&
+            hasNonEmptyMdat &&
+            !isFragmented &&
+            !hasQuickTimeBrand &&
+            !hasAudioOnlyBrand &&
+            majorBrand in IsoBmffTrackInspector.STANDARD_MP4_MAJOR_BRANDS &&
+            hasVideoTrack &&
+            allMediaTracksHaveNonEmptySamples &&
+            !hasExplicitlyEmptyMediaTrack
+}
 
 /**
  * 有界 ISO-BMFF / QuickTime 容器结构解析小工具（纯 Kotlin，支持单文件、多分片跨片随机读取与内存头尾缓冲）：
- * - 仅按真实嵌套 box 尺寸遍历顶层与 `moov -> trak -> mdia -> hdlr`，绝不整文件读入内存或无界扫描；
+ * - 仅按真实嵌套 box 尺寸遍历顶层与 `moov -> trak -> mdia -> (hdlr, minf -> stbl -> stsd/stsz/stz2)`，
+ *   绝不整文件读入内存或无界扫描；
  * - 支持 `mdat` 在前、`moov` 置尾（含 64 位扩展尺寸 `size == 1`）以及 `moov`/`hdlr` 横跨多个分片文件；
  * - 严格按 `hdlr` 的 `handler_type`（偏移 +8 处的 `vide` / `soun`）判定真实轨道，避免元数据中含 `"video"`
  *   文本误杀合法 M4A，也避免无真实轨道的占位字符串冒充音频或视频。
@@ -34,7 +62,12 @@ data class IsoBmffTrackSummary(
 internal object IsoBmffTrackInspector {
 
     internal val VIDEO_MAJOR_BRANDS = setOf("qt  ", "M4V ", "avc1", "hev1", "hvc1")
+    internal val STANDARD_MP4_MAJOR_BRANDS = setOf(
+        "isom", "iso2", "iso4", "mp41", "mp42", "avc1", "hev1", "hvc1"
+    )
+    private const val QUICKTIME_BRAND = "qt  "
     private val AUDIO_ONLY_BRANDS = setOf("M4A ", "M4B ", "F4A ")
+    private val MEDIA_HANDLER_TYPES = setOf("vide", "soun")
     private val VALID_TOP_LEVEL_TYPES = setOf(
         "ftyp", "moov", "mdat", "free", "skip", "wide", "pnot", "uuid",
         "meta", "styp", "moof", "mfra", "pdin", "emsg", "sidx", "prft"
@@ -99,6 +132,26 @@ internal object IsoBmffTrackInspector {
         return summary
     }
 
+    private class TrackScanState {
+        var handlerType: String = ""
+        var sawMinf: Boolean = false
+        var sawStbl: Boolean = false
+        var hasValidStsd: Boolean = false
+        var sawSampleCountBox: Boolean = false
+        var hasPositiveSampleCount: Boolean = false
+
+        val hasConfirmedNonEmptySamples: Boolean
+            get() = sawStbl && hasValidStsd && sawSampleCountBox && hasPositiveSampleCount
+
+        fun isExplicitlyEmptyOrBroken(isFragmentedContainer: Boolean): Boolean {
+            if (sawMinf && !sawStbl) return true
+            if (!sawStbl) return false
+            if (!hasValidStsd) return true
+            if (!isFragmentedContainer && (!sawSampleCountBox || !hasPositiveSampleCount)) return true
+            return false
+        }
+    }
+
     private class ScanState {
         var boxesVisited: Int = 0
         var hasMoov: Boolean = false
@@ -106,6 +159,13 @@ internal object IsoBmffTrackInspector {
         var hasAudioTrack: Boolean = false
         var majorBrand: String = ""
         var hasAudioOnlyBrand: Boolean = false
+        var hasQuickTimeBrand: Boolean = false
+        var hasNonEmptyMdat: Boolean = false
+        var hasMoof: Boolean = false
+        var hasMvex: Boolean = false
+        var hasStyp: Boolean = false
+        var sawBrokenUntypedTrack: Boolean = false
+        val mediaTracks: MutableList<TrackScanState> = mutableListOf()
     }
 
     private data class BoxHeader(
@@ -140,6 +200,17 @@ internal object IsoBmffTrackInspector {
                     sawFtyp = true
                     readFtypBrands(reader, pos + box.headerSize, box.boxEnd, state, scratch)
                 }
+                "styp" -> {
+                    state.hasStyp = true
+                }
+                "moof" -> {
+                    state.hasMoof = true
+                }
+                "mdat" -> {
+                    if (box.boxEnd - (pos + box.headerSize) > 0L) {
+                        state.hasNonEmptyMdat = true
+                    }
+                }
                 "moov" -> {
                     state.hasMoov = true
                     scanMoovChildren(reader, pos + box.headerSize, box.boxEnd, depth = 1, state, scratch)
@@ -162,13 +233,30 @@ internal object IsoBmffTrackInspector {
         }
 
         val isIsoBmff = sawFtyp || (sawValidFirstBox && state.hasMoov)
+        val isFragmented = state.hasMoof || state.hasMvex || state.hasStyp
+        val videoTracks = state.mediaTracks.filter { it.handlerType == "vide" }
+        val allMediaHaveSamples = state.mediaTracks.isNotEmpty() &&
+            videoTracks.isNotEmpty() &&
+            state.mediaTracks.all { it.hasConfirmedNonEmptySamples }
+        val hasExplicitEmptyMedia = state.sawBrokenUntypedTrack ||
+            state.mediaTracks.any { it.isExplicitlyEmptyOrBroken(isFragmented) }
+        val allVideoExplicitlyEmpty = videoTracks.isNotEmpty() &&
+            videoTracks.all { it.isExplicitlyEmptyOrBroken(isFragmented) }
+
         return IsoBmffTrackSummary(
             isIsoBmff = isIsoBmff,
             hasMoov = state.hasMoov,
             hasVideoTrack = state.hasVideoTrack,
             hasAudioTrack = state.hasAudioTrack,
             majorBrand = state.majorBrand,
-            hasAudioOnlyBrand = state.hasAudioOnlyBrand
+            hasAudioOnlyBrand = state.hasAudioOnlyBrand,
+            hasFtyp = sawFtyp,
+            hasQuickTimeBrand = state.hasQuickTimeBrand,
+            hasNonEmptyMdat = state.hasNonEmptyMdat,
+            isFragmented = isFragmented,
+            allMediaTracksHaveNonEmptySamples = allMediaHaveSamples,
+            hasExplicitlyEmptyMediaTrack = hasExplicitEmptyMedia,
+            allVideoTracksExplicitlyEmpty = allVideoExplicitlyEmpty
         )
     }
 
@@ -185,13 +273,16 @@ internal object IsoBmffTrackInspector {
         val major = asciiFourCc(scratch, 0)
         state.majorBrand = major
         if (major in AUDIO_ONLY_BRANDS) state.hasAudioOnlyBrand = true
+        if (major == QUICKTIME_BRAND) state.hasQuickTimeBrand = true
 
         val compatEnd = minOf(boxEnd, payloadStart + MAX_FTYP_SCAN_BYTES)
         var off = payloadStart + 8L
         while (off + 4L <= compatEnd) {
             if (reader.readAt(off, scratch, 0, 4) != 4) break
-            if (isPrintableFourCc(scratch, 0) && asciiFourCc(scratch, 0) in AUDIO_ONLY_BRANDS) {
-                state.hasAudioOnlyBrand = true
+            if (isPrintableFourCc(scratch, 0)) {
+                val compat = asciiFourCc(scratch, 0)
+                if (compat in AUDIO_ONLY_BRANDS) state.hasAudioOnlyBrand = true
+                if (compat == QUICKTIME_BRAND) state.hasQuickTimeBrand = true
             }
             off += 4L
         }
@@ -210,8 +301,19 @@ internal object IsoBmffTrackInspector {
         while (pos + 8L <= end && state.boxesVisited < MAX_BOXES_VISITED) {
             val box = tryReadBoxHeader(reader, pos, end, scratch) ?: break
             state.boxesVisited++
-            if (box.type == "trak") {
-                scanTrakChildren(reader, pos + box.headerSize, box.boxEnd, depth + 1, state, scratch)
+            when (box.type) {
+                "mvex" -> {
+                    state.hasMvex = true
+                }
+                "trak" -> {
+                    val trackState = TrackScanState()
+                    scanTrakChildren(reader, pos + box.headerSize, box.boxEnd, depth + 1, state, trackState, scratch)
+                    if (trackState.handlerType in MEDIA_HANDLER_TYPES) {
+                        state.mediaTracks += trackState
+                    } else if (trackState.handlerType.isEmpty() && trackState.sawStbl && !trackState.hasValidStsd) {
+                        state.sawBrokenUntypedTrack = true
+                    }
+                }
             }
             if (box.boxEnd <= pos) break
             pos = box.boxEnd
@@ -224,6 +326,7 @@ internal object IsoBmffTrackInspector {
         end: Long,
         depth: Int,
         state: ScanState,
+        trackState: TrackScanState,
         scratch: ByteArray
     ) {
         if (depth > MAX_DEPTH) return
@@ -232,7 +335,7 @@ internal object IsoBmffTrackInspector {
             val box = tryReadBoxHeader(reader, pos, end, scratch) ?: break
             state.boxesVisited++
             if (box.type == "mdia") {
-                scanMdiaChildren(reader, pos + box.headerSize, box.boxEnd, depth + 1, state, scratch)
+                scanMdiaChildren(reader, pos + box.headerSize, box.boxEnd, depth + 1, state, trackState, scratch)
             }
             if (box.boxEnd <= pos) break
             pos = box.boxEnd
@@ -245,6 +348,7 @@ internal object IsoBmffTrackInspector {
         end: Long,
         depth: Int,
         state: ScanState,
+        trackState: TrackScanState,
         scratch: ByteArray
     ) {
         if (depth > MAX_DEPTH) return
@@ -252,14 +356,113 @@ internal object IsoBmffTrackInspector {
         while (pos + 8L <= end && state.boxesVisited < MAX_BOXES_VISITED) {
             val box = tryReadBoxHeader(reader, pos, end, scratch) ?: break
             state.boxesVisited++
-            if (box.type == "hdlr") {
-                val payloadStart = pos + box.headerSize
-                // ISO 14496-12 & QuickTime hdlr: version(1) + flags(3) + pre_defined/component_type(4) + handler_type(4)
-                if (box.boxEnd - payloadStart >= 12L && reader.readAt(payloadStart + 8L, scratch, 0, 4) == 4) {
-                    if (matchesFourCc(scratch, 0, "vide")) {
-                        state.hasVideoTrack = true
-                    } else if (matchesFourCc(scratch, 0, "soun")) {
-                        state.hasAudioTrack = true
+            when (box.type) {
+                "hdlr" -> {
+                    val payloadStart = pos + box.headerSize
+                    // ISO 14496-12 & QuickTime hdlr: version(1) + flags(3) + pre_defined/component_type(4) + handler_type(4)
+                    if (box.boxEnd - payloadStart >= 12L && reader.readAt(payloadStart + 8L, scratch, 0, 4) == 4) {
+                        if (matchesFourCc(scratch, 0, "vide")) {
+                            state.hasVideoTrack = true
+                            trackState.handlerType = "vide"
+                        } else if (matchesFourCc(scratch, 0, "soun")) {
+                            state.hasAudioTrack = true
+                            trackState.handlerType = "soun"
+                        } else if (isPrintableFourCc(scratch, 0)) {
+                            trackState.handlerType = asciiFourCc(scratch, 0)
+                        }
+                    }
+                }
+                "minf" -> {
+                    trackState.sawMinf = true
+                    scanMinfChildren(reader, pos + box.headerSize, box.boxEnd, depth + 1, state, trackState, scratch)
+                }
+            }
+            if (box.boxEnd <= pos) break
+            pos = box.boxEnd
+        }
+    }
+
+    private fun scanMinfChildren(
+        reader: BoundedRandomReader,
+        start: Long,
+        end: Long,
+        depth: Int,
+        state: ScanState,
+        trackState: TrackScanState,
+        scratch: ByteArray
+    ) {
+        if (depth > MAX_DEPTH) return
+        var pos = start
+        while (pos + 8L <= end && state.boxesVisited < MAX_BOXES_VISITED) {
+            val box = tryReadBoxHeader(reader, pos, end, scratch) ?: break
+            state.boxesVisited++
+            if (box.type == "stbl") {
+                trackState.sawStbl = true
+                scanStblChildren(reader, pos + box.headerSize, box.boxEnd, depth + 1, state, trackState, scratch)
+            }
+            if (box.boxEnd <= pos) break
+            pos = box.boxEnd
+        }
+    }
+
+    private fun scanStblChildren(
+        reader: BoundedRandomReader,
+        start: Long,
+        end: Long,
+        depth: Int,
+        state: ScanState,
+        trackState: TrackScanState,
+        scratch: ByteArray
+    ) {
+        if (depth > MAX_DEPTH) return
+        var pos = start
+        while (pos + 8L <= end && state.boxesVisited < MAX_BOXES_VISITED) {
+            val box = tryReadBoxHeader(reader, pos, end, scratch) ?: break
+            state.boxesVisited++
+            val payloadStart = pos + box.headerSize
+            val payloadLen = box.boxEnd - payloadStart
+            when (box.type) {
+                "stsd" -> {
+                    // FullBox(4) + entry_count(4) + first SampleEntry header(size:4 + format:4) = 16 bytes
+                    if (payloadLen >= 16L && reader.readAt(payloadStart, scratch, 0, 16) == 16) {
+                        val entryCount = readUInt32BE(scratch, 4)
+                        val firstEntrySize = readUInt32BE(scratch, 8)
+                        if (entryCount >= 1L &&
+                            firstEntrySize in 8L..(payloadLen - 8L) &&
+                            isPrintableFourCc(scratch, 12)
+                        ) {
+                            trackState.hasValidStsd = true
+                        }
+                    }
+                }
+                "stsz" -> {
+                    // FullBox(4) + sample_size(4) + sample_count(4) = 12 bytes
+                    trackState.sawSampleCountBox = true
+                    if (payloadLen >= 12L && reader.readAt(payloadStart, scratch, 0, 12) == 12) {
+                        val fixedSampleSize = readUInt32BE(scratch, 4)
+                        val sampleCount = readUInt32BE(scratch, 8)
+                        val tableFits = fixedSampleSize > 0L || sampleCount <= (payloadLen - 12L) / 4L
+                        if (sampleCount > 0L && tableFits) {
+                            trackState.hasPositiveSampleCount = true
+                        }
+                    }
+                }
+                "stz2" -> {
+                    // FullBox(4) + reserved(3) + field_size(1) + sample_count(4) = 12 bytes
+                    trackState.sawSampleCountBox = true
+                    if (payloadLen >= 12L && reader.readAt(payloadStart, scratch, 0, 12) == 12) {
+                        val fieldSize = scratch[7].toInt() and 0xFF
+                        val sampleCount = readUInt32BE(scratch, 8)
+                        val dataBytes = payloadLen - 12L
+                        val tableFits = when (fieldSize) {
+                            4 -> sampleCount <= dataBytes * 2L
+                            8 -> sampleCount <= dataBytes
+                            16 -> sampleCount <= dataBytes / 2L
+                            else -> false
+                        }
+                        if (sampleCount > 0L && tableFits) {
+                            trackState.hasPositiveSampleCount = true
+                        }
                     }
                 }
             }

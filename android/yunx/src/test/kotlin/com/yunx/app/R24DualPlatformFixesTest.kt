@@ -979,6 +979,319 @@ class R24DualPlatformFixesTest {
         assertEquals("Cancelled probe must not leak ResponseBody", 0, openBodies.get())
     }
 
+    @Test
+    fun selectValidatedMotionVideoFile_prefersNativeStandardMp4WithoutRemuxPreservesNegativePtsAudioRejectsEmptyStblRemuxAndRemuxesMovOrFragmented() {
+        val dir = java.nio.file.Files.createTempDirectory("yunx_r33b_motion_mp4").toFile()
+        try {
+            // 1) Standard unfragmented MP4 with video + negative-PTS elst AAC audio (named motion.bin without .mp4 ext):
+            //    MUST validate hasVideoTrack first, return motionFile directly, NEVER invoke remuxToMp4, and preserve bytes/tracks.
+            val negPtsElst = buildElstBox(segmentDuration = 10_031, mediaTime = 2048) // priming delay -> negative initial PTS
+            val sounTrak = buildFullMediaTrak(
+                handlerType = "soun",
+                sampleEntryFourCc = "mp4a",
+                sampleSizes = listOf(371, 372, 330),
+                extraTrakChildren = listOf(buildIsoBox("edts", negPtsElst))
+            )
+            val videTrak = buildFullMediaTrak(
+                handlerType = "vide",
+                sampleEntryFourCc = "avc1",
+                sampleSizes = listOf(97_687, 11_621, 576),
+                extraTrakChildren = listOf(buildIsoBox("edts", buildElstBox(10_000, 1024)))
+            )
+            val standardDualMp4Bytes = buildFtypBox("isom", "isom", "iso2", "avc1", "mp41") +
+                buildIsoBox("moov", sounTrak, videTrak) +
+                buildIsoBox("mdat", ByteArray(256) { (it and 0xFF).toByte() })
+            val standardDualFile = File(dir, "motion.bin").apply { writeBytes(standardDualMp4Bytes) }
+            val remuxCallsDual = AtomicInteger(0)
+            val hasVideoCallsDual = AtomicInteger(0)
+            val chosenDual = AudioMediaGuard.selectValidatedMotionVideoFile(
+                motionFile = standardDualFile,
+                remuxedFile = File(dir, "unused_remux_dual.mp4"),
+                remuxToMp4 = { _, _ ->
+                    remuxCallsDual.incrementAndGet()
+                    true
+                },
+                hasVideoTrack = { f ->
+                    if (f == standardDualFile) hasVideoCallsDual.incrementAndGet()
+                    true
+                }
+            )
+            assertEquals(standardDualFile, chosenDual)
+            assertEquals(1, hasVideoCallsDual.get())
+            assertEquals("Standard unfragmented MP4 must skip remuxToMp4", 0, remuxCallsDual.get())
+            assertTrue("Original negative-PTS audio & video bytes must remain untouched", standardDualFile.readBytes().contentEquals(standardDualMp4Bytes))
+
+            // 2) Legitimate silent/mute standard MP4 (mp41/mp42, stsz & compact stz2, including tail-moov + 64-bit mdat):
+            //    MUST also pass directly without invoking remuxToMp4.
+            val silentStszMp4 = File(dir, "silent_mp42.bin").apply {
+                writeBytes(
+                    buildFtypBox("mp42", "isom", "mp42") +
+                        buildIsoBox("moov", buildFullMediaTrak("vide", "avc1", listOf(4096, 1024))) +
+                        buildIsoBox("mdat", ByteArray(64) { 7 })
+                )
+            }
+            val remuxCallsSilent = AtomicInteger(0)
+            assertEquals(
+                silentStszMp4,
+                AudioMediaGuard.selectValidatedMotionVideoFile(
+                    motionFile = silentStszMp4,
+                    remuxedFile = File(dir, "unused_remux_silent.mp4"),
+                    remuxToMp4 = { _, _ -> remuxCallsSilent.incrementAndGet(); true },
+                    hasVideoTrack = { it == silentStszMp4 }
+                )
+            )
+            assertEquals(0, remuxCallsSilent.get())
+
+            val ext64Mdat = ByteArray(16 + 128).also { buf ->
+                writeInt32BE(buf, 0, 1)
+                "mdat".toByteArray().copyInto(buf, 4)
+                writeInt64BE(buf, 8, (16 + 128).toLong())
+            }
+            val silentStz2TailMoov = File(dir, "silent_stz2_tail.bin").apply {
+                writeBytes(
+                    buildFtypBox("mp41", "isom", "mp41") +
+                        ext64Mdat +
+                        buildIsoBox("moov", buildFullMediaTrak("vide", "hvc1", listOf(120, 80), useCompactStz2 = true))
+                )
+            }
+            val remuxCallsStz2 = AtomicInteger(0)
+            assertEquals(
+                silentStz2TailMoov,
+                AudioMediaGuard.selectValidatedMotionVideoFile(
+                    motionFile = silentStz2TailMoov,
+                    remuxedFile = File(dir, "unused_remux_stz2.mp4"),
+                    remuxToMp4 = { _, _ -> remuxCallsStz2.incrementAndGet(); true },
+                    hasVideoTrack = { it == silentStz2TailMoov }
+                )
+            )
+            assertEquals(0, remuxCallsStz2.get())
+
+            // 3) Reject unreadable video, fake/empty video sample table, disguised pure audio, and brand-only empty mdat:
+            // 3a) Structurally valid standard MP4 whose MediaExtractor sample check fails -> null & no remux
+            val remuxCallsUnreadable = AtomicInteger(0)
+            assertNull(
+                AudioMediaGuard.selectValidatedMotionVideoFile(
+                    motionFile = standardDualFile,
+                    remuxedFile = File(dir, "unreadable_remux.mp4"),
+                    remuxToMp4 = { _, _ -> remuxCallsUnreadable.incrementAndGet(); true },
+                    hasVideoTrack = { false }
+                )
+            )
+            assertEquals(0, remuxCallsUnreadable.get())
+
+            // 3b) Fake video MP4 with empty stbl or stsz(sample_count=0) -> rejected by precheck even if hasVideoTrack returns true
+            val emptyVideoStblFile = File(dir, "fake_empty_vide_stbl.mp4").apply {
+                writeBytes(
+                    buildFtypBox("isom", "mp42") +
+                        buildIsoBox(
+                            "moov",
+                            buildIsoBox("trak", buildIsoBox("mdia", buildHdlrBox("vide"), buildIsoBox("minf", buildIsoBox("stbl"))))
+                        ) +
+                        buildIsoBox("mdat", ByteArray(32) { 1 })
+                )
+            }
+            assertNull(
+                AudioMediaGuard.selectValidatedMotionVideoFile(
+                    motionFile = emptyVideoStblFile,
+                    remuxedFile = File(dir, "fake_empty_vide_remux.mp4"),
+                    remuxToMp4 = { _, _ -> true },
+                    hasVideoTrack = { true }
+                )
+            )
+
+            val zeroSampleVideoFile = File(dir, "fake_zero_sample_vide.mp4").apply {
+                writeBytes(
+                    buildFtypBox("isom", "mp42") +
+                        buildIsoBox("moov", buildFullMediaTrak("vide", "avc1", emptyList())) +
+                        buildIsoBox("mdat", ByteArray(32) { 1 })
+                )
+            }
+            assertNull(
+                AudioMediaGuard.selectValidatedMotionVideoFile(
+                    motionFile = zeroSampleVideoFile,
+                    remuxedFile = File(dir, "fake_zero_vide_remux.mp4"),
+                    remuxToMp4 = { _, _ -> true },
+                    hasVideoTrack = { true }
+                )
+            )
+
+            // 3c) Disguised pure-audio isom container with non-empty soun stsd/stsz & mdat -> rejected before remux
+            val disguisedAudioIsom = File(dir, "audio_only_disguised.mp4").apply {
+                writeBytes(
+                    buildFtypBox("isom", "iso2", "mp41") +
+                        buildIsoBox("moov", buildFullMediaTrak("soun", "mp4a", listOf(371, 372))) +
+                        buildIsoBox("mdat", ByteArray(64) { 2 })
+                )
+            }
+            val remuxCallsAudioIsom = AtomicInteger(0)
+            assertNull(
+                AudioMediaGuard.selectValidatedMotionVideoFile(
+                    motionFile = disguisedAudioIsom,
+                    remuxedFile = File(dir, "audio_isom_remux.mp4"),
+                    remuxToMp4 = { _, _ -> remuxCallsAudioIsom.incrementAndGet(); true },
+                    hasVideoTrack = { true }
+                )
+            )
+            assertEquals(0, remuxCallsAudioIsom.get())
+
+            // 3d) Standard brand + non-empty sample table metadata BUT 0-byte mdat -> must NOT bypass remux as valid MP4
+            val emptyMdatMp4 = File(dir, "empty_mdat.mp4").apply {
+                writeBytes(
+                    buildFtypBox("isom", "mp42") +
+                        buildIsoBox("moov", buildFullMediaTrak("vide", "avc1", listOf(1024))) +
+                        buildIsoBox("mdat")
+                )
+            }
+            val remuxCallsEmptyMdat = AtomicInteger(0)
+            assertNull(
+                AudioMediaGuard.selectValidatedMotionVideoFile(
+                    motionFile = emptyMdatMp4,
+                    remuxedFile = File(dir, "empty_mdat_remux.mp4"),
+                    remuxToMp4 = { _, _ -> remuxCallsEmptyMdat.incrementAndGet(); false },
+                    hasVideoTrack = { false }
+                )
+            )
+            assertEquals(0, remuxCallsEmptyMdat.get())
+
+            // 4) R32G regression: QuickTime .mov goes through remuxToMp4; if remuxedFile has an empty 8-byte stbl on soun
+            //    (or 0-sample soun stsz), MUST NOT adopt broken remuxedFile and MUST fall back to validated motionFile!
+            val validMovBytes = buildFtypBox("qt  ", "qt  ") +
+                buildIsoBox("moov", sounTrak, videTrak) +
+                buildIsoBox("mdat", ByteArray(128) { 9 })
+            val validMovFile = File(dir, "weibo_live.mov").apply { writeBytes(validMovBytes) }
+            val brokenR32gRemuxBytes = buildFtypBox("mp42", "isom", "mp42") +
+                buildIsoBox("mdat", ByteArray(128) { 9 }) +
+                buildIsoBox(
+                    "moov",
+                    buildIsoBox("trak", buildIsoBox("mdia", buildHdlrBox("soun"), buildIsoBox("minf", buildIsoBox("stbl")))),
+                    videTrak
+                )
+            val remuxBrokenOut = File(dir, "r32g_broken_remux.mp4")
+            val remuxCallsBroken = AtomicInteger(0)
+            val chosenOnEmptyStblRemux = AudioMediaGuard.selectValidatedMotionVideoFile(
+                motionFile = validMovFile,
+                remuxedFile = remuxBrokenOut,
+                remuxToMp4 = { _, dst ->
+                    remuxCallsBroken.incrementAndGet()
+                    dst.writeBytes(brokenR32gRemuxBytes)
+                    true
+                },
+                hasVideoTrack = { true }
+            )
+            assertEquals(1, remuxCallsBroken.get())
+            assertEquals("Must not adopt remuxed MP4 with empty audio stbl; must fall back to validated source", validMovFile, chosenOnEmptyStblRemux)
+
+            val zeroAudioSamplesRemuxBytes = buildFtypBox("mp42", "isom", "mp42") +
+                buildIsoBox("mdat", ByteArray(128) { 9 }) +
+                buildIsoBox("moov", buildFullMediaTrak("soun", "mp4a", emptyList()), videTrak)
+            val chosenOnZeroAudioRemux = AudioMediaGuard.selectValidatedMotionVideoFile(
+                motionFile = validMovFile,
+                remuxedFile = File(dir, "zero_audio_remux.mp4"),
+                remuxToMp4 = { _, dst -> dst.writeBytes(zeroAudioSamplesRemuxBytes); true },
+                hasVideoTrack = { true }
+            )
+            assertEquals(validMovFile, chosenOnZeroAudioRemux)
+
+            // 5) QuickTime .mov (both qt major_brand and qt in compatible_brands) still invokes remuxToMp4 and adopts clean MP4
+            val cleanRemuxOut = File(dir, "clean_remux.mp4")
+            val remuxCallsCleanMov = AtomicInteger(0)
+            val chosenCleanMov = AudioMediaGuard.selectValidatedMotionVideoFile(
+                motionFile = validMovFile,
+                remuxedFile = cleanRemuxOut,
+                remuxToMp4 = { _, dst ->
+                    remuxCallsCleanMov.incrementAndGet()
+                    dst.writeBytes(standardDualMp4Bytes)
+                    true
+                },
+                hasVideoTrack = { true }
+            )
+            assertEquals(1, remuxCallsCleanMov.get())
+            assertEquals(cleanRemuxOut, chosenCleanMov)
+
+            val hybridQtCompatFile = File(dir, "hybrid_qt.bin").apply {
+                writeBytes(
+                    buildFtypBox("isom", "isom", "qt  ") +
+                        buildIsoBox("moov", videTrak) +
+                        buildIsoBox("mdat", ByteArray(64) { 3 })
+                )
+            }
+            val remuxCallsHybridQt = AtomicInteger(0)
+            assertEquals(
+                cleanRemuxOut,
+                AudioMediaGuard.selectValidatedMotionVideoFile(
+                    motionFile = hybridQtCompatFile,
+                    remuxedFile = cleanRemuxOut,
+                    remuxToMp4 = { _, dst -> remuxCallsHybridQt.incrementAndGet(); dst.writeBytes(standardDualMp4Bytes); true },
+                    hasVideoTrack = { true }
+                )
+            )
+            assertEquals(1, remuxCallsHybridQt.get())
+
+            val headerlessMovFile = File(dir, "headerless_qt.mov").apply {
+                writeBytes(
+                    buildIsoBox("wide") +
+                        buildIsoBox("mdat", ByteArray(64) { 4 }) +
+                        buildIsoBox("moov", videTrak)
+                )
+            }
+            val remuxCallsHeaderlessMov = AtomicInteger(0)
+            assertEquals(
+                cleanRemuxOut,
+                AudioMediaGuard.selectValidatedMotionVideoFile(
+                    motionFile = headerlessMovFile,
+                    remuxedFile = cleanRemuxOut,
+                    remuxToMp4 = { _, dst -> remuxCallsHeaderlessMov.incrementAndGet(); dst.writeBytes(standardDualMp4Bytes); true },
+                    hasVideoTrack = { true }
+                )
+            )
+            assertEquals(1, remuxCallsHeaderlessMov.get())
+
+            // 6) Fragmented MP4s (mvex, moof, styp) MUST NOT bypass remux; they still invoke remuxToMp4
+            val fragmentedMvexMoof = File(dir, "frag_mvex_moof.mp4").apply {
+                val initVideTrak = buildFullMediaTrak("vide", "avc1", emptyList()) // fMP4 init moov has 0 stsz samples
+                writeBytes(
+                    buildFtypBox("isom", "iso2", "mp41") +
+                        buildIsoBox("moov", initVideTrak, buildIsoBox("mvex", ByteArray(16))) +
+                        buildIsoBox("moof", ByteArray(24)) +
+                        buildIsoBox("mdat", ByteArray(96) { 5 })
+                )
+            }
+            val remuxCallsFrag1 = AtomicInteger(0)
+            assertEquals(
+                cleanRemuxOut,
+                AudioMediaGuard.selectValidatedMotionVideoFile(
+                    motionFile = fragmentedMvexMoof,
+                    remuxedFile = cleanRemuxOut,
+                    remuxToMp4 = { _, dst -> remuxCallsFrag1.incrementAndGet(); dst.writeBytes(standardDualMp4Bytes); true },
+                    hasVideoTrack = { true }
+                )
+            )
+            assertEquals(1, remuxCallsFrag1.get())
+
+            val fragmentedWithStyp = File(dir, "frag_styp.mp4").apply {
+                writeBytes(
+                    buildFtypBox("isom", "mp42") +
+                        buildIsoBox("moov", videTrak) +
+                        buildIsoBox("styp", "msdh\u0000\u0000\u0000\u0000msdhmsix".toByteArray()) +
+                        buildIsoBox("mdat", ByteArray(96) { 6 })
+                )
+            }
+            val remuxCallsFrag2 = AtomicInteger(0)
+            assertEquals(
+                cleanRemuxOut,
+                AudioMediaGuard.selectValidatedMotionVideoFile(
+                    motionFile = fragmentedWithStyp,
+                    remuxedFile = cleanRemuxOut,
+                    remuxToMp4 = { _, dst -> remuxCallsFrag2.incrementAndGet(); dst.writeBytes(standardDualMp4Bytes); true },
+                    hasVideoTrack = { true }
+                )
+            )
+            assertEquals(1, remuxCallsFrag2.get())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
     private fun buildTrackedResponse(
         request: okhttp3.Request,
         code: Int,
@@ -1061,6 +1374,58 @@ class R24DualPlatformFixesTest {
         val moov = buildMoovWithHandlers(handlerTypes.toList())
         val mdat = buildIsoBox("mdat", byteArrayOf(0, 1, 2, 3))
         return ftyp + moov + mdat
+    }
+
+    private fun buildElstBox(segmentDuration: Int, mediaTime: Int): ByteArray {
+        val full = ByteArray(20) // version/flags(4) + entry_count(4) + segment_duration(4) + media_time(4) + rate(4)
+        writeInt32BE(full, 4, 1)
+        writeInt32BE(full, 8, segmentDuration)
+        writeInt32BE(full, 12, mediaTime)
+        writeInt32BE(full, 16, 0x00010000)
+        return buildIsoBox("elst", full)
+    }
+
+    private fun buildStsdBox(sampleEntryFourCc: String): ByteArray {
+        val sampleEntry = buildIsoBox(sampleEntryFourCc, ByteArray(28))
+        val header = ByteArray(8).also { writeInt32BE(it, 4, 1) } // version/flags + entry_count=1
+        return buildIsoBox("stsd", header, sampleEntry)
+    }
+
+    private fun buildStszBox(sampleSizes: List<Int>): ByteArray {
+        val payload = ByteArray(12 + sampleSizes.size * 4)
+        writeInt32BE(payload, 4, 0) // variable sample size
+        writeInt32BE(payload, 8, sampleSizes.size)
+        sampleSizes.forEachIndexed { idx, sz ->
+            writeInt32BE(payload, 12 + idx * 4, sz)
+        }
+        return buildIsoBox("stsz", payload)
+    }
+
+    private fun buildStz2Box(sampleSizes: List<Int>): ByteArray {
+        val payload = ByteArray(12 + sampleSizes.size * 2)
+        payload[7] = 16 // 16-bit field_size
+        writeInt32BE(payload, 8, sampleSizes.size)
+        sampleSizes.forEachIndexed { idx, sz ->
+            val off = 12 + idx * 2
+            payload[off] = ((sz ushr 8) and 0xFF).toByte()
+            payload[off + 1] = (sz and 0xFF).toByte()
+        }
+        return buildIsoBox("stz2", payload)
+    }
+
+    private fun buildFullMediaTrak(
+        handlerType: String,
+        sampleEntryFourCc: String,
+        sampleSizes: List<Int>,
+        useCompactStz2: Boolean = false,
+        extraTrakChildren: List<ByteArray> = emptyList()
+    ): ByteArray {
+        val stsd = buildStsdBox(sampleEntryFourCc)
+        val sizeBox = if (useCompactStz2) buildStz2Box(sampleSizes) else buildStszBox(sampleSizes)
+        val stbl = buildIsoBox("stbl", stsd, sizeBox)
+        val minf = buildIsoBox("minf", stbl)
+        val mdia = buildIsoBox("mdia", buildHdlrBox(handlerType), minf)
+        return buildIsoBox("trak", *(extraTrakChildren + mdia).toTypedArray())
     }
 
     private fun writeInt32BE(buf: ByteArray, off: Int, value: Int) {
