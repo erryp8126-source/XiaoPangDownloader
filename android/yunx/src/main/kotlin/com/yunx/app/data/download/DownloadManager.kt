@@ -2649,35 +2649,57 @@ class DownloadManager(
 
     private fun hasReadableVideoTrack(file: File): Boolean {
         if (!file.exists() || file.length() <= 0L) return false
-        val extractor = android.media.MediaExtractor()
-        return try {
-            extractor.setDataSource(file.absolutePath)
-            for (i in 0 until extractor.trackCount) {
-                val format = extractor.getTrackFormat(i)
-                val mime = format.getString(android.media.MediaFormat.KEY_MIME).orEmpty()
-                if (mime.startsWith("video/", ignoreCase = true)) {
-                    extractor.selectTrack(i)
-                    val sampleTrack = extractor.sampleTrackIndex
-                    val sampleSize = extractor.sampleSize
-                    if (sampleTrack == i && sampleSize > 0L) {
-                        val maxRead = 4 * 1024 * 1024
-                        if (sampleSize > maxRead.toLong()) {
-                            return true
-                        }
-                        val buf = java.nio.ByteBuffer.allocate(sampleSize.toInt().coerceAtLeast(4096))
-                        if (extractor.readSampleData(buf, 0) > 0) {
-                            return true
+        return com.yunx.app.data.network.video.AudioMediaGuard.hasReadableVideoSample(
+            openSource = {
+                val extractor = android.media.MediaExtractor()
+                try {
+                    extractor.setDataSource(file.absolutePath)
+                } catch (e: Exception) {
+                    runCatching { extractor.release() }
+                    throw e
+                }
+                object : com.yunx.app.data.network.video.VideoTrackSampleSource {
+                    override val trackCount: Int
+                        get() = extractor.trackCount
+
+                    override fun getTrackMime(trackIndex: Int): String? =
+                        extractor.getTrackFormat(trackIndex)
+                            .getString(android.media.MediaFormat.KEY_MIME)
+
+                    override fun getTrackMaxInputSize(trackIndex: Int): Int {
+                        val format = extractor.getTrackFormat(trackIndex)
+                        return if (format.containsKey(android.media.MediaFormat.KEY_MAX_INPUT_SIZE)) {
+                            runCatching { format.getInteger(android.media.MediaFormat.KEY_MAX_INPUT_SIZE) }
+                                .getOrDefault(-1)
+                        } else {
+                            -1
                         }
                     }
-                    extractor.unselectTrack(i)
+
+                    override fun selectTrack(trackIndex: Int) {
+                        extractor.selectTrack(trackIndex)
+                    }
+
+                    override fun unselectTrack(trackIndex: Int) {
+                        extractor.unselectTrack(trackIndex)
+                    }
+
+                    override val sampleTrackIndex: Int
+                        get() = extractor.sampleTrackIndex
+
+                    override fun readSampleData(buffer: java.nio.ByteBuffer): Int {
+                        buffer.clear()
+                        return extractor.readSampleData(buffer, 0)
+                    }
+
+                    override fun advance(): Boolean = extractor.advance()
+
+                    override fun close() {
+                        extractor.release()
+                    }
                 }
             }
-            false
-        } catch (_: Exception) {
-            false
-        } finally {
-            runCatching { extractor.release() }
-        }
+        )
     }
 
     private suspend fun syncSavedFileName(id: Long, currentName: String, actualRelName: String): String {

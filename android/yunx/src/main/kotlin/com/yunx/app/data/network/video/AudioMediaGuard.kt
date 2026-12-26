@@ -50,6 +50,21 @@ sealed interface DownloadedMediaGuardDecision {
 }
 
 /**
+ * 纯 Kotlin 媒体轨道样本读取抽象（兼容 Android API 24+ `MediaExtractor`，不使用 API 28+ `sampleSize`）。
+ */
+interface VideoTrackSampleSource : AutoCloseable {
+    val trackCount: Int
+    fun getTrackMime(trackIndex: Int): String?
+    fun getTrackMaxInputSize(trackIndex: Int): Int = -1
+    fun selectTrack(trackIndex: Int)
+    fun unselectTrack(trackIndex: Int)
+    val sampleTrackIndex: Int
+    fun readSampleData(buffer: java.nio.ByteBuffer): Int
+    fun advance(): Boolean
+    override fun close()
+}
+
+/**
  * 音频类型防护（纯 Kotlin，不依赖 Android/OkHttp）：
  *
  * 1. 任何解析器拿到的 URL，若响应 `Content-Type` 以 `audio/` 开头，或 URL 路径扩展名是
@@ -69,6 +84,11 @@ object AudioMediaGuard {
     private const val HEAD_SCAN_BYTES = 65_536
     private const val TAIL_SCAN_BYTES = 262_144
     private const val PURE_AUDIO_MP4_GENERIC_MAX_SIZE = 30L * 1024L * 1024L
+
+    internal const val MIN_VIDEO_SAMPLE_BUFFER_BYTES = 64 * 1024
+    internal const val DEFAULT_INITIAL_VIDEO_SAMPLE_BUFFER_BYTES = 256 * 1024
+    internal const val MAX_VIDEO_SAMPLE_BUFFER_BYTES = 8 * 1024 * 1024
+    internal const val MAX_VIDEO_SAMPLE_PROBE_STEPS = 8
 
     /** 提取 URL 路径末段的文件扩展名（小写、不含点；无扩展名返回空串）。 */
     fun extractUrlExtension(url: String): String {
@@ -158,26 +178,27 @@ object AudioMediaGuard {
     }
 
     /**
-     * 对任意解析结果执行 `audio/` 防护（保持原有单回调源兼容：尾随 lambda 明确绑定到 [contentTypeProvider]）。
+     * 对任意解析结果执行 `audio/` 防护（保持原有单回调源兼容：`sanitizeParseResult(raw) { ... }` 与
+     * `sanitizeParseResult(raw, { ... })` 均唯一绑定到 [contentTypeProvider]）。
      */
     fun sanitizeParseResult(
         result: VideoParseResult,
         contentTypeProvider: (VideoMedia) -> String? = { null }
     ): VideoParseResult = sanitizeParseResult(
         result = result,
-        motionContentTypeProvider = { null },
-        contentTypeProvider = contentTypeProvider
+        contentTypeProvider = contentTypeProvider,
+        motionContentTypeProvider = { null }
     )
 
     /**
-     * 对任意解析结果执行 `audio/` 防护（同时支持探测无扩展名 `IMAGE.motionUrl` 的响应类型）：
-     * - 丢弃所有被识别为音频的 [VideoMediaKind.VIDEO] 项（不生成视频项、不进入视频下载路径）；
-     * - 清除 [VideoMediaKind.IMAGE] 上误指向音频的 `motionUrl`（含扩展名与响应头 `audio/`）。
+     * 对任意解析结果执行 `audio/` 防护（显式三参重载，无多余默认值以免与双参调用产生重载歧义）：
+     * - [contentTypeProvider] 仅用于探测 [VideoMediaKind.VIDEO] / [VideoMediaKind.AUDIO] 主资源类型；
+     * - [motionContentTypeProvider] 独立用于探测无扩展名 [VideoMediaKind.IMAGE] 的 `motionUrl` 响应类型。
      */
     fun sanitizeParseResult(
         result: VideoParseResult,
-        motionContentTypeProvider: (VideoMedia) -> String?,
-        contentTypeProvider: (VideoMedia) -> String? = { null }
+        contentTypeProvider: (VideoMedia) -> String?,
+        motionContentTypeProvider: (VideoMedia) -> String?
     ): VideoParseResult {
         val cleaned = result.medias.mapNotNull { media ->
             when (media.kind) {
@@ -229,6 +250,101 @@ object AudioMediaGuard {
             return remuxedFile
         }
         return motionFile
+    }
+
+    /**
+     * API 24+ 兼容的视频轨可读性判定（不依赖 API 28+ `MediaExtractor.getSampleSize`）：
+     * - 必须存在 `video/` 轨道，且通过 `selectTrack`、`sampleTrackIndex`、`readSampleData` 真实读出正数样本字节（`> 0`）；
+     * - 按需从较小初始缓冲阶梯扩容至有界上限 [maxBufferBytes]（容量不足时绝不直接放行；若首帧超限则尝试后续帧，仍读不到正数样本则返回 false）；
+     * - 始终在 `finally` 中调用 `unselectTrack` 与 `close()` 释放底层 `MediaExtractor`。
+     */
+    fun hasReadableVideoSample(
+        openSource: () -> VideoTrackSampleSource,
+        initialBufferBytes: Int = DEFAULT_INITIAL_VIDEO_SAMPLE_BUFFER_BYTES,
+        maxBufferBytes: Int = MAX_VIDEO_SAMPLE_BUFFER_BYTES,
+        maxSamplesPerTrack: Int = MAX_VIDEO_SAMPLE_PROBE_STEPS
+    ): Boolean {
+        val safeMax = maxBufferBytes.coerceAtLeast(MIN_VIDEO_SAMPLE_BUFFER_BYTES)
+        val safeInit = initialBufferBytes.coerceIn(MIN_VIDEO_SAMPLE_BUFFER_BYTES, safeMax)
+        val maxSteps = maxSamplesPerTrack.coerceAtLeast(1)
+        val source = try {
+            openSource()
+        } catch (_: Exception) {
+            return false
+        }
+        return try {
+            var buffer: java.nio.ByteBuffer? = null
+            val count = source.trackCount
+            for (trackIndex in 0 until count) {
+                val mime = source.getTrackMime(trackIndex).orEmpty()
+                if (!mime.startsWith("video/", ignoreCase = true)) continue
+
+                val hint = source.getTrackMaxInputSize(trackIndex)
+                val targetCap = if (hint > 0) {
+                    hint.coerceIn(MIN_VIDEO_SAMPLE_BUFFER_BYTES, safeMax)
+                } else {
+                    safeInit
+                }
+                if (buffer == null || buffer.capacity() < targetCap) {
+                    buffer = java.nio.ByteBuffer.allocate(targetCap)
+                }
+
+                source.selectTrack(trackIndex)
+                try {
+                    var step = 0
+                    while (step < maxSteps) {
+                        val currentTrack = source.sampleTrackIndex
+                        if (currentTrack < 0) break
+                        if (currentTrack != trackIndex) {
+                            if (!source.advance()) break
+                            step++
+                            continue
+                        }
+
+                        var sampleAttemptDone = false
+                        while (!sampleAttemptDone) {
+                            val activeBuf = buffer!!
+                            activeBuf.clear()
+                            var grew = false
+                            try {
+                                val bytesRead = source.readSampleData(activeBuf)
+                                if (bytesRead > 0) {
+                                    return true
+                                }
+                                if (bytesRead < 0 && activeBuf.capacity() < safeMax) {
+                                    val nextCap = minOf(safeMax, activeBuf.capacity() * 2)
+                                    if (nextCap > activeBuf.capacity()) {
+                                        buffer = java.nio.ByteBuffer.allocate(nextCap)
+                                        grew = true
+                                    }
+                                }
+                            } catch (_: IllegalArgumentException) {
+                                if (activeBuf.capacity() < safeMax) {
+                                    val nextCap = minOf(safeMax, activeBuf.capacity() * 2)
+                                    if (nextCap > activeBuf.capacity()) {
+                                        buffer = java.nio.ByteBuffer.allocate(nextCap)
+                                        grew = true
+                                    }
+                                }
+                            }
+                            if (!grew) {
+                                sampleAttemptDone = true
+                            }
+                        }
+
+                        if (!source.advance()) break
+                        step++
+                    }
+                } finally {
+                    runCatching { source.unselectTrack(trackIndex) }
+                }
+            }
+            false
+        } catch (_: Exception) {
+            false
+        } finally {
+            runCatching { source.close() }
+        }
     }
 
     /**

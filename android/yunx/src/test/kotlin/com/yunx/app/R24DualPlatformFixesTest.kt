@@ -12,6 +12,7 @@
 
 package com.yunx.app
 
+import com.yunx.app.data.download.DownloadManager
 import com.yunx.app.data.download.DownloadPlatform
 import com.yunx.app.data.network.video.AudioMediaGuard
 import com.yunx.app.data.network.video.AudioPayloadRejectReason
@@ -22,6 +23,7 @@ import com.yunx.app.data.network.video.VideoMedia
 import com.yunx.app.data.network.video.VideoMediaKind
 import com.yunx.app.data.network.video.VideoParseResult
 import com.yunx.app.data.network.video.VideoPlatform
+import com.yunx.app.data.network.video.VideoTrackSampleSource
 import com.yunx.app.data.repository.VideoParseRepository
 import com.yunx.app.ui.screens.MediaSaveMode
 import com.yunx.app.ui.screens.VideoResultDownloadState
@@ -85,31 +87,251 @@ class R24DualPlatformFixesTest {
         )
 
         // 1) Legacy single trailing lambda MUST bind to contentTypeProvider (drops audio VIDEO, preserves IMAGE.motionUrl)
+        val trailingCalledKinds = mutableListOf<VideoMediaKind>()
         val legacyCleaned = AudioMediaGuard.sanitizeParseResult(parsed) { media ->
+            trailingCalledKinds += media.kind
             if (media.url.endsWith("no_ext_audio")) "audio/mpeg" else "video/mp4"
         }
+        assertEquals(listOf(VideoMediaKind.VIDEO), trailingCalledKinds)
         assertEquals(0, legacyCleaned.medias.count { it.kind == VideoMediaKind.VIDEO })
         assertEquals(2, legacyCleaned.medias.size)
         assertEquals(audioMotionImg.motionUrl, legacyCleaned.medias[0].motionUrl)
 
-        // 2) Named motionContentTypeProvider independently strips extensionless audio motionUrl
+        // 2) Legacy two-arg in-parens lambda sanitizeParseResult(raw, { ... }) MUST ALSO bind to contentTypeProvider
+        val inParensCalledKinds = mutableListOf<VideoMediaKind>()
+        val inParensCleaned = AudioMediaGuard.sanitizeParseResult(parsed, { media ->
+            inParensCalledKinds += media.kind
+            if (media.url.endsWith("no_ext_audio")) "audio/mpeg" else "video/mp4"
+        })
+        assertEquals(listOf(VideoMediaKind.VIDEO), inParensCalledKinds)
+        assertEquals(0, inParensCleaned.medias.count { it.kind == VideoMediaKind.VIDEO })
+        assertEquals(audioMotionImg.motionUrl, inParensCleaned.medias[0].motionUrl)
+
+        // 3) Three-arg overload keeps contentTypeProvider and motionContentTypeProvider strictly independent
+        val primarySeenUrls = mutableListOf<String>()
+        val motionSeenUrls = mutableListOf<String>()
         val motionCleaned = AudioMediaGuard.sanitizeParseResult(
-            result = parsed,
-            motionContentTypeProvider = { media ->
+            parsed,
+            { media ->
+                primarySeenUrls += media.url
+                if (media.url.endsWith("no_ext_audio")) "audio/mpeg" else "video/mp4"
+            },
+            { media ->
+                motionSeenUrls += media.motionUrl
                 when (media.motionUrl) {
                     audioMotionImg.motionUrl -> "audio/mpeg"
                     realMotionImg.motionUrl -> "video/mp4"
                     else -> null
                 }
-            },
-            contentTypeProvider = { media ->
-                if (media.url.endsWith("no_ext_audio")) "audio/mpeg" else "video/mp4"
             }
         )
+        assertEquals(listOf(noExtVideo.url), primarySeenUrls)
+        assertEquals(listOf(audioMotionImg.motionUrl, realMotionImg.motionUrl), motionSeenUrls)
         assertEquals(2, motionCleaned.medias.size)
         assertEquals("", motionCleaned.medias[0].motionUrl)
         assertEquals("", motionCleaned.medias[0].quality)
         assertEquals(realMotionImg.motionUrl, motionCleaned.medias[1].motionUrl)
+
+        // Also verify motion-only audio stripping does NOT drop extensionless VIDEO when contentTypeProvider returns video/mp4
+        val keepVideoDropAudioMotion = AudioMediaGuard.sanitizeParseResult(
+            result = parsed,
+            contentTypeProvider = { "video/mp4" },
+            motionContentTypeProvider = { media ->
+                if (media.motionUrl == audioMotionImg.motionUrl) "audio/mp4" else "video/quicktime"
+            }
+        )
+        assertEquals(1, keepVideoDropAudioMotion.medias.count { it.kind == VideoMediaKind.VIDEO })
+        val keptImages = keepVideoDropAudioMotion.medias.filter { it.kind == VideoMediaKind.IMAGE }
+        assertEquals("", keptImages[0].motionUrl)
+        assertEquals(realMotionImg.motionUrl, keptImages[1].motionUrl)
+    }
+
+    @Test
+    fun hasReadableVideoSample_isApi24CompatibleRequiresPositiveVideoSampleBoundsMemoryAndAlwaysReleases() {
+        data class FakeTrack(
+            val mime: String?,
+            val sampleSizes: List<Int>,
+            val maxInputSizeHint: Int = -1
+        )
+
+        class FakeSampleSource(private val tracks: List<FakeTrack>) : VideoTrackSampleSource {
+            var closedCount = 0
+            val unselectedTracks = mutableListOf<Int>()
+            var maxAllocatedCapacitySeen = 0
+            private var selectedTrack = -1
+            private var sampleCursor = 0
+
+            override val trackCount: Int get() = tracks.size
+            override fun getTrackMime(trackIndex: Int): String? = tracks[trackIndex].mime
+            override fun getTrackMaxInputSize(trackIndex: Int): Int = tracks[trackIndex].maxInputSizeHint
+
+            override fun selectTrack(trackIndex: Int) {
+                selectedTrack = trackIndex
+                sampleCursor = 0
+            }
+
+            override fun unselectTrack(trackIndex: Int) {
+                unselectedTracks += trackIndex
+                if (selectedTrack == trackIndex) selectedTrack = -1
+            }
+
+            override val sampleTrackIndex: Int
+                get() {
+                    if (selectedTrack !in tracks.indices) return -1
+                    return if (sampleCursor < tracks[selectedTrack].sampleSizes.size) selectedTrack else -1
+                }
+
+            override fun readSampleData(buffer: java.nio.ByteBuffer): Int {
+                maxAllocatedCapacitySeen = maxOf(maxAllocatedCapacitySeen, buffer.capacity())
+                if (selectedTrack !in tracks.indices) return -1
+                val samples = tracks[selectedTrack].sampleSizes
+                if (sampleCursor >= samples.size) return -1
+                val size = samples[sampleCursor]
+                if (size < 0) return -1
+                // Android MediaExtractor (API 24+) throws IllegalArgumentException when buffer capacity < sample size
+                if (size > buffer.capacity()) {
+                    throw IllegalArgumentException("buffer capacity ${buffer.capacity()} < sample size $size")
+                }
+                if (size > 0) {
+                    buffer.put(ByteArray(size) { 0x2A })
+                }
+                return size
+            }
+
+            override fun advance(): Boolean {
+                if (selectedTrack !in tracks.indices) return false
+                sampleCursor++
+                return sampleCursor < tracks[selectedTrack].sampleSizes.size
+            }
+
+            override fun close() {
+                closedCount++
+            }
+        }
+
+        // 1) Audio-only M4A -> rejected, extractor closed
+        val audioOnly = FakeSampleSource(listOf(FakeTrack("audio/mp4a-latm", listOf(1024, 1024))))
+        assertFalse(AudioMediaGuard.hasReadableVideoSample({ audioOnly }))
+        assertEquals(1, audioOnly.closedCount)
+
+        // 2) Video track with 0 samples or only 0-byte samples -> rejected, unselected & closed
+        val emptyVideo = FakeSampleSource(
+            listOf(
+                FakeTrack("video/avc", emptyList()),
+                FakeTrack("video/hevc", listOf(0, 0))
+            )
+        )
+        assertFalse(AudioMediaGuard.hasReadableVideoSample({ emptyVideo }))
+        assertEquals(listOf(0, 1), emptyVideo.unselectedTracks)
+        assertEquals(1, emptyVideo.closedCount)
+
+        // 3) Normal MP4/MOV whose first keyframe (1.2 MiB) exceeds initial 256 KiB buffer -> grows cleanly and passes
+        val normalMovLargeKeyframe = FakeSampleSource(
+            listOf(
+                FakeTrack("audio/mp4a-latm", listOf(512)),
+                FakeTrack("video/quicktime", listOf(1_200_000, 40_000))
+            )
+        )
+        assertTrue(
+            AudioMediaGuard.hasReadableVideoSample(
+                openSource = { normalMovLargeKeyframe },
+                initialBufferBytes = 256 * 1024,
+                maxBufferBytes = 4 * 1024 * 1024
+            )
+        )
+        assertTrue(normalMovLargeKeyframe.maxAllocatedCapacitySeen in 1_200_000..(4 * 1024 * 1024))
+        assertEquals(listOf(1), normalMovLargeKeyframe.unselectedTracks)
+        assertEquals(1, normalMovLargeKeyframe.closedCount)
+
+        // 4) Oversized/corrupt sample exceeding maxBufferBytes with no readable frame -> MUST NOT blindly pass!
+        val oversizedUnreadable = FakeSampleSource(
+            listOf(FakeTrack("video/avc", listOf(6 * 1024 * 1024)))
+        )
+        assertFalse(
+            "Buffer overflow at max cap must not pass without reading a positive sample",
+            AudioMediaGuard.hasReadableVideoSample(
+                openSource = { oversizedUnreadable },
+                initialBufferBytes = 64 * 1024,
+                maxBufferBytes = 512 * 1024
+            )
+        )
+        assertEquals(512 * 1024, oversizedUnreadable.maxAllocatedCapacitySeen)
+        assertEquals(1, oversizedUnreadable.closedCount)
+
+        // 5) High-bitrate MOV/MP4 where IDR frame 0 exceeds cap but frame 1 fits -> advances & passes without false rejection
+        val movWithSmallerSecondFrame = FakeSampleSource(
+            listOf(FakeTrack("video/hevc", listOf(1_000_000, 120_000)))
+        )
+        assertTrue(
+            AudioMediaGuard.hasReadableVideoSample(
+                openSource = { movWithSmallerSecondFrame },
+                initialBufferBytes = 64 * 1024,
+                maxBufferBytes = 512 * 1024
+            )
+        )
+        assertEquals(512 * 1024, movWithSmallerSecondFrame.maxAllocatedCapacitySeen)
+        assertEquals(1, movWithSmallerSecondFrame.closedCount)
+
+        // 6) Unexpected runtime exception during read -> returns false and STILL closes extractor
+        val throwingClosed = AtomicInteger(0)
+        assertFalse(
+            AudioMediaGuard.hasReadableVideoSample({
+                object : VideoTrackSampleSource {
+                    override val trackCount: Int = 1
+                    override fun getTrackMime(trackIndex: Int): String = "video/avc"
+                    override fun selectTrack(trackIndex: Int) = Unit
+                    override fun unselectTrack(trackIndex: Int) = Unit
+                    override val sampleTrackIndex: Int = 0
+                    override fun readSampleData(buffer: java.nio.ByteBuffer): Int {
+                        throw IllegalStateException("corrupt extractor state")
+                    }
+                    override fun advance(): Boolean = false
+                    override fun close() {
+                        throwingClosed.incrementAndGet()
+                    }
+                }
+            })
+        )
+        assertEquals(1, throwingClosed.get())
+
+        // 7) Bytecode-level API 24 compatibility check on compiled DownloadManager classes (no MediaExtractor.getSampleSize)
+        val dmBinaryPrefix = DownloadManager::class.java.name.replace('.', '/')
+        val codeSourceUrl = checkNotNull(DownloadManager::class.java.protectionDomain?.codeSource?.location)
+        val codeSourceFile = File(codeSourceUrl.toURI())
+        val dmClassPayloads = mutableListOf<Pair<String, ByteArray>>()
+        if (codeSourceFile.isFile) {
+            java.util.jar.JarFile(codeSourceFile).use { jar ->
+                val entries = jar.entries()
+                while (entries.hasMoreElements()) {
+                    val entry = entries.nextElement()
+                    val name = entry.name
+                    if (!entry.isDirectory &&
+                        (name == "$dmBinaryPrefix.class" ||
+                            (name.startsWith("$dmBinaryPrefix$") && name.endsWith(".class")))
+                    ) {
+                        dmClassPayloads += name to jar.getInputStream(entry).use { it.readBytes() }
+                    }
+                }
+            }
+        } else if (codeSourceFile.isDirectory) {
+            val pkgDir = File(codeSourceFile, dmBinaryPrefix).parentFile
+            pkgDir?.listFiles()?.forEach { f ->
+                if (f.isFile &&
+                    (f.name == "DownloadManager.class" ||
+                        (f.name.startsWith("DownloadManager$") && f.name.endsWith(".class")))
+                ) {
+                    dmClassPayloads += f.name to f.readBytes()
+                }
+            }
+        }
+        assertTrue("Expected compiled DownloadManager class entries", dmClassPayloads.size >= 2)
+        val forbiddenMethodUtf8 = "getSampleSize".toByteArray(Charsets.UTF_8)
+        for ((entryName, bytes) in dmClassPayloads) {
+            assertFalse(
+                "Compiled $entryName must not reference API 28+ MediaExtractor.getSampleSize (minSdk 24)",
+                indexOfBytes(bytes, forbiddenMethodUtf8) >= 0
+            )
+        }
     }
 
     // ---- Item 2: Live Photo real video track validation & DownloadPlatform.VIDEO scoping ----
@@ -630,5 +852,16 @@ class R24DualPlatformFixesTest {
             brand.toByteArray().copyInto(buf, 16 + idx * 4)
         }
         return buf
+    }
+
+    private fun indexOfBytes(haystack: ByteArray, needle: ByteArray): Int {
+        if (needle.isEmpty() || haystack.size < needle.size) return -1
+        outer@ for (i in 0..(haystack.size - needle.size)) {
+            for (j in needle.indices) {
+                if (haystack[i + j] != needle[j]) continue@outer
+            }
+            return i
+        }
+        return -1
     }
 }
