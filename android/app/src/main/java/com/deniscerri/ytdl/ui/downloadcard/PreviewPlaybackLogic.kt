@@ -565,7 +565,7 @@ internal object PreviewPlaybackLogic {
 
         val playlistUrl = item.playlistURL?.trim().orEmpty()
         val hasSameUrlSibling = siblings.count { sibling ->
-            sibling !== item && sameNormalizedUrl(sibling.url, rawUrl)
+            sibling !== item && sameContainerUrl(sibling.url, rawUrl)
         } > 0
         val matchesPlaylistUrl = playlistUrl.isNotBlank() && isHttpUrl(playlistUrl) && sameContainerUrl(rawUrl, playlistUrl)
 
@@ -574,7 +574,7 @@ internal object PreviewPlaybackLogic {
                 ?: return PreviewTarget.Ambiguous("Shared multi-video URL is missing a valid playlist index.")
 
             val duplicateIndexSibling = siblings.any { sibling ->
-                sibling !== item && sameNormalizedUrl(sibling.url, rawUrl) && sibling.playlistIndex == idx
+                sibling !== item && sameContainerUrl(sibling.url, rawUrl) && sibling.playlistIndex == idx
             }
             if (duplicateIndexSibling) {
                 return PreviewTarget.Ambiguous("Multiple entries share the same URL and playlist index $idx.")
@@ -648,8 +648,12 @@ internal object PreviewPlaybackLogic {
         return lower.startsWith("http://") || lower.startsWith("https://")
     }
 
-    private val resourceIdQueryParams = setOf("v", "id", "vid", "bvid", "aid", "p", "item", "media_id")
     private val xEquivalentHosts = setOf("x.com", "www.x.com", "mobile.x.com", "twitter.com", "www.twitter.com", "mobile.twitter.com")
+    private val xStatusPathRegex = Regex("^/(?:[^/]+/status|i/web/status|i/status)/[0-9]+$")
+    private val xShareTrackingParams = setOf(
+        "s", "t", "a", "ref_src", "ref_url", "src",
+        "utm_source", "utm_medium", "utm_campaign", "utm_content", "utm_term"
+    )
 
     private fun sameNormalizedUrl(a: String?, b: String?): Boolean {
         val na = a.orEmpty().trim().trimEnd('/')
@@ -658,40 +662,46 @@ internal object PreviewPlaybackLogic {
     }
 
     /**
-     * Returns true when [a] and [b] refer to the same container/post URL (ignoring trailing slash,
-     * fragment, tracking query parameters such as `?s=20`, or x.com/twitter.com host aliases),
-     * while returning false if paths differ or resource-identifying query parameters (`v`, `id`, etc.) differ.
+     * Exact normalized URL equality for all sites, plus narrow canonical matching ONLY for genuine
+     * X/Twitter status URLs (`/<user>/status/<digits>` or `/i/(web/)?status/<digits>`) with the exact
+     * same path, no credentials, standard port, and only known X share-tracking query parameters.
+     * All other hosts, paths, non-standard ports, or unknown query parameters use exact equality.
      */
     internal fun sameContainerUrl(a: String?, b: String?): Boolean {
         if (sameNormalizedUrl(a, b)) return true
-        val ua = runCatching { URI(a.orEmpty().trim()) }.getOrNull() ?: return false
-        val ub = runCatching { URI(b.orEmpty().trim()) }.getOrNull() ?: return false
-        val hostA = ua.host?.lowercase(Locale.ROOT).orEmpty()
-        val hostB = ub.host?.lowercase(Locale.ROOT).orEmpty()
-        if (hostA.isEmpty() || hostB.isEmpty()) return false
-        val sameHost = hostA == hostB || (hostA in xEquivalentHosts && hostB in xEquivalentHosts)
-        if (!sameHost) return false
-
-        val pathA = ua.path.orEmpty().trimEnd('/')
-        val pathB = ub.path.orEmpty().trimEnd('/')
-        if (pathA.isEmpty() || pathA != pathB) return false
-
-        val idParamsA = extractResourceIdParams(ua.rawQuery)
-        val idParamsB = extractResourceIdParams(ub.rawQuery)
-        return idParamsA == idParamsB
+        val canonA = canonicalizeXStatusUrl(a) ?: return false
+        val canonB = canonicalizeXStatusUrl(b) ?: return false
+        return canonA == canonB
     }
 
-    private fun extractResourceIdParams(rawQuery: String?): Map<String, String> {
-        if (rawQuery.isNullOrBlank()) return emptyMap()
-        val out = LinkedHashMap<String, String>()
-        for (part in rawQuery.split('&')) {
-            val eq = part.indexOf('=')
-            val key = (if (eq >= 0) part.substring(0, eq) else part).trim().lowercase(Locale.ROOT)
-            if (key in resourceIdQueryParams) {
-                out[key] = if (eq >= 0) part.substring(eq + 1).trim() else ""
+    private fun canonicalizeXStatusUrl(raw: String?): String? {
+        val trimmed = raw.orEmpty().trim()
+        if (!isHttpUrl(trimmed) || !hasNoUserInfo(trimmed)) return null
+        val uri = runCatching { URI(trimmed) }.getOrNull() ?: return null
+        val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: return null
+        val host = uri.host?.lowercase(Locale.ROOT) ?: return null
+        if (host !in xEquivalentHosts) return null
+
+        val isStandardPort = uri.port == -1 ||
+            (scheme == "http" && uri.port == 80) ||
+            (scheme == "https" && uri.port == 443)
+        if (!isStandardPort) return null
+
+        val path = uri.path.orEmpty().trimEnd('/')
+        if (!xStatusPathRegex.matches(path)) return null
+
+        val rawQuery = uri.rawQuery
+        if (!rawQuery.isNullOrBlank()) {
+            for (part in rawQuery.split('&')) {
+                if (part.isBlank()) continue
+                val eq = part.indexOf('=')
+                val key = (if (eq >= 0) part.substring(0, eq) else part).trim().lowercase(Locale.ROOT)
+                if (key !in xShareTrackingParams) {
+                    return null
+                }
             }
         }
-        return out
+        return "https://x.com$path"
     }
 }
 

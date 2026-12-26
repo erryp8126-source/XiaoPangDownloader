@@ -619,4 +619,62 @@ class MultiResultPreviewReuseAndPreloadTest {
         assertEquals(listOf("https://cdn.yt.test/bbb.mp4"), ytRes.tracks.map { it.url })
         assertEquals(0, remoteCalls)
     }
+
+    @Test
+    fun sameContainerUrlIsStrictOutsideXStatusAndRejectsDuplicateIndexAcrossXVariants() {
+        // 1. Non-X same-path different query params MUST NOT be treated as same container
+        val clipA = resultItem(
+            id = 1L,
+            url = "https://example.test/view?clip=A",
+            playlistURL = "https://example.test/view?clip=B",
+            playlistIndex = 1,
+        )
+        val clipB = resultItem(
+            id = 2L,
+            url = "https://example.test/view?clip=B",
+            playlistURL = "https://example.test/view?clip=B",
+            playlistIndex = 2,
+        )
+        assertFalse(PreviewPlaybackLogic.sameContainerUrl(clipA.url, clipB.url))
+        assertEquals(
+            PreviewPlaybackLogic.PreviewTarget.DirectUrl("https://example.test/view?clip=A"),
+            PreviewPlaybackLogic.resolveTarget(clipA, siblings = listOf(clipA, clipB))
+        )
+
+        // 2. Different ports MUST NOT be treated as same container
+        assertFalse(PreviewPlaybackLogic.sameContainerUrl("http://example.test:8080/v/1", "http://example.test:8081/v/1"))
+        assertFalse(PreviewPlaybackLogic.sameContainerUrl("https://x.com:8443/u/status/12345", "https://x.com/u/status/12345"))
+
+        // 3. X status URL with unknown query param, non-numeric status, or credentials MUST NOT match loosely
+        assertFalse(PreviewPlaybackLogic.sameContainerUrl("https://x.com/u/status/12345?custom=1", "https://x.com/u/status/12345"))
+        assertFalse(PreviewPlaybackLogic.sameContainerUrl("https://x.com/u/status/abc?s=20", "https://x.com/u/status/abc"))
+        assertFalse(PreviewPlaybackLogic.sameContainerUrl("https://user:pw@x.com/u/status/12345", "https://x.com/u/status/12345"))
+
+        // 4. Genuine X/Twitter status URL variants with known tracking params DO match
+        assertTrue(
+            PreviewPlaybackLogic.sameContainerUrl(
+                "https://x.com/prettyleedo/status/2128808998648598888",
+                "https://twitter.com/prettyleedo/status/2128808998648598888?s=20&t=abc&a=1"
+            )
+        )
+
+        // 5. X same-post URL variants sharing the same container with duplicate or missing index MUST be Ambiguous
+        val xDup1 = resultItem(
+            id = 10L,
+            url = "https://x.com/prettyleedo/status/2128808998648598888",
+            playlistURL = "https://x.com/prettyleedo/status/2128808998648598888?s=20",
+            playlistIndex = 1,
+        )
+        val xDup2 = resultItem(
+            id = 11L,
+            url = "https://twitter.com/prettyleedo/status/2128808998648598888?t=xyz",
+            playlistURL = "https://x.com/prettyleedo/status/2128808998648598888?s=20",
+            playlistIndex = 1,
+        )
+        assertTrue(PreviewPlaybackLogic.resolveTarget(xDup1, siblings = listOf(xDup1, xDup2)) is PreviewPlaybackLogic.PreviewTarget.Ambiguous)
+        assertTrue(PreviewPlaybackLogic.resolveTarget(xDup2, siblings = listOf(xDup1, xDup2)) is PreviewPlaybackLogic.PreviewTarget.Ambiguous)
+
+        val xNoIdx = xDup1.copy(playlistIndex = null)
+        assertTrue(PreviewPlaybackLogic.resolveTarget(xNoIdx, siblings = listOf(xNoIdx, xDup2)) is PreviewPlaybackLogic.PreviewTarget.Ambiguous)
+    }
 }
