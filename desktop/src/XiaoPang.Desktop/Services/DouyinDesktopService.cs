@@ -674,9 +674,19 @@ public sealed class DouyinDesktopService
     }
 
     public Task<string?> EnsureMotionPreviewFileAsync(string workId, DouyinPageItem page, CancellationToken ct = default) =>
-        EnsureMotionPreviewFileAsync(workId, page, null, false, null, ct);
+        EnsureMotionPreviewFileAsync(GalleryPlatform.Douyin, workId, page, null, false, null, ct);
+
+    public Task<string?> EnsureMotionPreviewFileAsync(
+        string workId,
+        DouyinPageItem page,
+        IReadOnlyDictionary<string, string>? customHeaders,
+        bool useProxy,
+        string? proxyAddress,
+        CancellationToken ct = default) =>
+        EnsureMotionPreviewFileAsync(GalleryPlatform.Douyin, workId, page, customHeaders, useProxy, proxyAddress, ct);
 
     public async Task<string?> EnsureMotionPreviewFileAsync(
+        GalleryPlatform platform,
         string workId,
         DouyinPageItem page,
         IReadOnlyDictionary<string, string>? customHeaders,
@@ -685,23 +695,50 @@ public sealed class DouyinDesktopService
         CancellationToken ct = default)
     {
         if (!page.HasMotion) return null;
-        if (page.HasLocalMotion && IsPathInsideDirectory(page.LocalMotionFile!, _previewCacheDir))
+        if (!NetworkSplitPolicy.IsSafeHttpUrl(page.MotionUrl))
+        {
+            page.LocalMotionFile = null;
+            throw new InvalidOperationException("动图媒体地址无效（仅允许 http/https 地址）。");
+        }
+        if (AudioMediaGuard.IsAudioExtension(page.MotionUrl))
+        {
+            page.LocalMotionFile = null;
+            throw new InvalidDataException("动图媒体地址为音频扩展名，已拒绝按视频加载。");
+        }
+
+        var cacheFileName = AudioMediaGuard.BuildMotionCacheFileName(platform, workId, page.PageIndex, page.MotionUrl);
+        var filePath = Path.Combine(_previewCacheDir, cacheFileName);
+
+        if (page.HasLocalMotion &&
+            IsPathInsideDirectory(page.LocalMotionFile!, _previewCacheDir) &&
+            string.Equals(Path.GetFullPath(page.LocalMotionFile!), Path.GetFullPath(filePath), StringComparison.OrdinalIgnoreCase) &&
+            AudioMediaGuard.IsValidMotionVideoFile(page.LocalMotionFile))
         {
             return page.LocalMotionFile;
         }
-        if (!NetworkSplitPolicy.IsSafeHttpUrl(page.MotionUrl))
+
+        page.LocalMotionFile = null;
+
+        if (File.Exists(filePath))
         {
-            throw new InvalidOperationException("动图媒体地址无效（仅允许 http/https 地址）。");
-        }
-        var safeWorkId = SaveArchivePolicy.SanitizePathSegment(workId, "work", maxLength: 48);
-        var filePath = Path.Combine(_previewCacheDir, $"{safeWorkId}_p{page.PageIndex:D2}_motion.mp4");
-        if (File.Exists(filePath) && new FileInfo(filePath).Length > 0)
-        {
-            page.LocalMotionFile = filePath;
-            return filePath;
+            if (AudioMediaGuard.IsValidMotionVideoFile(filePath))
+            {
+                page.LocalMotionFile = filePath;
+                return filePath;
+            }
+            try { File.Delete(filePath); } catch { }
         }
 
-        await DownloadFileAsync(page.MotionUrl, filePath, $"动图预览 第 {page.PageIndex} 页", customHeaders, useProxy, proxyAddress, ct, overwriteExisting: true);
+        await DownloadFileAsync(
+            page.MotionUrl,
+            filePath,
+            $"动图预览 第 {page.PageIndex} 页",
+            customHeaders,
+            useProxy,
+            proxyAddress,
+            ct,
+            overwriteExisting: true,
+            rejectAudioContentType: true);
         page.LocalMotionFile = filePath;
         return filePath;
     }
@@ -776,16 +813,29 @@ public sealed class DouyinDesktopService
 
             if (page.HasMotion)
             {
-                if (!page.HasLocalMotion && AudioMediaGuard.IsAudioExtension(page.MotionUrl))
+                if (AudioMediaGuard.IsAudioExtension(page.MotionUrl))
                 {
+                    page.LocalMotionFile = null;
                     _logger.Warn("DIRECT/SAVE", $"audio/ 防护：跳过音频扩展名动图 URL p{page.PageIndex}");
                 }
                 else
                 {
                     var mp4Path = Path.Combine(postDir, $"{safeTitle}_{page.PageIndex:D2}_motion.mp4");
-                    var trustedLocal = page.HasLocalMotion && IsPathInsideDirectory(page.LocalMotionFile!, _previewCacheDir)
-                        ? page.LocalMotionFile
-                        : null;
+                    var expectedCachePath = Path.Combine(
+                        _previewCacheDir,
+                        AudioMediaGuard.BuildMotionCacheFileName(result.Platform, result.WorkId, page.PageIndex, page.MotionUrl));
+                    string? trustedLocal = null;
+                    if (page.HasLocalMotion &&
+                        IsPathInsideDirectory(page.LocalMotionFile!, _previewCacheDir) &&
+                        string.Equals(Path.GetFullPath(page.LocalMotionFile!), Path.GetFullPath(expectedCachePath), StringComparison.OrdinalIgnoreCase) &&
+                        AudioMediaGuard.IsValidMotionVideoFile(page.LocalMotionFile))
+                    {
+                        trustedLocal = page.LocalMotionFile;
+                    }
+                    else if (page.HasLocalMotion)
+                    {
+                        page.LocalMotionFile = null;
+                    }
                     var (actualMp4Path, motionSize) = await SaveOneAsync($"{page.PageIndex}:motion", page.MotionUrl, trustedLocal, mp4Path, $"保存动图 p{page.PageIndex}", rejectAudioContentType: true);
                     savedVideos.Add(actualMp4Path);
                     page.SaveStatus = imageSize is not null
@@ -838,10 +888,28 @@ public sealed class DouyinDesktopService
             async (content, token) =>
             {
                 var ctHeader = content.Headers.ContentType?.MediaType;
+                var headerCheck = AudioMediaGuard.ValidateAudioContentTypeHeader(ctHeader);
+                if (!headerCheck.IsValid)
+                {
+                    throw new InvalidDataException(headerCheck.RejectReason ?? "背景音乐响应类型无效，已拒绝保存。");
+                }
                 var fileName = AudioMediaGuard.EnsureAudioFileName(safeStem, music.PlayUrl, ctHeader);
                 var targetPath = Path.Combine(postDir, fileName);
                 await using var stream = await content.ReadAsStreamAsync(token);
-                return await AssetTransfer.SaveAsync(stream, targetPath, content.Headers.ContentLength, token);
+                return await AssetTransfer.SaveAsync(
+                    stream,
+                    targetPath,
+                    content.Headers.ContentLength,
+                    token,
+                    overwriteExisting: false,
+                    validateTempFile: tempPath =>
+                    {
+                        var validation = AudioMediaGuard.ValidateAudioFile(tempPath, ctHeader, music.PlayUrl);
+                        if (!validation.IsValid)
+                        {
+                            throw new InvalidDataException(validation.RejectReason ?? "背景音乐内容校验失败，已取消保存。");
+                        }
+                    });
             });
 
         var actualPath = Path.Combine(postDir, saved.FileName);
@@ -952,7 +1020,16 @@ public sealed class DouyinDesktopService
                 throw new InvalidDataException($"响应为音频类型（{mediaType ?? "audio"}），已拒绝按视频 MP4 保存。");
             }
             await using var stream = await content.ReadAsStreamAsync(token);
-            return await AssetTransfer.SaveAsync(stream, path, content.Headers.ContentLength, token, overwriteExisting);
+            Action<string>? validator = rejectAudioContentType
+                ? tempPath =>
+                {
+                    if (!AudioMediaGuard.IsValidMotionVideoFile(tempPath))
+                    {
+                        throw new InvalidDataException("下载的动图文件不是有效视频内容（可能为音频或错误页），已拒绝按 MP4 保存。");
+                    }
+                }
+                : null;
+            return await AssetTransfer.SaveAsync(stream, path, content.Headers.ContentLength, token, overwriteExisting, validator);
         });
 
     private async Task<T> ReadAssetAsync<T>(string url, string tag,

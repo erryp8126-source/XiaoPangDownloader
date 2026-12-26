@@ -24,7 +24,8 @@ public enum GallerySaveMode
 public sealed record SaveModeAvailability(
     bool CanSaveStatic,
     bool CanSaveLivePhoto,
-    bool CanSaveVideo)
+    bool CanSaveVideo,
+    bool PreferVideoDefault = false)
 {
     public bool IsEnabled(GallerySaveMode mode) => mode switch
     {
@@ -41,22 +42,26 @@ public static class GallerySaveModePolicy
         IEnumerable<(bool HasImage, bool HasMotion, bool IsStandaloneVideo)> pages)
     {
         bool hasStatic = false;
+        bool hasNonStandaloneStatic = false;
         bool hasLive = false;
         bool hasVideo = false;
         foreach (var (hasImage, hasMotion, isStandaloneVideo) in pages)
         {
             if (hasImage) hasStatic = true;
-            if (hasImage && hasMotion) hasLive = true;
+            if (hasImage && !isStandaloneVideo) hasNonStandaloneStatic = true;
+            if (hasImage && hasMotion && !isStandaloneVideo) hasLive = true;
             if (isStandaloneVideo && hasMotion) hasVideo = true;
         }
 
-        return new SaveModeAvailability(hasStatic, hasLive, hasVideo);
+        bool preferVideoDefault = hasVideo && !hasLive && !hasNonStandaloneStatic;
+        return new SaveModeAvailability(hasStatic, hasLive, hasVideo, preferVideoDefault);
     }
 
-    /// <summary>有实况素材默认「实况」，否则有静图默认「静图」，否则「视频」。</summary>
+    /// <summary>有实况素材默认「实况」；纯独立视频默认「视频」；否则有静图默认「静图」，再否则「视频」。</summary>
     public static GallerySaveMode DefaultMode(SaveModeAvailability availability)
     {
         if (availability.CanSaveLivePhoto) return GallerySaveMode.LivePhoto;
+        if (availability.PreferVideoDefault && availability.CanSaveVideo) return GallerySaveMode.Video;
         if (availability.CanSaveStatic) return GallerySaveMode.Static;
         return GallerySaveMode.Video;
     }
@@ -68,7 +73,7 @@ public static class GallerySaveModePolicy
         GallerySaveMode mode) => mode switch
     {
         GallerySaveMode.Static => (hasImage, false),
-        GallerySaveMode.LivePhoto => (hasImage, hasImage && hasMotion),
+        GallerySaveMode.LivePhoto => isStandaloneVideo ? (false, false) : (hasImage, hasImage && hasMotion),
         GallerySaveMode.Video => (false, isStandaloneVideo && hasMotion),
         _ => (hasImage, hasMotion)
     };

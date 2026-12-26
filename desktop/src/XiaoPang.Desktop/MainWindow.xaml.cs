@@ -66,6 +66,7 @@ public partial class MainWindow : Window
     private DouyinParseResult? _currentDouyinResult;
     private string _currentDouyinInputUrl = string.Empty;
     private CancellationTokenSource? _previewCts;
+    private readonly BackgroundMusicDownloadCoordinator _bgmCoordinator = new();
     private YtDlpVideoInfo? _currentYtInfo;
     private YtDlpFormatOption? _recommendedYtFormat;
     private string _currentYtUrl = string.Empty;
@@ -929,6 +930,7 @@ public partial class MainWindow : Window
     private void ResetGalleryStageState()
     {
         CancelGalleryPreviewTasks();
+        _bgmCoordinator.BeginWork(null);
         _douyinPages.Clear();
         _currentDouyinResult = null;
         DouyinNoticeBanner.Visibility = Visibility.Collapsed;
@@ -959,6 +961,7 @@ public partial class MainWindow : Window
     {
         _currentDouyinResult = result;
         _currentDouyinInputUrl = inputUrl;
+        _bgmCoordinator.BeginWork($"{GalleryPlatformMeta.GetKey(result.Platform)}:{result.WorkId}");
         _previewCts = new CancellationTokenSource();
         var ct = _previewCts.Token;
 
@@ -1084,6 +1087,7 @@ public partial class MainWindow : Window
         try
         {
             await _douyinService.EnsureMotionPreviewFileAsync(
+                result.Platform,
                 result.WorkId,
                 page,
                 result.MediaHeaders,
@@ -1659,7 +1663,11 @@ public partial class MainWindow : Window
 
     private void OnWindowClosing(object? sender, CancelEventArgs e)
     {
-        if (!_isProcessingQueue) return;
+        if (!_isProcessingQueue)
+        {
+            _bgmCoordinator.CancelActive();
+            return;
+        }
         e.Cancel = true;
         if (_exitAfterStop) return;
         var answer = MessageBox.Show(this,
@@ -1668,12 +1676,14 @@ public partial class MainWindow : Window
         if (!_isProcessingQueue)
         {
             e.Cancel = answer != MessageBoxResult.Yes;
+            if (!e.Cancel) _bgmCoordinator.CancelActive();
             return;
         }
         if (answer == MessageBoxResult.No) WindowState = WindowState.Minimized;
         if (answer != MessageBoxResult.Yes) return;
         _exitAfterStop = true;
         IsEnabled = false;
+        _bgmCoordinator.CancelActive();
         _activeDownload?.Cancel();
     }
 
@@ -2019,13 +2029,28 @@ public partial class MainWindow : Window
 
     private async void OnDownloadBackgroundMusicClick(object sender, RoutedEventArgs e)
     {
+        if (_bgmCoordinator.IsDownloading)
+        {
+            _bgmCoordinator.CancelActive();
+            DownloadMusicButton.Content = "下载";
+            DownloadMusicButton.IsEnabled = true;
+            ShowToast("warn", "已取消背景音乐下载。", null);
+            return;
+        }
+
         if (_currentDouyinResult is not { Music: { } music } result || string.IsNullOrWhiteSpace(music.PlayUrl))
         {
             return;
         }
 
-        DownloadMusicButton.IsEnabled = false;
-        DownloadMusicButton.Content = "下载中…";
+        var workKey = $"{GalleryPlatformMeta.GetKey(result.Platform)}:{result.WorkId}";
+        if (!_bgmCoordinator.TryStart(workKey, out var lease))
+        {
+            return;
+        }
+
+        DownloadMusicButton.IsEnabled = true;
+        DownloadMusicButton.Content = "取消";
         try
         {
             var proxyAddr = YtProxyEnabledBox.IsChecked == true ? YtProxyAddressBox.Text.Trim() : null;
@@ -2033,17 +2058,34 @@ public partial class MainWindow : Window
             var (savedPath, length) = await _douyinService.SaveBackgroundMusicAsync(
                 result,
                 _saveRootDir,
-                CancellationToken.None,
+                lease.Token,
                 proxyAddr,
                 archiveMode);
+            if (!_bgmCoordinator.Complete(lease))
+            {
+                return;
+            }
             var savedName = Path.GetFileName(savedPath);
             var savedDir = Path.GetDirectoryName(savedPath) ?? _saveRootDir;
             _lastSavedDir = savedDir;
             DownloadMusicButton.Content = $"✓ {Path.GetExtension(savedName).TrimStart('.').ToUpperInvariant()}";
+            DownloadMusicButton.IsEnabled = true;
             ShowToast("success", $"背景音乐已保存：{savedName}（{DouyinPageItem.FormatBytes(length)}）", savedDir);
+        }
+        catch (OperationCanceledException)
+        {
+            if (_bgmCoordinator.Complete(lease))
+            {
+                DownloadMusicButton.Content = "下载";
+                DownloadMusicButton.IsEnabled = true;
+            }
         }
         catch (Exception ex)
         {
+            if (!_bgmCoordinator.Complete(lease))
+            {
+                return;
+            }
             DownloadMusicButton.Content = "下载";
             DownloadMusicButton.IsEnabled = true;
             ShowFailure(ex, new DownloadFeedbackContext(UsesProxy: result.UseProxyForMedia, CanRetry: false, CanReparse: false));

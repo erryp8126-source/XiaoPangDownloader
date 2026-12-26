@@ -28,7 +28,8 @@ public static class AssetTransfer
         string path,
         long? expectedSize,
         CancellationToken ct,
-        bool overwriteExisting = false)
+        bool overwriteExisting = false,
+        Action<string>? validateTempFile = null)
     {
         var destDir = Path.GetDirectoryName(path)!;
         Directory.CreateDirectory(destDir);
@@ -52,6 +53,8 @@ public static class AssetTransfer
             }
             if (length == 0 || (expectedSize.HasValue && length != expectedSize.Value))
                 throw new InvalidDataException("文件不完整，请重试。");
+            ct.ThrowIfCancellationRequested();
+            validateTempFile?.Invoke(temp);
             ct.ThrowIfCancellationRequested();
 
             string finalPath;
