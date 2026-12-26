@@ -79,6 +79,10 @@ internal class MultiResultPreviewDialog : DialogFragment() {
     private var activeJob: Job? = null
     private var playGeneration: Long = 0L
 
+    // Bounded in-memory adjacent (±1) track-selection preloader (zero network calls, no extra ExoPlayer)
+    private val previewPreloader = MultiResultPreviewPreloader(PreviewTrackSessionCache.shared)
+    private var preloadJob: Job? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setStyle(STYLE_NORMAL, R.style.StudioTheme)
@@ -157,6 +161,7 @@ internal class MultiResultPreviewDialog : DialogFragment() {
                         }
                     }
                     renderChrome(sessionViewModel.uiState.value, strings)
+                    scheduleAdjacentPreload(position)
                 }
             })
         }
@@ -215,6 +220,9 @@ internal class MultiResultPreviewDialog : DialogFragment() {
                     loopEnabled = PreviewPlaybackLogic.isLoopingAnimation(state.rows[idx].item)
                     pager?.setCurrentItem(idx, false)
                     initializedPage = true
+                    scheduleAdjacentPreload(idx)
+                } else if (structureChanged) {
+                    scheduleAdjacentPreload(currentPageIndex)
                 }
                 renderChrome(state, strings)
             }
@@ -272,6 +280,23 @@ internal class MultiResultPreviewDialog : DialogFragment() {
         )
     }
 
+    private fun scheduleAdjacentPreload(position: Int) {
+        preloadJob?.cancel()
+        preloadJob = null
+        val rowsSnapshot = currentRows
+        if (rowsSnapshot.size <= 1 || position !in rowsSnapshot.indices) return
+        val itemsSnapshot = rowsSnapshot.map { it.item }
+        val generation = previewPreloader.nextGeneration()
+        preloadJob = viewLifecycleOwner.lifecycleScope.launch(Dispatchers.Default) {
+            previewPreloader.preloadAdjacent(
+                currentIndex = position,
+                items = itemsSnapshot,
+                generation = generation,
+                isCancelled = { !coroutineContext[Job]!!.isActive },
+            )
+        }
+    }
+
     @SuppressLint("ClickableViewAccessibility")
     private fun playPage(holder: PreviewPageAdapter.PageHolder, row: MultiResultRow, forceRefresh: Boolean) {
         stopActivePlayback()
@@ -288,6 +313,7 @@ internal class MultiResultPreviewDialog : DialogFragment() {
         val cacheKey = target.cacheKey
         if (forceRefresh && cacheKey != null) {
             PreviewTrackSessionCache.shared.invalidate(cacheKey)
+            previewPreloader.invalidate(cacheKey)
         }
 
         holder.playBtn.isVisible = false
@@ -297,34 +323,32 @@ internal class MultiResultPreviewDialog : DialogFragment() {
 
         activeJob = viewLifecycleOwner.lifecycleScope.launch {
             try {
-                val cached = if (!forceRefresh && cacheKey != null) PreviewTrackSessionCache.shared.get(cacheKey) else null
-                val preParsed = if (!forceRefresh && cached == null) {
-                    PreviewPlaybackLogic.selectPreviewTracksFromFormats(row.item.formats) { url ->
-                        PreviewTrackSessionCache.shared.getHeaders(url)
-                    }.takeIf { it.isNotEmpty() }?.also { resolved ->
-                        if (cacheKey != null) PreviewTrackSessionCache.shared.put(cacheKey, resolved)
+                val resolved = PreviewPlaybackLogic.resolvePlaybackTracks(
+                    item = row.item,
+                    siblings = allItems,
+                    forceRefresh = forceRefresh,
+                    cache = PreviewTrackSessionCache.shared,
+                    preloader = previewPreloader,
+                    remoteFetcher = { resolvedTarget ->
+                        withContext(Dispatchers.IO) {
+                            when (resolvedTarget) {
+                                is PreviewPlaybackLogic.PreviewTarget.DirectUrl ->
+                                    resultViewModel.repository.getPreviewTracks(resolvedTarget.url, playlistIndex = null)
+                                is PreviewPlaybackLogic.PreviewTarget.PlaylistItem ->
+                                    resultViewModel.repository.getPreviewTracks(resolvedTarget.url, playlistIndex = resolvedTarget.playlistIndex)
+                                is PreviewPlaybackLogic.PreviewTarget.Ambiguous ->
+                                    throw IllegalStateException(resolvedTarget.reason)
+                            }
+                        }
                     }
-                } else {
-                    null
-                }
-                val usedLocalTracks = !forceRefresh && (cached != null || preParsed != null)
-                val tracks = cached ?: preParsed ?: withContext(Dispatchers.IO) {
-                    when (target) {
-                        is PreviewPlaybackLogic.PreviewTarget.DirectUrl ->
-                            resultViewModel.repository.getPreviewTracks(target.url, playlistIndex = null)
-                        is PreviewPlaybackLogic.PreviewTarget.PlaylistItem ->
-                            resultViewModel.repository.getPreviewTracks(target.url, playlistIndex = target.playlistIndex)
-                        is PreviewPlaybackLogic.PreviewTarget.Ambiguous ->
-                            throw IllegalStateException(target.reason)
-                    }
-                }.also { resolved ->
-                    if (cacheKey != null) PreviewTrackSessionCache.shared.put(cacheKey, resolved)
-                }
+                )
+                val tracks = resolved.tracks
+                val usedLocalTracks = resolved.usedLocalTracks
 
                 if (generation != playGeneration) return@launch
 
                 if (!userOverrodeLoop) {
-                    loopEnabled = PreviewPlaybackLogic.isLoopingAnimation(row.item, tracks)
+                    loopEnabled = resolved.isLoopingAnimation
                 }
 
                 val context = holder.itemView.context
@@ -372,8 +396,13 @@ internal class MultiResultPreviewDialog : DialogFragment() {
 
                     override fun onPlayerError(error: PlaybackException) {
                         if (generation != playGeneration || sharedPlayer !== playerInstance) return
-                        if (cacheKey != null) PreviewTrackSessionCache.shared.invalidate(cacheKey)
-                        PreviewTrackSessionCache.shared.invalidateHeaders(tracks.map { it.url })
+                        val failedUrls = tracks.map { it.url }
+                        if (cacheKey != null) {
+                            PreviewTrackSessionCache.shared.invalidate(cacheKey, failedUrls = failedUrls)
+                            previewPreloader.invalidate(cacheKey)
+                        } else {
+                            PreviewTrackSessionCache.shared.invalidateHeaders(failedUrls)
+                        }
                         if (usedLocalTracks) {
                             holder.playerView.post {
                                 if (generation == playGeneration && sharedPlayer === playerInstance && isAdded && view != null) {
@@ -487,17 +516,30 @@ internal class MultiResultPreviewDialog : DialogFragment() {
         prevPlayer?.release()
     }
 
+    private fun cancelPreloading(clearPrepared: Boolean) {
+        preloadJob?.cancel()
+        preloadJob = null
+        if (clearPrepared) {
+            previewPreloader.clear()
+        } else {
+            previewPreloader.nextGeneration()
+        }
+    }
+
     override fun onStop() {
+        cancelPreloading(clearPrepared = false)
         stopActivePlayback()
         super.onStop()
     }
 
     override fun onDismiss(dialog: DialogInterface) {
+        cancelPreloading(clearPrepared = true)
         stopActivePlayback()
         super.onDismiss(dialog)
     }
 
     override fun onDestroyView() {
+        cancelPreloading(clearPrepared = true)
         stopActivePlayback()
         pager = null
         counterView = null

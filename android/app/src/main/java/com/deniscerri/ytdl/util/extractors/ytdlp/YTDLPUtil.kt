@@ -192,9 +192,9 @@ class YTDLPUtil(private val context: Context, private val commandTemplateDao: Co
 
                     generatedResults.forEach {
                         if (!it.playlistURL.isNullOrBlank() && usePlaylistOriginalURL && query.contains("http")) {
-                            val previousKey = com.deniscerri.ytdl.ui.downloadcard.PreviewPlaybackLogic.resolveTarget(it).cacheKey
+                            val previousKey = com.deniscerri.ytdl.ui.downloadcard.PreviewPlaybackLogic.resolveSeedCacheKey(it, isMultiEntry = true)
                             it.playlistURL = query
-                            val updatedKey = com.deniscerri.ytdl.ui.downloadcard.PreviewPlaybackLogic.resolveTarget(it).cacheKey
+                            val updatedKey = com.deniscerri.ytdl.ui.downloadcard.PreviewPlaybackLogic.resolveSeedCacheKey(it, isMultiEntry = true)
                             if (previousKey != null && updatedKey != null && previousKey != updatedKey) {
                                 com.deniscerri.ytdl.ui.downloadcard.PreviewTrackSessionCache.shared.get(previousKey)?.let { cachedTracks ->
                                     com.deniscerri.ytdl.ui.downloadcard.PreviewTrackSessionCache.shared.put(updatedKey, cachedTracks)
@@ -775,12 +775,13 @@ class YTDLPUtil(private val context: Context, private val commandTemplateDao: Co
         val entryHeaders = jsonObjectToStringMap(jsonObject.optJSONObject("http_headers"))
         val headerCache = com.deniscerri.ytdl.ui.downloadcard.PreviewTrackSessionCache.shared
         val nonDrmFormats = arrayListOf<Format>()
+        val nonDrmRequestedFormats = arrayListOf<Format>()
 
         if (formatsInJSON != null) {
             for (i in formatsInJSON.length() - 1 downTo 0) {
                 val raw = formatsInJSON.optJSONObject(i) ?: continue
                 if (raw.optBoolean("has_drm", false)) continue
-                val parsed = runCatching { parseOneFormat(raw) }.getOrNull() ?: continue
+                val parsed = runCatching { parseOneFormat(raw) }.getOrNull() ?: parseMinimalPreviewFormat(raw) ?: continue
                 val fmtUrl = parsed.url.orEmpty().trim()
                 if (fmtUrl.startsWith("http://", true) || fmtUrl.startsWith("https://", true)) {
                     val safeHeaders = com.deniscerri.ytdl.ui.downloadcard.PreviewPlaybackLogic.filterAllowedHeaders(
@@ -800,7 +801,8 @@ class YTDLPUtil(private val context: Context, private val commandTemplateDao: Co
             for (i in 0 until reqFormats.length()) {
                 val raw = reqFormats.optJSONObject(i) ?: continue
                 if (raw.optBoolean("has_drm", false)) continue
-                val fmtUrl = raw.optString("url").trim()
+                val parsed = runCatching { parseOneFormat(raw) }.getOrNull() ?: parseMinimalPreviewFormat(raw)
+                val fmtUrl = (parsed?.url ?: raw.optString("url")).trim()
                 if (fmtUrl.startsWith("http://", true) || fmtUrl.startsWith("https://", true)) {
                     val safeHeaders = com.deniscerri.ytdl.ui.downloadcard.PreviewPlaybackLogic.filterAllowedHeaders(
                         entryHeaders,
@@ -810,17 +812,68 @@ class YTDLPUtil(private val context: Context, private val commandTemplateDao: Co
                         headerCache.rememberHeaders(fmtUrl, safeHeaders)
                     }
                 }
+                if (parsed != null) {
+                    nonDrmRequestedFormats.add(parsed)
+                }
             }
         }
 
-        val cacheKey = com.deniscerri.ytdl.ui.downloadcard.PreviewPlaybackLogic.resolveTarget(item).cacheKey ?: return
-        val selected = com.deniscerri.ytdl.ui.downloadcard.PreviewPlaybackLogic.selectPreviewTracksFromFormats(
-            formats = nonDrmFormats,
-            headerLookup = { headerCache.getHeaders(it) }
-        )
-        if (selected.isNotEmpty()) {
-            headerCache.put(cacheKey, selected)
+        val topUrl = jsonObject.optString("url").takeUnless { it == "null" || it == "None" }.orEmpty().trim()
+        val topLevelCandidate = if (topUrl.isNotEmpty()) {
+            com.deniscerri.ytdl.ui.downloadcard.PreviewPlaybackLogic.TopLevelMediaCandidate(
+                url = topUrl,
+                ext = jsonObject.optString("ext").takeUnless { it == "null" || it == "None" }.orEmpty(),
+                protocol = jsonObject.optString("protocol").takeUnless { it == "null" || it == "None" }.orEmpty(),
+                vcodec = jsonObject.optString("vcodec").takeUnless { it == "null" || it == "None" }.orEmpty(),
+                acodec = jsonObject.optString("acodec").takeUnless { it == "null" || it == "None" }.orEmpty(),
+                hasDrm = jsonObject.optBoolean("has_drm", false),
+                type = jsonObject.optString("_type").takeUnless { it == "null" || it == "None" }.orEmpty(),
+                webpageUrl = jsonObject.optString("webpage_url").takeUnless { it == "null" || it == "None" }.orEmpty(),
+                originalUrl = jsonObject.optString("original_url").takeUnless { it == "null" || it == "None" }.orEmpty(),
+                headers = entryHeaders,
+            )
+        } else {
+            null
         }
+
+        val isMultiEntry = jsonObject.optInt("playlist_count", 0) > 1 ||
+            jsonObject.optInt("n_entries", 0) > 1 ||
+            item.playlistTitle.isNotBlank() ||
+            !item.playlistURL.isNullOrBlank()
+
+        com.deniscerri.ytdl.ui.downloadcard.PreviewPlaybackLogic.seedFromParsedEntry(
+            item = item,
+            isMultiEntry = isMultiEntry,
+            formats = nonDrmFormats,
+            requestedFormats = nonDrmRequestedFormats,
+            topLevel = topLevelCandidate,
+            cache = headerCache,
+        )
+    }
+
+    private fun parseMinimalPreviewFormat(raw: JSONObject): Format? {
+        val fmtUrl = raw.optString("url").takeUnless { it == "null" || it == "None" }.orEmpty().trim()
+        if (fmtUrl.isEmpty()) return null
+        val ext = raw.optString("ext").takeUnless { it == "null" || it == "None" }.orEmpty()
+        val vcodec = raw.optString("vcodec").takeUnless { it == "null" || it == "None" }.orEmpty()
+        val acodec = raw.optString("acodec").takeUnless { it == "null" || it == "None" }.orEmpty()
+        val protocol = raw.optString("protocol").takeUnless { it == "null" || it == "None" }.orEmpty()
+        val note = raw.optString("format_note").takeUnless { it == "null" || it == "None" }.orEmpty()
+        val tbr = raw.optString("tbr").takeUnless { it == "null" || it == "None" }.orEmpty()
+        val height = raw.optString("height").takeUnless { it == "null" || it == "None" }.orEmpty()
+        val width = raw.optString("width").takeUnless { it == "null" || it == "None" }.orEmpty()
+        return Format(
+            format_id = raw.optString("format_id", ""),
+            container = ext,
+            vcodec = vcodec,
+            acodec = acodec,
+            protocol = protocol,
+            format_note = note,
+            tbr = tbr,
+            _width = width,
+            _height = height,
+            url = fmtUrl,
+        )
     }
 
     data class PreviewTrack(val url: String, val protocol: String, val headers: Map<String, String>)

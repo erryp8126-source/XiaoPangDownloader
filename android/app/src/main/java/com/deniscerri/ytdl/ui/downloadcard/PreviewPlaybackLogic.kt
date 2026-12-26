@@ -39,7 +39,12 @@ internal object PreviewPlaybackLogic {
 
     private val excludedPreviewContainers = setOf(
         "mhtml", "jpg", "jpeg", "png", "webp",
-        "vtt", "srt", "ass", "ttml", "srv1", "srv2", "srv3", "json3"
+        "vtt", "srt", "ass", "ttml", "srv1", "srv2", "srv3", "json3",
+        "html", "htm", "xhtml", "php", "asp", "aspx", "jsp", "txt", "xml", "json"
+    )
+
+    private val webpageExtensions = setOf(
+        ".html", ".htm", ".xhtml", ".php", ".asp", ".aspx", ".jsp"
     )
 
     private val previewVideoContainers = setOf("mp4", "webm", "mov", "m4v", "mkv", "3gp", "ts")
@@ -47,6 +52,31 @@ internal object PreviewPlaybackLogic {
     private val previewAudioContainers = setOf("m4a", "mp3", "aac", "opus", "ogg", "flac", "wav", "oga", "weba")
 
     private val allowedPreviewProtocols = setOf("", "http", "https", "m3u8", "m3u8_native")
+
+    data class TopLevelMediaCandidate(
+        val url: String = "",
+        val ext: String = "",
+        val protocol: String = "",
+        val vcodec: String = "",
+        val acodec: String = "",
+        val hasDrm: Boolean = false,
+        val type: String = "",
+        val webpageUrl: String = "",
+        val originalUrl: String = "",
+        val headers: Map<String, String> = emptyMap(),
+    )
+
+    data class LocalResolution(
+        val tracks: List<YTDLPUtil.PreviewTrack>,
+        val fromCache: Boolean,
+        val isLoopingAnimation: Boolean,
+    )
+
+    data class PlaybackResolution(
+        val tracks: List<YTDLPUtil.PreviewTrack>,
+        val usedLocalTracks: Boolean,
+        val isLoopingAnimation: Boolean,
+    )
 
     /**
      * Filters header maps strictly to [allowedPreviewHeaders] (case-insensitive) and rejects
@@ -79,6 +109,16 @@ internal object PreviewPlaybackLogic {
     fun selectPreviewTracksFromFormats(
         formats: List<Format>,
         headerLookup: (String) -> Map<String, String> = { emptyMap() },
+    ): List<YTDLPUtil.PreviewTrack> = selectPreviewTracksFromFormats(
+        formats = formats,
+        urlAllowed = { true },
+        headerLookup = headerLookup,
+    )
+
+    fun selectPreviewTracksFromFormats(
+        formats: List<Format>,
+        urlAllowed: (String) -> Boolean,
+        headerLookup: (String) -> Map<String, String> = { emptyMap() },
     ): List<YTDLPUtil.PreviewTrack> {
         if (formats.isEmpty()) return emptyList()
 
@@ -98,6 +138,8 @@ internal object PreviewPlaybackLogic {
         val candidates = formats.mapNotNull { format ->
             val cleanUrl = format.url.orEmpty().trim()
             if (!isHttpUrl(cleanUrl) || !hasNoUserInfo(cleanUrl)) return@mapNotNull null
+            if (!urlAllowed(cleanUrl)) return@mapNotNull null
+            if (isWebpageUrlPath(cleanUrl)) return@mapNotNull null
 
             val protocol = format.protocol.orEmpty().trim().lowercase(Locale.ROOT)
             if (protocol !in allowedPreviewProtocols) return@mapNotNull null
@@ -109,16 +151,23 @@ internal object PreviewPlaybackLogic {
 
             val vcodec = format.vcodec.trim()
             val acodec = format.acodec.trim()
-            val vcodecPresent = vcodec.isNotEmpty() && !vcodec.equals("none", ignoreCase = true) && !vcodec.equals("null", ignoreCase = true)
+            val vcodecNone = vcodec.equals("none", ignoreCase = true)
+            val vcodecMissing = vcodec.isEmpty() ||
+                vcodec.equals("null", ignoreCase = true) ||
+                vcodec.equals("unknown", ignoreCase = true)
+            val vcodecPresent = !vcodecNone && !vcodecMissing
             val acodecNone = acodec.equals("none", ignoreCase = true)
-            val acodecMissing = acodec.isEmpty() || acodec.equals("null", ignoreCase = true)
+            val acodecMissing = acodec.isEmpty() ||
+                acodec.equals("null", ignoreCase = true) ||
+                acodec.equals("unknown", ignoreCase = true)
             val hasAudio = !acodecMissing && !acodecNone
 
+            // Supports silent tweet_video MP4 where acodec="none" and vcodec is missing/unknown,
+            // while still rejecting explicit vcodec="none" (non-video) or audio-only containers.
             val hasVideo = when {
-                vcodecPresent && vcodec.equals("unknown", ignoreCase = true) -> ext in previewVideoContainers
+                vcodecNone -> false
                 vcodecPresent -> ext !in previewAudioContainers
-                acodecMissing -> ext in previewVideoContainers
-                else -> false
+                else -> ext in previewVideoContainers
             }
 
             if (!hasVideo && !hasAudio) return@mapNotNull null
@@ -232,6 +281,236 @@ internal object PreviewPlaybackLogic {
         }
 
         return emptyList()
+    }
+
+    /**
+     * Safely selects a top-level direct media URL when both `formats` and `requested_formats`
+     * are missing or empty. Strictly rejects webpages, DRM, playlists, non-HTTP, and credentialed URLs.
+     */
+    fun selectTopLevelPreviewTracks(
+        candidate: TopLevelMediaCandidate,
+        headerLookup: (String) -> Map<String, String> = { emptyMap() },
+        urlAllowed: (String) -> Boolean = { true },
+    ): List<YTDLPUtil.PreviewTrack> {
+        if (candidate.hasDrm) return emptyList()
+        val type = candidate.type.trim().lowercase(Locale.ROOT)
+        if (type in setOf("playlist", "url", "url_transparent", "multi_video")) return emptyList()
+
+        val cleanUrl = candidate.url.trim()
+        if (!isHttpUrl(cleanUrl) || !hasNoUserInfo(cleanUrl)) return emptyList()
+        if (!urlAllowed(cleanUrl)) return emptyList()
+        if (isWebpageUrlPath(cleanUrl)) return emptyList()
+
+        val protocol = candidate.protocol.trim().lowercase(Locale.ROOT)
+        if (protocol !in allowedPreviewProtocols) return emptyList()
+
+        val ext = candidate.ext.trim().lowercase(Locale.ROOT)
+        if (ext in excludedPreviewContainers) return emptyList()
+
+        val matchesPageUrl = sameNormalizedUrl(cleanUrl, candidate.webpageUrl) ||
+            sameNormalizedUrl(cleanUrl, candidate.originalUrl)
+        if (matchesPageUrl && !isDirectMediaUrlPath(cleanUrl)) {
+            return emptyList()
+        }
+
+        val vcodec = candidate.vcodec.trim()
+        val acodec = candidate.acodec.trim()
+        val vcodecNone = vcodec.equals("none", ignoreCase = true)
+        val acodecNone = acodec.equals("none", ignoreCase = true)
+        if (vcodecNone && acodecNone) return emptyList()
+
+        val vcodecPresent = !vcodecNone && vcodec.isNotEmpty() &&
+            !vcodec.equals("null", ignoreCase = true) && !vcodec.equals("unknown", ignoreCase = true)
+        val acodecPresent = !acodecNone && acodec.isNotEmpty() &&
+            !acodec.equals("null", ignoreCase = true) && !acodec.equals("unknown", ignoreCase = true)
+
+        val hasMediaSignal = ext in previewVideoContainers ||
+            ext in previewAudioContainers ||
+            protocol.startsWith("m3u8") ||
+            isDirectMediaUrlPath(cleanUrl) ||
+            vcodecPresent ||
+            acodecPresent
+        if (!hasMediaSignal) return emptyList()
+
+        val safeHeaders = filterAllowedHeaders(candidate.headers, headerLookup(cleanUrl))
+        return listOf(
+            YTDLPUtil.PreviewTrack(
+                url = cleanUrl,
+                protocol = candidate.protocol.trim(),
+                headers = safeHeaders
+            )
+        )
+    }
+
+    /**
+     * Computes a deterministic seed cache key during initial JSON parsing (before the full sibling
+     * list is assembled). When [isMultiEntry] is true and a positive playlistIndex exists on a
+     * shared/container URL, always keys by `playlist:<containerUrl>#<index>` so entries never
+     * overwrite each other under `direct:<sharedUrl>`.
+     */
+    fun resolveSeedCacheKey(item: ResultItem, isMultiEntry: Boolean = false): String? {
+        val rawUrl = item.url.trim()
+        if (!isHttpUrl(rawUrl)) return null
+        val playlistUrl = item.playlistURL?.trim().orEmpty()
+        val idx = item.playlistIndex?.takeIf { it > 0 }
+
+        if (idx != null) {
+            val matchesPlaylist = playlistUrl.isNotBlank() && isHttpUrl(playlistUrl) && sameNormalizedUrl(rawUrl, playlistUrl)
+            if (matchesPlaylist) {
+                return PreviewTarget.PlaylistItem(playlistUrl, idx).cacheKey
+            }
+            if (isMultiEntry && playlistUrl.isBlank()) {
+                return PreviewTarget.PlaylistItem(rawUrl, idx).cacheKey
+            }
+        }
+        return resolveTarget(item).cacheKey
+    }
+
+    /**
+     * Seeds [cache] from a single parsed yt-dlp entry, checking `formats`, then `requested_formats`,
+     * then top-level direct media `url` while preserving strict header allowlisting and DRM/webpage guards.
+     */
+    fun seedFromParsedEntry(
+        item: ResultItem,
+        isMultiEntry: Boolean,
+        formats: List<Format>,
+        requestedFormats: List<Format> = emptyList(),
+        topLevel: TopLevelMediaCandidate? = null,
+        cache: PreviewTrackSessionCache = PreviewTrackSessionCache.shared,
+    ): List<YTDLPUtil.PreviewTrack> {
+        val cacheKey = resolveSeedCacheKey(item, isMultiEntry = isMultiEntry) ?: return emptyList()
+        val headerLookup: (String) -> Map<String, String> = { cache.getHeaders(it) }
+
+        val selected = selectPreviewTracksFromFormats(formats, headerLookup = headerLookup)
+            .ifEmpty { selectPreviewTracksFromFormats(requestedFormats, headerLookup = headerLookup) }
+            .ifEmpty {
+                if (topLevel != null) {
+                    selectTopLevelPreviewTracks(topLevel, headerLookup = headerLookup)
+                } else {
+                    emptyList()
+                }
+            }
+
+        if (selected.isNotEmpty()) {
+            selected.forEach { track ->
+                if (track.headers.isNotEmpty()) {
+                    cache.rememberHeaders(track.url, track.headers)
+                }
+            }
+            cache.put(cacheKey, selected)
+        }
+        return selected
+    }
+
+    /**
+     * Resolves preview tracks strictly from in-memory session cache or already-parsed item formats
+     * (zero network / API calls). Never re-picks expired or previously-failed URLs.
+     */
+    fun resolveLocalTracks(
+        item: ResultItem,
+        siblings: List<ResultItem> = emptyList(),
+        cache: PreviewTrackSessionCache = PreviewTrackSessionCache.shared,
+    ): LocalResolution? {
+        val target = resolveTarget(item, siblings = siblings)
+        val cacheKey = target.cacheKey ?: return null
+
+        val cached = cache.get(cacheKey)
+        if (!cached.isNullOrEmpty()) {
+            return LocalResolution(
+                tracks = cached,
+                fromCache = true,
+                isLoopingAnimation = isLoopingAnimation(item, cached),
+            )
+        }
+
+        // If this key previously expired or failed playback, do NOT re-pick stale URLs from item.formats.
+        if (cache.isLocalFallbackBlocked(cacheKey)) {
+            return null
+        }
+
+        val preParsed = selectPreviewTracksFromFormats(
+            formats = item.formats,
+            headerLookup = { url -> cache.getHeaders(url) },
+            urlAllowed = { url -> !cache.isUrlRejected(url) },
+        )
+        if (preParsed.isEmpty()) return null
+
+        cache.put(cacheKey, preParsed)
+        return LocalResolution(
+            tracks = preParsed,
+            fromCache = false,
+            isLoopingAnimation = isLoopingAnimation(item, preParsed),
+        )
+    }
+
+    /**
+     * Unified playback track resolver shared by MultiResultPreviewDialog and unit tests:
+     * 1. When `!forceRefresh`, prefers [preloader] / [cache] / local formats (0 network calls).
+     * 2. When `forceRefresh` or no valid local track exists, invokes [remoteFetcher] once and caches.
+     */
+    suspend fun resolvePlaybackTracks(
+        item: ResultItem,
+        siblings: List<ResultItem> = emptyList(),
+        forceRefresh: Boolean = false,
+        cache: PreviewTrackSessionCache = PreviewTrackSessionCache.shared,
+        preloader: MultiResultPreviewPreloader? = null,
+        remoteFetcher: suspend (PreviewTarget) -> List<YTDLPUtil.PreviewTrack>,
+    ): PlaybackResolution {
+        val target = resolveTarget(item, siblings = siblings)
+        if (target is PreviewTarget.Ambiguous) {
+            throw IllegalStateException(target.reason)
+        }
+        val cacheKey = target.cacheKey
+
+        if (forceRefresh && cacheKey != null) {
+            cache.invalidate(cacheKey)
+            preloader?.invalidate(cacheKey)
+        }
+
+        if (!forceRefresh && cacheKey != null) {
+            val preloaded = preloader?.consumePrepared(cacheKey)
+            if (preloaded != null && preloaded.tracks.isNotEmpty() && !cache.isLocalFallbackBlocked(cacheKey)) {
+                val stillValid = preloaded.tracks.all { !cache.isUrlRejected(it.url) }
+                if (stillValid) {
+                    return PlaybackResolution(
+                        tracks = preloaded.tracks,
+                        usedLocalTracks = true,
+                        isLoopingAnimation = preloaded.isLoopingAnimation,
+                    )
+                }
+            }
+
+            val local = resolveLocalTracks(item, siblings = siblings, cache = cache)
+            if (local != null && local.tracks.isNotEmpty()) {
+                return PlaybackResolution(
+                    tracks = local.tracks,
+                    usedLocalTracks = true,
+                    isLoopingAnimation = local.isLoopingAnimation,
+                )
+            }
+        }
+
+        val remoteTracks = remoteFetcher(target)
+        if (cacheKey != null && remoteTracks.isNotEmpty()) {
+            cache.put(cacheKey, remoteTracks)
+        }
+        return PlaybackResolution(
+            tracks = remoteTracks,
+            usedLocalTracks = false,
+            isLoopingAnimation = isLoopingAnimation(item, remoteTracks),
+        )
+    }
+
+    private fun isWebpageUrlPath(rawUrl: String): Boolean {
+        val cleanPath = rawUrl.substringBefore('?').substringBefore('#').lowercase(Locale.ROOT)
+        return webpageExtensions.any { cleanPath.endsWith(it) }
+    }
+
+    private fun isDirectMediaUrlPath(rawUrl: String): Boolean {
+        val cleanPath = rawUrl.substringBefore('?').substringBefore('#').lowercase(Locale.ROOT)
+        if (cleanPath.contains("/tweet_video/")) return true
+        val ext = cleanPath.substringAfterLast('.', "")
+        return ext == "m3u8" || ext in previewVideoContainers || ext in previewAudioContainers
     }
 
     private fun parseNumericTbr(raw: String?): Double {
@@ -378,11 +657,15 @@ internal class PreviewTrackSessionCache(
     private val lock = Any()
     private val store = LinkedHashMap<String, Entry>(maxEntries + 1, 0.75f, true)
     private val headerStore = LinkedHashMap<String, HeaderEntry>(maxHeaderEntries + 1, 0.75f, true)
+    private val blockedLocalKeys = LinkedHashMap<String, Long>(maxEntries + 1, 0.75f, true)
+    private val rejectedUrls = LinkedHashMap<String, Long>(maxHeaderEntries + 1, 0.75f, true)
 
     fun get(key: String): List<YTDLPUtil.PreviewTrack>? = synchronized(lock) {
         val entry = store[key] ?: return null
         if (clockMs() - entry.savedAtMs > ttlMs) {
             store.remove(key)
+            val now = clockMs()
+            markBlockedLocked(key, entry.tracks.map { it.url }, now)
             return null
         }
         entry.tracks
@@ -391,7 +674,12 @@ internal class PreviewTrackSessionCache(
     fun put(key: String, tracks: List<YTDLPUtil.PreviewTrack>) {
         if (tracks.isEmpty()) return
         synchronized(lock) {
-            store[key] = Entry(tracks = tracks, savedAtMs = clockMs())
+            val now = clockMs()
+            store[key] = Entry(tracks = tracks, savedAtMs = now)
+            blockedLocalKeys.remove(key)
+            for (track in tracks) {
+                rejectedUrls.remove(track.url.trim())
+            }
             while (store.size > maxEntries) {
                 val eldest = store.entries.iterator().next().key
                 store.remove(eldest)
@@ -432,15 +720,52 @@ internal class PreviewTrackSessionCache(
         }
     }
 
-    fun invalidate(key: String) {
+    fun invalidate(key: String, failedUrls: Collection<String> = emptyList()) {
         synchronized(lock) {
-            store.remove(key)
+            val removed = store.remove(key)
+            val allFailed = LinkedHashSet<String>()
+            removed?.tracks?.forEach { allFailed.add(it.url.trim()) }
+            failedUrls.forEach { u ->
+                val clean = u.trim()
+                if (clean.isNotEmpty()) allFailed.add(clean)
+            }
+            for (u in allFailed) {
+                headerStore.remove(u)
+            }
+            markBlockedLocked(key, allFailed, clockMs())
+        }
+    }
+
+    fun isLocalFallbackBlocked(key: String): Boolean = synchronized(lock) {
+        key in blockedLocalKeys
+    }
+
+    fun isUrlRejected(url: String): Boolean = synchronized(lock) {
+        url.trim() in rejectedUrls
+    }
+
+    private fun markBlockedLocked(key: String, urls: Collection<String>, nowMs: Long) {
+        blockedLocalKeys[key] = nowMs
+        while (blockedLocalKeys.size > maxEntries * 2) {
+            val eldest = blockedLocalKeys.entries.iterator().next().key
+            blockedLocalKeys.remove(eldest)
+        }
+        for (raw in urls) {
+            val clean = raw.trim()
+            if (clean.isEmpty()) continue
+            rejectedUrls[clean] = nowMs
+        }
+        while (rejectedUrls.size > maxHeaderEntries * 2) {
+            val eldest = rejectedUrls.entries.iterator().next().key
+            rejectedUrls.remove(eldest)
         }
     }
 
     fun clear() = synchronized(lock) {
         store.clear()
         headerStore.clear()
+        blockedLocalKeys.clear()
+        rejectedUrls.clear()
     }
 
     val size: Int
@@ -452,4 +777,117 @@ internal class PreviewTrackSessionCache(
     companion object {
         val shared = PreviewTrackSessionCache()
     }
+}
+
+/**
+ * Bounded, cancellable in-memory adjacent preloader for multi-item preview.
+ *
+ * Preload layer: Track selection & playback-plan preparation strictly ABOVE ExoPlayer.
+ * - Preloads ONLY the immediate previous and next items (`currentIndex - 1`, `currentIndex + 1`).
+ * - Reuses [PreviewPlaybackLogic.resolveLocalTracks] (session cache / parsed formats, ZERO extra API calls).
+ * - Strictly bounded to at most 2 prepared entries; non-adjacent entries are evicted on slide.
+ * - Never auto-plays, never pre-downloads media segments, never creates a second ExoPlayer.
+ * - Generation-guarded so stale/cancelled preload tasks can never pollute the current page.
+ */
+internal class MultiResultPreviewPreloader(
+    private val cache: PreviewTrackSessionCache = PreviewTrackSessionCache.shared,
+    private val maxPrepared: Int = 2,
+) {
+    data class PreparedPlan(
+        val cacheKey: String,
+        val tracks: List<YTDLPUtil.PreviewTrack>,
+        val isLoopingAnimation: Boolean,
+        val generation: Long,
+    )
+
+    private val lock = Any()
+    private val prepared = LinkedHashMap<String, PreparedPlan>(maxPrepared + 1, 0.75f, true)
+    private var activeGeneration: Long = 0L
+
+    fun nextGeneration(): Long = synchronized(lock) {
+        ++activeGeneration
+    }
+
+    fun currentGeneration(): Long = synchronized(lock) { activeGeneration }
+
+    fun adjacentIndices(currentIndex: Int, totalCount: Int): List<Int> {
+        if (totalCount <= 1 || currentIndex !in 0 until totalCount) return emptyList()
+        val out = ArrayList<Int>(2)
+        if (currentIndex + 1 < totalCount) out.add(currentIndex + 1)
+        if (currentIndex - 1 >= 0) out.add(currentIndex - 1)
+        return out
+    }
+
+    fun preloadAdjacent(
+        currentIndex: Int,
+        items: List<ResultItem>,
+        generation: Long,
+        isCancelled: () -> Boolean = { false },
+    ): List<String> {
+        if (isCancelled() || generation != currentGeneration()) return emptyList()
+        val indices = adjacentIndices(currentIndex, items.size)
+        val allowedKeys = LinkedHashSet<String>()
+        val preparedNow = ArrayList<String>(2)
+
+        for (idx in indices) {
+            if (isCancelled() || generation != currentGeneration()) return preparedNow
+            val item = items.getOrNull(idx) ?: continue
+            val key = PreviewPlaybackLogic.resolveTarget(item, siblings = items).cacheKey ?: continue
+            allowedKeys.add(key)
+
+            val local = PreviewPlaybackLogic.resolveLocalTracks(item, siblings = items, cache = cache) ?: continue
+            if (isCancelled() || generation != currentGeneration()) return preparedNow
+
+            synchronized(lock) {
+                if (generation != activeGeneration) return preparedNow
+                prepared[key] = PreparedPlan(
+                    cacheKey = key,
+                    tracks = local.tracks,
+                    isLoopingAnimation = local.isLoopingAnimation,
+                    generation = generation,
+                )
+                preparedNow.add(key)
+            }
+        }
+
+        synchronized(lock) {
+            if (generation != activeGeneration) return preparedNow
+            // Retain only current adjacent window and respect strict upper bound
+            val iter = prepared.entries.iterator()
+            while (iter.hasNext()) {
+                val entry = iter.next()
+                if (entry.key !in allowedKeys) {
+                    iter.remove()
+                }
+            }
+            while (prepared.size > maxPrepared) {
+                val eldest = prepared.entries.iterator().next().key
+                prepared.remove(eldest)
+            }
+        }
+        return preparedNow
+    }
+
+    fun peekPrepared(cacheKey: String): PreparedPlan? = synchronized(lock) {
+        prepared[cacheKey]
+    }
+
+    fun consumePrepared(cacheKey: String): PreparedPlan? = synchronized(lock) {
+        val plan = prepared.remove(cacheKey) ?: return null
+        if (cache.isLocalFallbackBlocked(cacheKey)) return null
+        if (plan.tracks.any { cache.isUrlRejected(it.url) }) return null
+        plan
+    }
+
+    fun invalidate(cacheKey: String) = synchronized(lock) {
+        prepared.remove(cacheKey)
+    }
+
+    fun clear() = synchronized(lock) {
+        activeGeneration++
+        prepared.clear()
+    }
+
+    val preparedSize: Int
+        get() = synchronized(lock) { prepared.size }
 }
