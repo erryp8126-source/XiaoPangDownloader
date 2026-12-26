@@ -345,22 +345,27 @@ internal object PreviewPlaybackLogic {
     /**
      * Computes a deterministic seed cache key during initial JSON parsing (before the full sibling
      * list is assembled). When [isMultiEntry] is true and a positive playlistIndex exists on a
-     * shared/container URL, always keys by `playlist:<containerUrl>#<index>` so entries never
-     * overwrite each other under `direct:<sharedUrl>`.
+     * shared/container URL (including query-variant or x.com/twitter.com container URLs), always
+     * keys by `playlist:<containerUrl>#<index>` so entries never overwrite each other under
+     * `direct:<sharedUrl>`.
      */
     fun resolveSeedCacheKey(item: ResultItem, isMultiEntry: Boolean = false): String? {
         val rawUrl = item.url.trim()
         if (!isHttpUrl(rawUrl)) return null
         val playlistUrl = item.playlistURL?.trim().orEmpty()
         val idx = item.playlistIndex?.takeIf { it > 0 }
+        val hasValidPlaylistUrl = playlistUrl.isNotBlank() && isHttpUrl(playlistUrl)
+
+        if (hasValidPlaylistUrl && sameContainerUrl(rawUrl, playlistUrl)) {
+            return if (idx != null) PreviewTarget.PlaylistItem(playlistUrl, idx).cacheKey else null
+        }
 
         if (idx != null) {
-            val matchesPlaylist = playlistUrl.isNotBlank() && isHttpUrl(playlistUrl) && sameNormalizedUrl(rawUrl, playlistUrl)
-            if (matchesPlaylist) {
-                return PreviewTarget.PlaylistItem(playlistUrl, idx).cacheKey
-            }
             if (isMultiEntry && playlistUrl.isBlank()) {
                 return PreviewTarget.PlaylistItem(rawUrl, idx).cacheKey
+            }
+            if (isMultiEntry && hasValidPlaylistUrl) {
+                return PreviewTarget.PlaylistItem(playlistUrl, idx).cacheKey
             }
         }
         return resolveTarget(item).cacheKey
@@ -369,6 +374,12 @@ internal object PreviewPlaybackLogic {
     /**
      * Seeds [cache] from a single parsed yt-dlp entry, checking `formats`, then `requested_formats`,
      * then top-level direct media `url` while preserving strict header allowlisting and DRM/webpage guards.
+     *
+     * When [isMultiEntry] has a non-empty [ResultItem.playlistURL] whose path differs from [ResultItem.url]
+     * (could be either an independent playlist video like YouTube `watch?v=...` or a shared raw URL with
+     * a distinct container URL), seeds `playlist:<playlistURL>#<index>` and only populates `direct:<rawUrl>`
+     * while `<rawUrl>` remains unshared; if a second index shares `<rawUrl>`, `direct:<rawUrl>` is evicted
+     * so no wrong item ever resides under an ambiguous `direct:` key.
      */
     fun seedFromParsedEntry(
         item: ResultItem,
@@ -398,6 +409,19 @@ internal object PreviewPlaybackLogic {
                 }
             }
             cache.put(cacheKey, selected)
+
+            val rawUrl = item.url.trim()
+            val playlistUrl = item.playlistURL?.trim().orEmpty()
+            val idx = item.playlistIndex?.takeIf { it > 0 }
+            if (isMultiEntry && idx != null && playlistUrl.isNotBlank() && isHttpUrl(playlistUrl) &&
+                isHttpUrl(rawUrl) && !sameContainerUrl(rawUrl, playlistUrl)
+            ) {
+                cache.putDirectIfUnshared(
+                    directKey = PreviewTarget.DirectUrl(rawUrl).cacheKey!!,
+                    ownerKey = cacheKey,
+                    tracks = selected,
+                )
+            }
         }
         return selected
     }
@@ -469,15 +493,12 @@ internal object PreviewPlaybackLogic {
 
         if (!forceRefresh && cacheKey != null) {
             val preloaded = preloader?.consumePrepared(cacheKey)
-            if (preloaded != null && preloaded.tracks.isNotEmpty() && !cache.isLocalFallbackBlocked(cacheKey)) {
-                val stillValid = preloaded.tracks.all { !cache.isUrlRejected(it.url) }
-                if (stillValid) {
-                    return PlaybackResolution(
-                        tracks = preloaded.tracks,
-                        usedLocalTracks = true,
-                        isLoopingAnimation = preloaded.isLoopingAnimation,
-                    )
-                }
+            if (preloaded != null && preloaded.tracks.isNotEmpty()) {
+                return PlaybackResolution(
+                    tracks = preloaded.tracks,
+                    usedLocalTracks = true,
+                    isLoopingAnimation = preloaded.isLoopingAnimation,
+                )
             }
 
             val local = resolveLocalTracks(item, siblings = siblings, cache = cache)
@@ -546,7 +567,7 @@ internal object PreviewPlaybackLogic {
         val hasSameUrlSibling = siblings.count { sibling ->
             sibling !== item && sameNormalizedUrl(sibling.url, rawUrl)
         } > 0
-        val matchesPlaylistUrl = playlistUrl.isNotBlank() && isHttpUrl(playlistUrl) && sameNormalizedUrl(rawUrl, playlistUrl)
+        val matchesPlaylistUrl = playlistUrl.isNotBlank() && isHttpUrl(playlistUrl) && sameContainerUrl(rawUrl, playlistUrl)
 
         if (hasSameUrlSibling || matchesPlaylistUrl) {
             val idx = item.playlistIndex?.takeIf { it > 0 }
@@ -627,10 +648,50 @@ internal object PreviewPlaybackLogic {
         return lower.startsWith("http://") || lower.startsWith("https://")
     }
 
+    private val resourceIdQueryParams = setOf("v", "id", "vid", "bvid", "aid", "p", "item", "media_id")
+    private val xEquivalentHosts = setOf("x.com", "www.x.com", "mobile.x.com", "twitter.com", "www.twitter.com", "mobile.twitter.com")
+
     private fun sameNormalizedUrl(a: String?, b: String?): Boolean {
         val na = a.orEmpty().trim().trimEnd('/')
         val nb = b.orEmpty().trim().trimEnd('/')
         return na.isNotEmpty() && na == nb
+    }
+
+    /**
+     * Returns true when [a] and [b] refer to the same container/post URL (ignoring trailing slash,
+     * fragment, tracking query parameters such as `?s=20`, or x.com/twitter.com host aliases),
+     * while returning false if paths differ or resource-identifying query parameters (`v`, `id`, etc.) differ.
+     */
+    internal fun sameContainerUrl(a: String?, b: String?): Boolean {
+        if (sameNormalizedUrl(a, b)) return true
+        val ua = runCatching { URI(a.orEmpty().trim()) }.getOrNull() ?: return false
+        val ub = runCatching { URI(b.orEmpty().trim()) }.getOrNull() ?: return false
+        val hostA = ua.host?.lowercase(Locale.ROOT).orEmpty()
+        val hostB = ub.host?.lowercase(Locale.ROOT).orEmpty()
+        if (hostA.isEmpty() || hostB.isEmpty()) return false
+        val sameHost = hostA == hostB || (hostA in xEquivalentHosts && hostB in xEquivalentHosts)
+        if (!sameHost) return false
+
+        val pathA = ua.path.orEmpty().trimEnd('/')
+        val pathB = ub.path.orEmpty().trimEnd('/')
+        if (pathA.isEmpty() || pathA != pathB) return false
+
+        val idParamsA = extractResourceIdParams(ua.rawQuery)
+        val idParamsB = extractResourceIdParams(ub.rawQuery)
+        return idParamsA == idParamsB
+    }
+
+    private fun extractResourceIdParams(rawQuery: String?): Map<String, String> {
+        if (rawQuery.isNullOrBlank()) return emptyMap()
+        val out = LinkedHashMap<String, String>()
+        for (part in rawQuery.split('&')) {
+            val eq = part.indexOf('=')
+            val key = (if (eq >= 0) part.substring(0, eq) else part).trim().lowercase(Locale.ROOT)
+            if (key in resourceIdQueryParams) {
+                out[key] = if (eq >= 0) part.substring(eq + 1).trim() else ""
+            }
+        }
+        return out
     }
 }
 
@@ -659,6 +720,7 @@ internal class PreviewTrackSessionCache(
     private val headerStore = LinkedHashMap<String, HeaderEntry>(maxHeaderEntries + 1, 0.75f, true)
     private val blockedLocalKeys = LinkedHashMap<String, Long>(maxEntries + 1, 0.75f, true)
     private val rejectedUrls = LinkedHashMap<String, Long>(maxHeaderEntries + 1, 0.75f, true)
+    private val directKeyOwners = LinkedHashMap<String, String?>(maxEntries + 1, 0.75f, true)
 
     fun get(key: String): List<YTDLPUtil.PreviewTrack>? = synchronized(lock) {
         val entry = store[key] ?: return null
@@ -674,16 +736,46 @@ internal class PreviewTrackSessionCache(
     fun put(key: String, tracks: List<YTDLPUtil.PreviewTrack>) {
         if (tracks.isEmpty()) return
         synchronized(lock) {
-            val now = clockMs()
-            store[key] = Entry(tracks = tracks, savedAtMs = now)
-            blockedLocalKeys.remove(key)
-            for (track in tracks) {
-                rejectedUrls.remove(track.url.trim())
+            putLocked(key, tracks)
+        }
+    }
+
+    /**
+     * Populates a `direct:<url>` cache key during multi-entry seeding only while `<url>` is unique.
+     * If a second distinct [ownerKey] shares the same [directKey], evicts [directKey] and marks it
+     * as shared (`null` owner) so no ambiguous `direct:` entry can ever serve the wrong item.
+     */
+    fun putDirectIfUnshared(directKey: String, ownerKey: String, tracks: List<YTDLPUtil.PreviewTrack>) {
+        if (tracks.isEmpty()) return
+        synchronized(lock) {
+            if (directKeyOwners.containsKey(directKey)) {
+                val existingOwner = directKeyOwners[directKey]
+                if (existingOwner != ownerKey) {
+                    directKeyOwners[directKey] = null
+                    store.remove(directKey)
+                    return
+                }
+            } else {
+                directKeyOwners[directKey] = ownerKey
+                while (directKeyOwners.size > maxEntries * 2) {
+                    val eldest = directKeyOwners.entries.iterator().next().key
+                    directKeyOwners.remove(eldest)
+                }
             }
-            while (store.size > maxEntries) {
-                val eldest = store.entries.iterator().next().key
-                store.remove(eldest)
-            }
+            putLocked(directKey, tracks)
+        }
+    }
+
+    private fun putLocked(key: String, tracks: List<YTDLPUtil.PreviewTrack>) {
+        val now = clockMs()
+        store[key] = Entry(tracks = tracks, savedAtMs = now)
+        blockedLocalKeys.remove(key)
+        for (track in tracks) {
+            rejectedUrls.remove(track.url.trim())
+        }
+        while (store.size > maxEntries) {
+            val eldest = store.entries.iterator().next().key
+            store.remove(eldest)
         }
     }
 
@@ -766,6 +858,7 @@ internal class PreviewTrackSessionCache(
         headerStore.clear()
         blockedLocalKeys.clear()
         rejectedUrls.clear()
+        directKeyOwners.clear()
     }
 
     val size: Int
@@ -872,11 +965,11 @@ internal class MultiResultPreviewPreloader(
         prepared[cacheKey]
     }
 
-    fun consumePrepared(cacheKey: String): PreparedPlan? = synchronized(lock) {
-        val plan = prepared.remove(cacheKey) ?: return null
-        if (cache.isLocalFallbackBlocked(cacheKey)) return null
-        if (plan.tracks.any { cache.isUrlRejected(it.url) }) return null
-        plan
+    fun consumePrepared(cacheKey: String): PreparedPlan? {
+        val plan = synchronized(lock) { prepared.remove(cacheKey) } ?: return null
+        val currentTracks = cache.get(cacheKey) ?: return null
+        if (currentTracks != plan.tracks) return null
+        return plan
     }
 
     fun invalidate(cacheKey: String) = synchronized(lock) {

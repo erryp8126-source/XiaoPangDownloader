@@ -382,4 +382,241 @@ class MultiResultPreviewReuseAndPreloadTest {
         assertTrue(res.isLoopingAnimation)
         assertEquals(listOf("https://video.twimg.com/tweet_video/remote_ok.mp4"), res.tracks.map { it.url })
     }
+
+    @Test
+    fun consumePreparedDiscardsPlanWhenCacheExpiresReplacedOrClearedUnderFakeClock() = runBlocking {
+        var now = 10_000L
+        val cache = PreviewTrackSessionCache(maxEntries = 16, ttlMs = 5_000L, clockMs = { now })
+        val preloader = MultiResultPreviewPreloader(cache = cache, maxPrepared = 2)
+        val postUrl = "https://x.com/u/status/preload_ttl"
+
+        val oldUrl = "https://video.twimg.com/tweet_video/old_2.mp4"
+        val refreshedUrl = "https://video.twimg.com/tweet_video/refreshed_2.mp4"
+        val items = listOf(1, 2).map { idx ->
+            val fmt = Format(
+                format_id = "0",
+                container = "mp4",
+                vcodec = "",
+                acodec = "none",
+                protocol = "https",
+                url = if (idx == 2) oldUrl else "https://video.twimg.com/tweet_video/old_1.mp4",
+            )
+            resultItem(
+                id = idx.toLong(),
+                url = postUrl,
+                title = "Item $idx",
+                playlistURL = postUrl,
+                playlistIndex = idx,
+                formats = listOf(fmt),
+            )
+        }
+        val key2 = "playlist:$postUrl#2"
+
+        // Case 1: Preload item #2, then advance clock past TTL -> consumePrepared MUST discard stale plan
+        // and resolvePlaybackTracks MUST NOT re-pick oldUrl from item.formats (must fetch fresh).
+        val g1 = preloader.nextGeneration()
+        assertEquals(listOf(key2), preloader.preloadAdjacent(currentIndex = 0, items = items, generation = g1))
+        now += 6_000L
+        var remoteCalls = 0
+        val afterExpiry = PreviewPlaybackLogic.resolvePlaybackTracks(
+            item = items[1],
+            siblings = items,
+            forceRefresh = false,
+            cache = cache,
+            preloader = preloader,
+            remoteFetcher = {
+                remoteCalls++
+                listOf(YTDLPUtil.PreviewTrack(refreshedUrl, "https", emptyMap()))
+            }
+        )
+        assertEquals(1, remoteCalls)
+        assertFalse(afterExpiry.usedLocalTracks)
+        assertEquals(listOf(refreshedUrl), afterExpiry.tracks.map { it.url })
+
+        // Case 2: Preload item #2 with refreshedUrl, then replace cache entry with newerUrl ->
+        // consumePrepared MUST discard old plan and normal branch returns newerUrl (0 remote calls).
+        val g2 = preloader.nextGeneration()
+        assertEquals(listOf(key2), preloader.preloadAdjacent(currentIndex = 0, items = items, generation = g2))
+        val newerUrl = "https://video.twimg.com/tweet_video/newer_2.mp4"
+        cache.put(key2, listOf(YTDLPUtil.PreviewTrack(newerUrl, "https", emptyMap())))
+
+        val afterReplace = PreviewPlaybackLogic.resolvePlaybackTracks(
+            item = items[1],
+            siblings = items,
+            forceRefresh = false,
+            cache = cache,
+            preloader = preloader,
+            remoteFetcher = {
+                remoteCalls++
+                error("Should have used replaced live cache entry")
+            }
+        )
+        assertEquals(1, remoteCalls)
+        assertTrue(afterReplace.usedLocalTracks)
+        assertEquals(listOf(newerUrl), afterReplace.tracks.map { it.url })
+
+        // Case 3: Preload item #2, then cache.clear() -> consumePrepared MUST return null
+        val g3 = preloader.nextGeneration()
+        assertEquals(listOf(key2), preloader.preloadAdjacent(currentIndex = 0, items = items, generation = g3))
+        cache.clear()
+        assertNull(preloader.consumePrepared(key2))
+    }
+
+    @Test
+    fun samePostDifferentContainerUrlAndTopLevelOnlyHitsCacheWithZeroRemoteCallsAndPreservesIndependentItems() = runBlocking {
+        val cache = PreviewTrackSessionCache(maxEntries = 32)
+        val preloader = MultiResultPreviewPreloader(cache = cache)
+
+        // Scenario A: Shared raw URL vs query-variant container URL (e.g. ?s=20), top-level media URL only (empty formats)
+        val rawPostUrl = "https://x.com/prettyleedo/status/2128808998648598888"
+        val containerUrlWithQuery = "$rawPostUrl?s=20&t=abc"
+        val xItems = (1..6).map { idx ->
+            val item = resultItem(
+                id = idx.toLong(),
+                url = rawPostUrl,
+                title = "X $idx",
+                playlistURL = containerUrlWithQuery,
+                playlistIndex = idx,
+                formats = emptyList(),
+            )
+            PreviewPlaybackLogic.seedFromParsedEntry(
+                item = item,
+                isMultiEntry = true,
+                formats = emptyList(),
+                requestedFormats = emptyList(),
+                topLevel = PreviewPlaybackLogic.TopLevelMediaCandidate(
+                    url = "https://video.twimg.com/tweet_video/top_$idx.mp4",
+                    ext = "mp4",
+                    protocol = "https",
+                    vcodec = "",
+                    acodec = "none",
+                    webpageUrl = rawPostUrl,
+                ),
+                cache = cache,
+            )
+            item
+        }
+        // Must NOT have polluted direct:<rawPostUrl>
+        assertNull(cache.get("direct:$rawPostUrl"))
+
+        var remoteCalls = 0
+        for (idx in listOf(6, 2, 5, 1, 4, 3)) {
+            val res = PreviewPlaybackLogic.resolvePlaybackTracks(
+                item = xItems[idx - 1],
+                siblings = xItems,
+                forceRefresh = false,
+                cache = cache,
+                preloader = preloader,
+                remoteFetcher = {
+                    remoteCalls++
+                    error("Unexpected remote fetch for X item $idx")
+                }
+            )
+            assertEquals(listOf("https://video.twimg.com/tweet_video/top_$idx.mp4"), res.tracks.map { it.url })
+            assertTrue(res.usedLocalTracks)
+        }
+        assertEquals(0, remoteCalls)
+
+        // Scenario B: Shared raw URL with completely different container path, top-level media URL only
+        val sharedRaw = "https://site.test/shared/player"
+        val containerOther = "https://site.test/collection/999"
+        val sharedItems = (1..3).map { idx ->
+            val item = resultItem(
+                id = (100 + idx).toLong(),
+                url = sharedRaw,
+                title = "Shared $idx",
+                playlistURL = containerOther,
+                playlistIndex = idx,
+                formats = emptyList(),
+            )
+            PreviewPlaybackLogic.seedFromParsedEntry(
+                item = item,
+                isMultiEntry = true,
+                formats = emptyList(),
+                topLevel = PreviewPlaybackLogic.TopLevelMediaCandidate(
+                    url = "https://cdn.site.test/clip_$idx.mp4",
+                    ext = "mp4",
+                    protocol = "https",
+                    webpageUrl = sharedRaw,
+                ),
+                cache = cache,
+            )
+            item
+        }
+        // Once item 2 shared rawUrl, direct:<sharedRaw> MUST have been evicted so no wrong item remains
+        assertNull(cache.get("direct:$sharedRaw"))
+        for (idx in listOf(3, 1, 2)) {
+            val res = PreviewPlaybackLogic.resolvePlaybackTracks(
+                item = sharedItems[idx - 1],
+                siblings = sharedItems,
+                forceRefresh = false,
+                cache = cache,
+                remoteFetcher = {
+                    remoteCalls++
+                    error("Unexpected remote fetch for shared item $idx")
+                }
+            )
+            assertEquals(listOf("https://cdn.site.test/clip_$idx.mp4"), res.tracks.map { it.url })
+        }
+        assertEquals(0, remoteCalls)
+
+        // Scenario C: Independent playlist items (e.g. YouTube watch?v=AAA vs watch?v=BBB) MUST keep DirectUrl (no global index)
+        val ytPlaylist = "https://www.youtube.com/playlist?list=PL_TEST"
+        val yt1 = resultItem(
+            id = 201L,
+            url = "https://www.youtube.com/watch?v=AAA",
+            title = "YT 1",
+            playlistURL = ytPlaylist,
+            playlistIndex = 1,
+            formats = emptyList(),
+        )
+        val yt2 = resultItem(
+            id = 202L,
+            url = "https://www.youtube.com/watch?v=BBB",
+            title = "YT 2",
+            playlistURL = ytPlaylist,
+            playlistIndex = 2,
+            formats = emptyList(),
+        )
+        PreviewPlaybackLogic.seedFromParsedEntry(
+            item = yt1,
+            isMultiEntry = true,
+            formats = emptyList(),
+            topLevel = PreviewPlaybackLogic.TopLevelMediaCandidate(
+                url = "https://cdn.yt.test/aaa.mp4",
+                ext = "mp4",
+                protocol = "https",
+                webpageUrl = yt1.url,
+            ),
+            cache = cache,
+        )
+        PreviewPlaybackLogic.seedFromParsedEntry(
+            item = yt2,
+            isMultiEntry = true,
+            formats = emptyList(),
+            topLevel = PreviewPlaybackLogic.TopLevelMediaCandidate(
+                url = "https://cdn.yt.test/bbb.mp4",
+                ext = "mp4",
+                protocol = "https",
+                webpageUrl = yt2.url,
+            ),
+            cache = cache,
+        )
+        assertEquals(
+            PreviewPlaybackLogic.PreviewTarget.DirectUrl("https://www.youtube.com/watch?v=BBB"),
+            PreviewPlaybackLogic.resolveTarget(yt2, siblings = listOf(yt1, yt2))
+        )
+        val ytRes = PreviewPlaybackLogic.resolvePlaybackTracks(
+            item = yt2,
+            siblings = listOf(yt1, yt2),
+            forceRefresh = false,
+            cache = cache,
+            remoteFetcher = {
+                remoteCalls++
+                error("Unexpected remote fetch for independent YT item")
+            }
+        )
+        assertEquals(listOf("https://cdn.yt.test/bbb.mp4"), ytRes.tracks.map { it.url })
+        assertEquals(0, remoteCalls)
+    }
 }
