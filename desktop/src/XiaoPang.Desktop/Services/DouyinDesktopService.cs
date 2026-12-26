@@ -44,19 +44,22 @@ public sealed class DouyinPageItem : INotifyPropertyChanged
     private string? _localMotionFile;
     private string _saveStatus = string.Empty;
 
-    public DouyinPageItem(int pageIndex, string imageUrl, string motionUrl)
+    public DouyinPageItem(int pageIndex, string imageUrl, string motionUrl, bool isStandaloneVideo = false)
     {
         PageIndex = pageIndex;
         ImageUrl = imageUrl;
         MotionUrl = motionUrl;
+        IsStandaloneVideo = isStandaloneVideo || (string.IsNullOrWhiteSpace(imageUrl) && !string.IsNullOrWhiteSpace(motionUrl));
     }
 
     public int PageIndex { get; }
     public string ImageUrl { get; }
     public string MotionUrl { get; }
+    public bool IsStandaloneVideo { get; }
     public bool HasImage => !string.IsNullOrWhiteSpace(ImageUrl);
     public bool HasMotion => !string.IsNullOrWhiteSpace(MotionUrl) || HasLocalMotion;
-    public string MediaKindLabel => !HasImage && HasMotion ? "纯视频" : (HasMotion ? "静图 + 动图" : "静图");
+    public bool HasLivePhoto => HasImage && HasMotion && !IsStandaloneVideo;
+    public string MediaKindLabel => IsStandaloneVideo || (!HasImage && HasMotion) ? "纯视频" : (HasMotion ? "静图 + 动图" : "静图");
     public string HeaderLabel => $"第 {PageIndex} 页 · {MediaKindLabel}";
     public string ImageFormatLabel => HasImage
         ? DouyinLinkUtils.GuessImageExtension(ImageUrl).TrimStart('.').ToUpperInvariant()
@@ -180,7 +183,8 @@ public sealed record DouyinParseResult(
     IReadOnlyList<DouyinPageItem> Pages,
     GalleryPlatform Platform = GalleryPlatform.Douyin,
     IReadOnlyDictionary<string, string>? MediaHeaders = null,
-    bool UseProxyForMedia = false);
+    bool UseProxyForMedia = false,
+    DouyinBackgroundMusic? Music = null);
 
 public sealed record DouyinSaveReport(
     string OutputDirectory,
@@ -417,7 +421,18 @@ public sealed class DouyinDesktopService
                 actualWorkId = resolved.Id;
             }
 
-            var videoUrl = GetStr(root, "video");
+            var rawVideoUrl = GetStr(root, "video");
+            var videoUrl = AudioMediaGuard.IsAudioExtension(rawVideoUrl) ? string.Empty : rawVideoUrl;
+            if (picked.Items.Count == 0 && !string.IsNullOrWhiteSpace(videoUrl))
+            {
+                var probedVideoCt = await ProbeContentTypeDirectAsync(videoUrl, customHeaders: null, useProxy: false, proxyAddress: null, ct);
+                if (AudioMediaGuard.IsAudioResource(videoUrl, probedVideoCt))
+                {
+                    _logger.Warn("DIRECT/HTTP", $"audio/ 防护：顶层 video 实际为音频（ct={probedVideoCt}），不生成视频项");
+                    videoUrl = string.Empty;
+                }
+            }
+
             if (picked.Items.Count == 0 && !string.IsNullOrWhiteSpace(videoUrl))
             {
                 throw new InvalidOperationException("该链接解析为纯视频作品而非图文/实况帖。本原型抖音标签页专注图文与实况多图。");
@@ -428,13 +443,27 @@ public sealed class DouyinDesktopService
                 throw new InvalidOperationException("未解析出任何作品图片（可能触发验证码或作品已不可见）。");
             }
 
+            var musicUrl = GetStr(root, "musicUrl");
+            DouyinBackgroundMusic? music = null;
+            if (NetworkSplitPolicy.IsSafeHttpUrl(musicUrl))
+            {
+                music = new DouyinBackgroundMusic(
+                    PlayUrl: musicUrl,
+                    Title: GetStr(root, "musicTitle"),
+                    Author: GetStr(root, "musicAuthor"),
+                    DurationSeconds: AudioMediaGuard.NormalizeDurationSeconds(GetInt(root, "musicDuration")));
+            }
+
             var title = GetStr(root, "title");
             var desc = GetStr(root, "desc");
             var author = GetStr(root, "author");
             var notice = picked.IsIncomplete ? "仅解析到部分图片，可重新解析" : string.Empty;
 
             var pages = picked.Items
-                .Select((item, idx) => new DouyinPageItem(idx + 1, item.Url, item.MotionUrl))
+                .Select((item, idx) => new DouyinPageItem(
+                    idx + 1,
+                    item.Url,
+                    AudioMediaGuard.IsAudioExtension(item.MotionUrl) ? string.Empty : item.MotionUrl))
                 .ToList();
 
             return new DouyinParseResult(
@@ -448,7 +477,8 @@ public sealed class DouyinDesktopService
                 SsrStatus: ssrNote,
                 IsIncomplete: picked.IsIncomplete,
                 Notice: notice,
-                Pages: pages);
+                Pages: pages,
+                Music: music);
         }
         finally
         {
@@ -694,7 +724,7 @@ public sealed class DouyinDesktopService
             rootOutputDir, archiveMode, result.Platform, result.Author, request?.GalleryTitle ?? result.Title, result.WorkId);
         Directory.CreateDirectory(postDir);
 
-        async Task<(string ActualPath, long Length)> SaveOneAsync(string key, string url, string? trustedLocalMotionPath, string path, string tag)
+        async Task<(string ActualPath, long Length)> SaveOneAsync(string key, string url, string? trustedLocalMotionPath, string path, string tag, bool rejectAudioContentType = false)
         {
             if (request is not null && request.CompletedAssets.TryGetValue(key, out var previous))
             {
@@ -714,7 +744,7 @@ public sealed class DouyinDesktopService
             else
             {
                 saved = await DownloadFileAsync(url, path, tag, result.MediaHeaders,
-                    result.UseProxyForMedia, proxyAddress, ct);
+                    result.UseProxyForMedia, proxyAddress, ct, rejectAudioContentType: rejectAudioContentType);
             }
             if (request is not null)
             {
@@ -746,15 +776,22 @@ public sealed class DouyinDesktopService
 
             if (page.HasMotion)
             {
-                var mp4Path = Path.Combine(postDir, $"{safeTitle}_{page.PageIndex:D2}_motion.mp4");
-                var trustedLocal = page.HasLocalMotion && IsPathInsideDirectory(page.LocalMotionFile!, _previewCacheDir)
-                    ? page.LocalMotionFile
-                    : null;
-                var (actualMp4Path, motionSize) = await SaveOneAsync($"{page.PageIndex}:motion", page.MotionUrl, trustedLocal, mp4Path, $"保存动图 p{page.PageIndex}");
-                savedVideos.Add(actualMp4Path);
-                page.SaveStatus = imageSize is not null
-                    ? $"✓ 图 {imageSize.Value / 1024.0:F1} KB + 动图 {DouyinPageItem.FormatBytes(motionSize)}"
-                    : $"✓ 视频 {DouyinPageItem.FormatBytes(motionSize)}";
+                if (!page.HasLocalMotion && AudioMediaGuard.IsAudioExtension(page.MotionUrl))
+                {
+                    _logger.Warn("DIRECT/SAVE", $"audio/ 防护：跳过音频扩展名动图 URL p{page.PageIndex}");
+                }
+                else
+                {
+                    var mp4Path = Path.Combine(postDir, $"{safeTitle}_{page.PageIndex:D2}_motion.mp4");
+                    var trustedLocal = page.HasLocalMotion && IsPathInsideDirectory(page.LocalMotionFile!, _previewCacheDir)
+                        ? page.LocalMotionFile
+                        : null;
+                    var (actualMp4Path, motionSize) = await SaveOneAsync($"{page.PageIndex}:motion", page.MotionUrl, trustedLocal, mp4Path, $"保存动图 p{page.PageIndex}", rejectAudioContentType: true);
+                    savedVideos.Add(actualMp4Path);
+                    page.SaveStatus = imageSize is not null
+                        ? $"✓ 图 {imageSize.Value / 1024.0:F1} KB + 动图 {DouyinPageItem.FormatBytes(motionSize)}"
+                        : $"✓ 视频 {DouyinPageItem.FormatBytes(motionSize)}";
+                }
             }
             else if (imageSize is not null)
             {
@@ -765,6 +802,105 @@ public sealed class DouyinDesktopService
         _logger.Info(result.UseProxyForMedia ? "PROXY/SAVE" : "DIRECT/SAVE",
             $"保存完成 目录={postDir} 原图={savedImages.Count} 动图MP4={savedVideos.Count}");
         return new DouyinSaveReport(postDir, savedImages, savedVideos);
+    }
+
+    /// <summary>
+    /// 下载作品背景音乐（`music.playUrl`），按响应 Content-Type 或 URL 自动保存为 `.mp3` 或 `.m4a`，绝不以 `.mp4` 命名。
+    /// </summary>
+    public async Task<(string SavedPath, long Length)> SaveBackgroundMusicAsync(
+        DouyinParseResult result,
+        string rootOutputDir,
+        CancellationToken ct = default,
+        string? proxyAddress = null,
+        SaveArchiveMode archiveMode = SaveArchiveMode.Flat)
+    {
+        var music = result.Music;
+        if (music is null || !NetworkSplitPolicy.IsSafeHttpUrl(music.PlayUrl))
+        {
+            throw new InvalidOperationException("该作品没有可下载的背景音乐链接。");
+        }
+
+        var prefix = GalleryPlatformMeta.GetKey(result.Platform);
+        var postDir = SaveArchivePolicy.ResolveGalleryDirectory(
+            rootOutputDir, archiveMode, result.Platform, result.Author, result.Title, result.WorkId);
+        Directory.CreateDirectory(postDir);
+
+        var rawStem = !string.IsNullOrWhiteSpace(music.Title) ? music.Title : result.Title;
+        var safeStem = DouyinLinkUtils.SanitizeFileName(rawStem, $"{prefix}_{result.WorkId}_bgm");
+
+        var saved = await ReadAssetAsync(
+            music.PlayUrl,
+            "保存背景音乐",
+            result.MediaHeaders,
+            result.UseProxyForMedia,
+            proxyAddress,
+            ct,
+            async (content, token) =>
+            {
+                var ctHeader = content.Headers.ContentType?.MediaType;
+                var fileName = AudioMediaGuard.EnsureAudioFileName(safeStem, music.PlayUrl, ctHeader);
+                var targetPath = Path.Combine(postDir, fileName);
+                await using var stream = await content.ReadAsStreamAsync(token);
+                return await AssetTransfer.SaveAsync(stream, targetPath, content.Headers.ContentLength, token);
+            });
+
+        var actualPath = Path.Combine(postDir, saved.FileName);
+        _logger.Info(result.UseProxyForMedia ? "PROXY/SAVE" : "DIRECT/SAVE",
+            $"背景音乐保存完成 文件={saved.FileName} 大小={saved.Length}B");
+        return (actualPath, saved.Length);
+    }
+
+    internal static async Task<string?> ProbeContentTypeDirectAsync(
+        string url,
+        IReadOnlyDictionary<string, string>? customHeaders,
+        bool useProxy,
+        string? proxyAddress,
+        CancellationToken ct)
+    {
+        if (!NetworkSplitPolicy.IsSafeHttpUrl(url)) return null;
+        try
+        {
+            using var client = useProxy
+                ? MultiPlatformGalleryService.CreatePixivHttpClient(true, proxyAddress)
+                : NetworkSplitPolicy.CreateDirectHttpClient(TimeSpan.FromSeconds(12));
+            void ApplyHeaders(HttpRequestMessage req)
+            {
+                if (customHeaders is not null && customHeaders.Count > 0)
+                {
+                    foreach (var kv in customHeaders) req.Headers.TryAddWithoutValidation(kv.Key, kv.Value);
+                }
+                else
+                {
+                    req.Headers.TryAddWithoutValidation("User-Agent", DouyinScripts.UaIphone);
+                    req.Headers.TryAddWithoutValidation("Referer", DouyinScripts.DouyinReferer);
+                }
+            }
+
+            using (var headReq = new HttpRequestMessage(HttpMethod.Head, url))
+            {
+                ApplyHeaders(headReq);
+                using var headResp = await client.SendAsync(headReq, HttpCompletionOption.ResponseHeadersRead, ct);
+                if (headResp.IsSuccessStatusCode)
+                {
+                    var ctVal = headResp.Content.Headers.ContentType?.MediaType;
+                    if (!string.IsNullOrWhiteSpace(ctVal)) return ctVal;
+                }
+            }
+
+            using var getReq = new HttpRequestMessage(HttpMethod.Get, url);
+            ApplyHeaders(getReq);
+            getReq.Headers.TryAddWithoutValidation("Range", "bytes=0-0");
+            using var getResp = await client.SendAsync(getReq, HttpCompletionOption.ResponseHeadersRead, ct);
+            if (getResp.IsSuccessStatusCode || (int)getResp.StatusCode == 206)
+            {
+                return getResp.Content.Headers.ContentType?.MediaType;
+            }
+        }
+        catch
+        {
+            // ignore probe error
+        }
+        return null;
     }
 
     private static bool IsPathInsideDirectory(string candidatePath, string rootDir)
@@ -807,9 +943,14 @@ public sealed class DouyinDesktopService
 
     private Task<SavedAsset> DownloadFileAsync(string url, string path, string tag,
         IReadOnlyDictionary<string, string>? customHeaders, bool useProxy, string? proxyAddress, CancellationToken ct,
-        bool overwriteExisting = false) =>
+        bool overwriteExisting = false, bool rejectAudioContentType = false) =>
         ReadAssetAsync(url, tag, customHeaders, useProxy, proxyAddress, ct, async (content, token) =>
         {
+            var mediaType = content.Headers.ContentType?.MediaType;
+            if (rejectAudioContentType && AudioMediaGuard.IsAudioResource(url, mediaType))
+            {
+                throw new InvalidDataException($"响应为音频类型（{mediaType ?? "audio"}），已拒绝按视频 MP4 保存。");
+            }
             await using var stream = await content.ReadAsStreamAsync(token);
             return await AssetTransfer.SaveAsync(stream, path, content.Headers.ContentLength, token, overwriteExisting);
         });

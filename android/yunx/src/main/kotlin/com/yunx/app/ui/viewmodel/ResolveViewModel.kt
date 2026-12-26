@@ -61,6 +61,9 @@ import com.yunx.app.data.network.model.DownloadLink
 import com.yunx.app.data.network.model.ShareFile
 import com.yunx.app.data.network.model.ShareSession
 import com.yunx.app.data.network.video.VideoLinkParser
+import com.yunx.app.data.network.video.AudioMediaGuard
+import com.yunx.app.data.network.video.VideoBackgroundMusic
+import com.yunx.app.data.network.video.VideoHttp
 import com.yunx.app.data.network.video.VideoMedia
 import com.yunx.app.data.network.video.VideoMediaKind
 import com.yunx.app.data.network.video.VideoParseException
@@ -1222,12 +1225,23 @@ class ResolveViewModel(
             onResult?.invoke(false)
             return
         }
+        if (media.kind == VideoMediaKind.VIDEO && AudioMediaGuard.isAudioExtension(media.url)) {
+            onResult?.invoke(false)
+            return
+        }
         viewModelScope.launch {
             val index = result.medias.indexOf(media).takeIf { it >= 0 }?.plus(1) ?: 1
             try {
+                val rawFileName = media.fileName.ifBlank { videoMediaFileName(result.title, index, media.kind) }
+                val safeFileName = if (media.kind == VideoMediaKind.AUDIO || AudioMediaGuard.isAudioExtension(media.url)) {
+                    AudioMediaGuard.ensureAudioFileName(rawFileName, media.url)
+                } else {
+                    rawFileName
+                }
+                val safeMotionUrl = if (AudioMediaGuard.isAudioExtension(media.motionUrl)) "" else media.motionUrl
                 downloadManager.enqueue(
                     url = media.url,
-                    fileName = media.fileName.ifBlank { videoMediaFileName(result.title, index, media.kind) },
+                    fileName = safeFileName,
                     headers = media.headers,
                     size = media.size,
                     platform = DownloadPlatform.VIDEO,
@@ -1235,7 +1249,7 @@ class ResolveViewModel(
                     mergeAudioUrl = media.audioUrl,
                     mergeAudioHeaders = media.audioHeaders,
                     // 动图（Live Photo）：带上动图资源，由下载器合成为一张「动态照片」
-                    motionUrl = media.motionUrl
+                    motionUrl = safeMotionUrl
                 )
                 if (showAddedMessage) {
                     downloadError = AppStrings.get(R.string.rs_added_downloads, 1)
@@ -1290,11 +1304,20 @@ class ResolveViewModel(
             var failReason: String? = null
             medias.forEachIndexed { i, media ->
                 try {
+                    if (media.kind == VideoMediaKind.VIDEO && AudioMediaGuard.isAudioExtension(media.url)) {
+                        return@forEachIndexed
+                    }
                     // 序号只用于文件名兜底：优先用解析器给好的 fileName
                     val index = result.medias.indexOf(media).takeIf { it >= 0 }?.plus(1) ?: (i + 1)
-                    val name = media.fileName.ifBlank {
+                    val rawName = media.fileName.ifBlank {
                         videoMediaFileName(result.title, index, media.kind)
                     }
+                    val name = if (media.kind == VideoMediaKind.AUDIO || AudioMediaGuard.isAudioExtension(media.url)) {
+                        AudioMediaGuard.ensureAudioFileName(rawName, media.url)
+                    } else {
+                        rawName
+                    }
+                    val safeMotionUrl = if (AudioMediaGuard.isAudioExtension(media.motionUrl)) "" else media.motionUrl
                     downloadManager.enqueue(
                         url = media.url,
                         fileName = if (folder.isBlank()) name else "$folder/$name",
@@ -1306,7 +1329,7 @@ class ResolveViewModel(
                         mergeAudioUrl = media.audioUrl,
                         mergeAudioHeaders = media.audioHeaders,
                         // 动图同理：不带动图资源就会下成一张不会动的静图
-                        motionUrl = media.motionUrl
+                        motionUrl = safeMotionUrl
                     )
                     queued += media.url
                 } catch (e: kotlinx.coroutines.CancellationException) {
@@ -1327,6 +1350,58 @@ class ResolveViewModel(
                 if (navigateToDownloads) downloadStarted = true
             }
             onQueued?.invoke(queued)
+        }
+    }
+
+    /**
+     * 下载作品附带的独立背景音乐（如抖音 `music.playUrl`）。
+     * 扩展名按 `Content-Type` 或 URL 判断为 `.mp3` 或 `.m4a`，绝不走视频下载路径或 `.mp4` 命名。
+     */
+    fun downloadBackgroundMusic(
+        music: VideoBackgroundMusic,
+        navigateToDownloads: Boolean = false,
+        showAddedMessage: Boolean = true,
+        onResult: ((Boolean) -> Unit)? = null
+    ) {
+        val result = (uiState as? ResolveUiState.Video)?.result ?: run {
+            onResult?.invoke(false)
+            return
+        }
+        if (music.url.isBlank()) {
+            onResult?.invoke(false)
+            return
+        }
+        viewModelScope.launch {
+            try {
+                val contentType = music.mimeType.ifBlank {
+                    if (AudioMediaGuard.isAudioExtension(music.url)) {
+                        ""
+                    } else {
+                        VideoHttp.probeContentType(music.url, music.headers).orEmpty()
+                    }
+                }
+                val rawStem = music.title.trim().ifBlank { result.title.trim() }
+                val cleanStem = DownloadPathPolicy.sanitizeName(rawStem).take(80).ifBlank { "bgm" }
+                val fileName = AudioMediaGuard.ensureAudioFileName(cleanStem, music.url, contentType)
+                downloadManager.enqueue(
+                    url = music.url,
+                    fileName = fileName,
+                    headers = music.headers,
+                    platform = DownloadPlatform.VIDEO
+                )
+                if (showAddedMessage) {
+                    downloadError = AppStrings.get(R.string.rs_added_downloads, 1)
+                }
+                if (navigateToDownloads) {
+                    downloadStarted = true
+                }
+                onResult?.invoke(true)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                downloadError = AppStrings.get(R.string.rs_add_download_failed)
+                onResult?.invoke(false)
+            }
         }
     }
 

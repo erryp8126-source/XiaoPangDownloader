@@ -932,6 +932,9 @@ public partial class MainWindow : Window
         _douyinPages.Clear();
         _currentDouyinResult = null;
         DouyinNoticeBanner.Visibility = Visibility.Collapsed;
+        BackgroundMusicCard.Visibility = Visibility.Collapsed;
+        DownloadMusicButton.Content = "下载";
+        DownloadMusicButton.IsEnabled = true;
         ClearPreviewPane();
         UpdateSelectionAndSaveButtons();
     }
@@ -955,10 +958,21 @@ public partial class MainWindow : Window
     private async Task PopulateGalleryResultAsync(DouyinParseResult result, string inputUrl)
     {
         _currentDouyinResult = result;
-        SaveBoth.IsChecked = true;
         _currentDouyinInputUrl = inputUrl;
         _previewCts = new CancellationTokenSource();
         var ct = _previewCts.Token;
+
+        var availability = GallerySaveModePolicy.ComputeAvailability(
+            result.Pages.Select(p => (p.HasImage, p.HasMotion, p.IsStandaloneVideo)));
+        SaveModeStatic.IsEnabled = availability.CanSaveStatic;
+        SaveModeLive.IsEnabled = availability.CanSaveLivePhoto;
+        SaveModeVideo.IsEnabled = availability.CanSaveVideo;
+        var defaultMode = GallerySaveModePolicy.DefaultMode(availability);
+        SaveModeStatic.IsChecked = defaultMode == GallerySaveMode.Static;
+        SaveModeLive.IsChecked = defaultMode == GallerySaveMode.LivePhoto;
+        SaveModeVideo.IsChecked = defaultMode == GallerySaveMode.Video;
+
+        UpdateBackgroundMusicCard(result.Music);
 
         var platformKey = GalleryPlatformMeta.GetKey(result.Platform);
         var platformName = GalleryPlatformMeta.GetDisplayName(result.Platform);
@@ -1949,19 +1963,91 @@ public partial class MainWindow : Window
 
     private void UpdateSelectionAndSaveButtons()
     {
+        var mode = CurrentGallerySaveMode();
+        var availability = GallerySaveModePolicy.ComputeAvailability(
+            _douyinPages.Select(p => (p.HasImage, p.HasMotion, p.IsStandaloneVideo)));
+        SaveModeStatic.IsEnabled = availability.CanSaveStatic;
+        SaveModeLive.IsEnabled = availability.CanSaveLivePhoto;
+        SaveModeVideo.IsEnabled = availability.CanSaveVideo;
+        AssetChoices.Visibility = _douyinPages.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+
         var counts = DouyinSelectionSummary.Compute(_douyinPages.Select(p =>
-            (p.IsSelected, p.HasImage && SaveMotions.IsChecked != true, p.HasMotion && SaveImages.IsChecked != true)));
+        {
+            var (saveImg, saveMot) = GallerySaveModePolicy.ResolvePageAssets(p.HasImage, p.HasMotion, p.IsStandaloneVideo, mode);
+            return (p.IsSelected, saveImg, saveMot);
+        }));
         SelectionCountText.Text = $"已勾选 {_douyinPages.Count(p => p.IsSelected)} / {_douyinPages.Count} 页";
-        AssetChoices.Visibility = _douyinPages.Any(p => p.HasMotion) && _douyinPages.Any(p => p.HasImage)
-            ? Visibility.Visible : Visibility.Collapsed;
 
         SaveSelectedButton.Content = DouyinSelectionSummary.FormatSaveSelectedLabel(counts);
         SaveSelectedButton.IsEnabled = !_isBusy && counts.TotalSelectedFileCount > 0;
         SaveBreakdownText.Text = counts.TotalSelectedFileCount == 0 && _douyinPages.Any(p => p.IsSelected)
-            ? "所选页没有这类文件，请换一页或切换保存类型"
+            ? "所选页没有这类文件，请换一页或切换保存方式"
             : DouyinSelectionSummary.FormatSelectedBreakdown(counts);
 
         UpdatePageNavButtons();
+    }
+
+    private GallerySaveMode CurrentGallerySaveMode()
+    {
+        if (SaveModeVideo.IsChecked == true && SaveModeVideo.IsEnabled) return GallerySaveMode.Video;
+        if (SaveModeLive.IsChecked == true && SaveModeLive.IsEnabled) return GallerySaveMode.LivePhoto;
+        if (SaveModeStatic.IsChecked == true && SaveModeStatic.IsEnabled) return GallerySaveMode.Static;
+        var availability = GallerySaveModePolicy.ComputeAvailability(
+            _douyinPages.Select(p => (p.HasImage, p.HasMotion, p.IsStandaloneVideo)));
+        return GallerySaveModePolicy.DefaultMode(availability);
+    }
+
+    private void UpdateBackgroundMusicCard(DouyinBackgroundMusic? music)
+    {
+        if (music is null || string.IsNullOrWhiteSpace(music.PlayUrl))
+        {
+            BackgroundMusicCard.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        BackgroundMusicTitleText.Text = string.IsNullOrWhiteSpace(music.Title) ? "背景音乐" : music.Title.Trim();
+        var metaParts = new List<string>();
+        if (!string.IsNullOrWhiteSpace(music.Author)) metaParts.Add(music.Author.Trim());
+        var durText = GallerySaveModePolicy.FormatMusicDuration(music.DurationSeconds);
+        if (!string.IsNullOrWhiteSpace(durText)) metaParts.Add(durText);
+        BackgroundMusicMetaText.Text = string.Join(" · ", metaParts);
+        BackgroundMusicMetaText.Visibility = metaParts.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        DownloadMusicButton.Content = "下载";
+        DownloadMusicButton.IsEnabled = true;
+        BackgroundMusicCard.Visibility = Visibility.Visible;
+    }
+
+    private async void OnDownloadBackgroundMusicClick(object sender, RoutedEventArgs e)
+    {
+        if (_currentDouyinResult is not { Music: { } music } result || string.IsNullOrWhiteSpace(music.PlayUrl))
+        {
+            return;
+        }
+
+        DownloadMusicButton.IsEnabled = false;
+        DownloadMusicButton.Content = "下载中…";
+        try
+        {
+            var proxyAddr = YtProxyEnabledBox.IsChecked == true ? YtProxyAddressBox.Text.Trim() : null;
+            var archiveMode = SaveArchivePolicy.ParseMode(_settings.SaveArchiveMode);
+            var (savedPath, length) = await _douyinService.SaveBackgroundMusicAsync(
+                result,
+                _saveRootDir,
+                CancellationToken.None,
+                proxyAddr,
+                archiveMode);
+            var savedName = Path.GetFileName(savedPath);
+            var savedDir = Path.GetDirectoryName(savedPath) ?? _saveRootDir;
+            _lastSavedDir = savedDir;
+            DownloadMusicButton.Content = $"✓ {Path.GetExtension(savedName).TrimStart('.').ToUpperInvariant()}";
+            ShowToast("success", $"背景音乐已保存：{savedName}（{DouyinPageItem.FormatBytes(length)}）", savedDir);
+        }
+        catch (Exception ex)
+        {
+            DownloadMusicButton.Content = "下载";
+            DownloadMusicButton.IsEnabled = true;
+            ShowFailure(ex, new DownloadFeedbackContext(UsesProxy: result.UseProxyForMedia, CanRetry: false, CanReparse: false));
+        }
     }
 
     private void UpdatePageNavButtons()
@@ -3091,13 +3177,22 @@ public partial class MainWindow : Window
     private void OnDouyinUnselectAllClick(object sender, RoutedEventArgs e) { foreach (var p in _douyinPages) p.IsSelected = false; }
     private void OnSaveKindClick(object sender, RoutedEventArgs e) => UpdateSelectionAndSaveButtons();
 
-    private DouyinPageItem SelectedAssets(DouyinPageItem page) => new(
-        page.PageIndex,
-        SaveMotions.IsChecked == true ? "" : page.ImageUrl,
-        SaveImages.IsChecked == true ? "" : page.MotionUrl)
+    private DouyinPageItem SelectedAssets(DouyinPageItem page)
     {
-        LocalMotionFile = SaveImages.IsChecked == true ? null : page.LocalMotionFile
-    };
+        var (saveImg, saveMot) = GallerySaveModePolicy.ResolvePageAssets(
+            page.HasImage,
+            page.HasMotion,
+            page.IsStandaloneVideo,
+            CurrentGallerySaveMode());
+        return new DouyinPageItem(
+            page.PageIndex,
+            saveImg ? page.ImageUrl : "",
+            saveMot ? page.MotionUrl : "",
+            isStandaloneVideo: saveMot && page.IsStandaloneVideo)
+        {
+            LocalMotionFile = saveMot ? page.LocalMotionFile : null
+        };
+    }
 
     private void OnClearLogsClick(object sender, RoutedEventArgs e) => LogTextBox.Clear();
 

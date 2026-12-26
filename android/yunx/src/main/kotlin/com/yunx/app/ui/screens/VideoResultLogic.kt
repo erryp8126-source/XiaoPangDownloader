@@ -21,8 +21,30 @@
 package com.yunx.app.ui.screens
 
 import com.yunx.app.data.network.video.AcFunStreamSelector
+import com.yunx.app.data.network.video.AudioMediaGuard
 import com.yunx.app.data.network.video.VideoMedia
 import com.yunx.app.data.network.video.VideoMediaKind
+import java.util.Locale
+
+/** 图集或混合内容结果页的三选一保存方式（静图 | 实况 | 视频）。 */
+enum class MediaSaveMode {
+    STATIC,
+    LIVE_PHOTO,
+    VIDEO
+}
+
+/** 三种保存方式的可用性；不可用项在 UI 中必须置灰而非隐藏。 */
+data class SaveModeAvailability(
+    val canSaveStatic: Boolean,
+    val canSaveLivePhoto: Boolean,
+    val canSaveVideo: Boolean
+) {
+    fun isEnabled(mode: MediaSaveMode): Boolean = when (mode) {
+        MediaSaveMode.STATIC -> canSaveStatic
+        MediaSaveMode.LIVE_PHOTO -> canSaveLivePhoto
+        MediaSaveMode.VIDEO -> canSaveVideo
+    }
+}
 
 /**
  * 图片类解析结果的展示布局模式：
@@ -199,12 +221,107 @@ fun resolveImageNoteLayout(medias: List<VideoMedia>): ImageNoteLayout {
     }
 }
 
-/** 是否为动态照片（Live Photo / Motion Photo，`motionUrl` 非空白） */
+/** 是否为动态照片（Live Photo / Motion Photo，`motionUrl` 非空白且非音频链接） */
 fun isMotionPhoto(media: VideoMedia): Boolean =
-    media.kind == VideoMediaKind.IMAGE && media.motionUrl.isNotBlank()
+    media.kind == VideoMediaKind.IMAGE &&
+        media.url.isNotBlank() &&
+        media.motionUrl.isNotBlank() &&
+        !AudioMediaGuard.isAudioExtension(media.motionUrl)
 
-/** 视频或图片媒体自身下载状态的唯一键 */
+/** 图集或混合内容结果页是否展示「静图 | 实况 | 视频」三选一保存方式 */
+fun shouldShowSaveModeSelector(medias: List<VideoMedia>): Boolean =
+    medias.any { it.kind == VideoMediaKind.IMAGE && it.url.isNotBlank() }
+
+/** 计算三种保存方式的可用性（音频 URL 绝不算视频素材） */
+fun computeSaveModeAvailability(medias: List<VideoMedia>): SaveModeAvailability = SaveModeAvailability(
+    canSaveStatic = medias.any { it.kind == VideoMediaKind.IMAGE && it.url.isNotBlank() },
+    canSaveLivePhoto = medias.any { isMotionPhoto(it) },
+    canSaveVideo = medias.any {
+        it.kind == VideoMediaKind.VIDEO &&
+            it.url.isNotBlank() &&
+            !AudioMediaGuard.isAudioExtension(it.url)
+    }
+)
+
+/**
+ * 默认保存方式：
+ * - 存在实况（动态照片）素材 → 默认「实况」；
+ * - 否则存在静图素材 → 默认「静图」；
+ * - 否则回退「视频」。
+ */
+fun defaultSaveMode(availability: SaveModeAvailability): MediaSaveMode = when {
+    availability.canSaveLivePhoto -> MediaSaveMode.LIVE_PHOTO
+    availability.canSaveStatic -> MediaSaveMode.STATIC
+    else -> MediaSaveMode.VIDEO
+}
+
+/**
+ * 按当前选中的保存方式把单条媒体转换为实际入队目标：
+ * - [MediaSaveMode.STATIC]：若是动态照片，剥离 `motionUrl` 并按原图 URL 恢复静态扩展名（仅保存静图）；
+ * - [MediaSaveMode.LIVE_PHOTO]：保留 `motionUrl` 走动态照片合成，普通静图保持静图；
+ * - [MediaSaveMode.VIDEO]：视频条目原样保留。
+ */
+fun applySaveModeToMedia(media: VideoMedia, mode: MediaSaveMode): VideoMedia = when (mode) {
+    MediaSaveMode.STATIC -> {
+        if (media.kind == VideoMediaKind.IMAGE && media.motionUrl.isNotBlank()) {
+            media.copy(
+                motionUrl = "",
+                quality = "",
+                fileName = restoreStaticImageFileName(media.fileName, media.url)
+            )
+        } else {
+            media
+        }
+    }
+    MediaSaveMode.LIVE_PHOTO, MediaSaveMode.VIDEO -> media
+}
+
+/** 按当前选中的保存方式筛选「全部下载」对应的原始媒体条目（保留原始 `motionUrl` 以便计算模式区分的状态键） */
+fun selectRawBatchMediasForSaveMode(medias: List<VideoMedia>, mode: MediaSaveMode): List<VideoMedia> = when (mode) {
+    MediaSaveMode.STATIC, MediaSaveMode.LIVE_PHOTO -> medias
+        .filter { it.kind == VideoMediaKind.IMAGE && it.url.isNotBlank() }
+    MediaSaveMode.VIDEO -> medias
+        .filter {
+            it.kind == VideoMediaKind.VIDEO &&
+                it.url.isNotBlank() &&
+                !AudioMediaGuard.isAudioExtension(it.url)
+        }
+}
+
+/** 按当前选中的保存方式计算「全部下载」的实际目标列表 */
+fun resolveBatchMediasForSaveMode(medias: List<VideoMedia>, mode: MediaSaveMode): List<VideoMedia> =
+    selectRawBatchMediasForSaveMode(medias, mode).map { applySaveModeToMedia(it, mode) }
+
+/** 视频或图片媒体自身下载状态的唯一键（保持单参重载兼容既有调用与单测） */
 fun mediaDownloadKey(media: VideoMedia): String = media.url
+
+/** 按保存方式区分动态照片「静图 vs 实况」的下载状态键，避免下载实况后切换静图被误判已下载 */
+fun mediaDownloadKey(media: VideoMedia, mode: MediaSaveMode): String =
+    if (mode == MediaSaveMode.STATIC && isMotionPhoto(media)) "static:${media.url}" else media.url
+
+/** 背景音乐卡片的独立下载状态键 */
+fun backgroundMusicDownloadKey(url: String): String = "bgm:$url"
+
+/** 格式化背景音乐时长（秒 → `mm:ss`；<=0 返回空串） */
+fun formatMusicDuration(durationSeconds: Int): String {
+    if (durationSeconds <= 0) return ""
+    val mins = durationSeconds / 60
+    val secs = durationSeconds % 60
+    return String.format(Locale.US, "%02d:%02d", mins, secs)
+}
+
+private fun restoreStaticImageFileName(fileName: String, url: String): String {
+    if (fileName.isBlank()) return ""
+    val targetExt = when {
+        url.contains(".webp", ignoreCase = true) -> ".webp"
+        url.contains(".png", ignoreCase = true) -> ".png"
+        url.contains(".jpeg", ignoreCase = true) || url.contains(".jpg", ignoreCase = true) -> ".jpg"
+        else -> return fileName
+    }
+    val dot = fileName.lastIndexOf('.')
+    val stem = if (dot > 0) fileName.substring(0, dot) else fileName
+    return "$stem$targetExt"
+}
 
 /** 视频「仅音频」次要按钮的独立下载状态键（与视频本体互不阻塞，但自身防重复入队） */
 fun audioDownloadKey(media: VideoMedia): String =

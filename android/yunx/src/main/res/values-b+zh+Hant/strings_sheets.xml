@@ -100,6 +100,10 @@
     <string name="sh_video_download">影片 · 下載</string>
     <string name="sh_video_added">影片 · 已加入</string>
     <string name="sh_audio_only">僅音訊</string>
+    <string name="sh_save_mode_static">靜圖</string>
+    <string name="sh_save_mode_live">實況</string>
+    <string name="sh_bgm_title">背景音樂</string>
+    <string name="sh_download_bgm">下載背景音樂</string>
 
     <!-- 轉存到網盤 -->
     <string name="sh_save_to_quark">轉存到夸克網盤</string>

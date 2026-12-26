@@ -100,6 +100,10 @@
     <string name="sh_video_download">動画 · ダウンロード</string>
     <string name="sh_video_added">動画 · 追加済み</string>
     <string name="sh_audio_only">音声のみ</string>
+    <string name="sh_save_mode_static">静止画</string>
+    <string name="sh_save_mode_live">ライブ</string>
+    <string name="sh_bgm_title">BGM</string>
+    <string name="sh_download_bgm">BGM をダウンロード</string>
 
     <!-- クラウドへ保存 -->
     <string name="sh_save_to_quark">Quarkドライブに保存</string>

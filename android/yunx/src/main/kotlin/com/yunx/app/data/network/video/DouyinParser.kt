@@ -149,6 +149,7 @@ object DouyinParser : VideoParser {
         }
 
         val author = data.optObjectAny("author")
+        val music = extractMusicFromJson(data.optObjectAny("music"), mediaHeaders)
         return VideoParseResult(
             platform = platform,
             title = title,
@@ -160,7 +161,8 @@ object DouyinParser : VideoParser {
             text = title,
             timestampSeconds = data.optLongAny("create_time", "createTime"),
             url = link.url,
-            medias = medias
+            medias = medias,
+            music = music
         )
     }
 
@@ -227,7 +229,9 @@ object DouyinParser : VideoParser {
         /** 详情接口里的文案原文（`desc`）；页面没给时为空，上层退回 [title] */
         val text: String = "",
         /** 非致命提示（如退回 DOM 兜底导致图片可能不全） */
-        val notice: String = ""
+        val notice: String = "",
+        /** 作品背景音乐（`music.playUrl`），无有效地址时为 null */
+        val music: DouyinMusicInfo? = null
     )
 
     /**
@@ -294,7 +298,19 @@ object DouyinParser : VideoParser {
                 "picked=${picked.source.logName} ssrLen=${picked.ssrCount} hookLen=${picked.hookCount} ssr=$ssrNote"
             )
         }
-        val video = obj.optString("video").takeIf { it.isNotBlank() && it != "null" }.orEmpty()
+        val rawVideo = obj.optString("video").takeIf { it.isNotBlank() && it != "null" }.orEmpty()
+        val video = if (AudioMediaGuard.isAudioExtension(rawVideo)) "" else rawVideo
+        val musicUrl = obj.optString("musicUrl").takeIf { it.isNotBlank() && it != "null" }.orEmpty()
+        val music = if (musicUrl.isNotBlank()) {
+            DouyinMusicInfo(
+                playUrl = musicUrl,
+                title = obj.optString("musicTitle").takeIf { it.isNotBlank() && it != "null" }.orEmpty(),
+                author = obj.optString("musicAuthor").takeIf { it.isNotBlank() && it != "null" }.orEmpty(),
+                durationSeconds = AudioMediaGuard.normalizeDurationSeconds(obj.optLong("musicDuration", 0L))
+            )
+        } else {
+            null
+        }
         if (picked.items.isEmpty() && video.isBlank()) {
             DiagnosticLog.warn(DiagnosticLog.NETWORK, "douyin_webview_no_media", "页面没有给出可用的图/视频直链")
             return null
@@ -307,7 +323,8 @@ object DouyinParser : VideoParser {
             cover = obj.optString("cover").takeIf { it != "null" }.orEmpty(),
             motions = picked.items.map { it.motionUrl },
             text = obj.optString("desc").takeIf { it != "null" }.orEmpty(),
-            notice = if (picked.isIncomplete) AppStrings.get(R.string.em_douyin_partial_images) else ""
+            notice = if (picked.isIncomplete) AppStrings.get(R.string.em_douyin_partial_images) else "",
+            music = music
         )
     }
 
@@ -331,7 +348,8 @@ object DouyinParser : VideoParser {
         val medias = mutableListOf<VideoMedia>()
         if (payload.images.isNotEmpty()) {
             payload.images.forEachIndexed { index, url ->
-                val motionUrl = payload.motions.getOrNull(index).orEmpty()
+                val rawMotionUrl = payload.motions.getOrNull(index).orEmpty()
+                val motionUrl = if (AudioMediaGuard.isAudioExtension(rawMotionUrl)) "" else rawMotionUrl
                 val isMotion = motionUrl.isNotBlank()
                 medias += VideoMedia(
                     url = url,
@@ -345,11 +363,20 @@ object DouyinParser : VideoParser {
                     motionUrl = motionUrl
                 )
             }
-        } else {
+        } else if (payload.video.isNotBlank() && !AudioMediaGuard.isAudioExtension(payload.video)) {
             medias += VideoMedia(
                 url = payload.video,
                 kind = VideoMediaKind.VIDEO,
                 fileName = "$base.mp4",
+                headers = mediaHeaders
+            )
+        }
+        val music = payload.music?.takeIf { it.playUrl.isNotBlank() }?.let { m ->
+            VideoBackgroundMusic(
+                url = m.playUrl,
+                title = m.title,
+                author = m.author,
+                durationSeconds = m.durationSeconds,
                 headers = mediaHeaders
             )
         }
@@ -363,7 +390,8 @@ object DouyinParser : VideoParser {
             text = payload.text.ifBlank { payload.title },
             url = link.url,
             medias = medias,
-            notice = payload.notice
+            notice = payload.notice,
+            music = music
         )
     }
 
@@ -729,6 +757,32 @@ object DouyinParser : VideoParser {
     if (d && d.author) author = d.author.nickname || d.author.unique_id || '';
     if (!author && d && d.authorInfo) author = d.authorInfo.nickname || d.authorInfo.nickName || '';
 
+    function pickMusicUrl(m) {
+      if (!m) return '';
+      var pu = m.playUrl || m.play_url || null;
+      if (!pu) return '';
+      if (typeof pu === 'string') return pu;
+      var u = firstUrl(pu);
+      if (u) return u;
+      if (typeof pu.uri === 'string' && (pu.uri.indexOf('http://') === 0 || pu.uri.indexOf('https://') === 0 || pu.uri.indexOf('//') === 0)) {
+        return pu.uri;
+      }
+      if (Array.isArray(pu) && pu.length && pu[0]) {
+        return typeof pu[0] === 'string' ? pu[0] : String(pu[0].src || pu[0].url || '');
+      }
+      return '';
+    }
+
+    var m = (hooked && hooked.music) || (ssr && ssr.music) || null;
+    var musicUrl = pickMusicUrl(m);
+    if (!musicUrl && ssr && ssr.music && ssr.music !== m) {
+      m = ssr.music;
+      musicUrl = pickMusicUrl(m);
+    }
+    var musicTitle = (m && m.title) ? String(m.title) : '';
+    var musicAuthor = (m && (m.author || m.ownerNickname || m.owner_nickname)) ? String(m.author || m.ownerNickname || m.owner_nickname) : '';
+    var musicDuration = (m && typeof m.duration === 'number') ? Math.round(m.duration) : 0;
+
     var title = (d && d.desc) || '';
     if (!title) {
       var pageTitle = document.title || '';
@@ -742,6 +796,10 @@ object DouyinParser : VideoParser {
       desc: (d && d.desc) || '',
       author: author,
       video: video,
+      musicUrl: musicUrl,
+      musicTitle: musicTitle,
+      musicAuthor: musicAuthor,
+      musicDuration: musicDuration,
       ssr: ssrNote,
       ssrImages: ssrPicked.images,
       ssrMotions: ssrPicked.motions,
@@ -875,6 +933,9 @@ object DouyinParser : VideoParser {
                 continue
             }
             if (response.status !in 200..299) continue
+            if (AudioMediaGuard.isAudioResource(response.finalUrl, headerIgnoreCase(response.headers, "Content-Type"))) {
+                continue
+            }
             val size = extractResponseSize(response.headers)
             if (size <= 0L) continue
             val candidate = ResolvedMedia(response.finalUrl, size, mediaHeaders)
@@ -982,6 +1043,26 @@ object DouyinParser : VideoParser {
         Regex("""ttwid=([^;]+)""").find(setCookie)?.groupValues?.getOrNull(1)?.takeIf { it.isNotBlank() }
 
     // ------------------------------------------------------------------ 工具
+
+    private fun extractMusicFromJson(music: JSONObject?, headers: Map<String, String>): VideoBackgroundMusic? {
+        if (music == null) return null
+        val playUrlNode = music.optObjectAny("playUrl", "play_url")
+        val playUrl = firstUrl(playUrlNode)
+            ?: playUrlNode?.optStringAny("uri")?.takeIf {
+                it.startsWith("http://") || it.startsWith("https://") || it.startsWith("//")
+            }
+            ?: music.optStringAny("playUrl", "play_url").takeIf {
+                it.startsWith("http://") || it.startsWith("https://") || it.startsWith("//")
+            }
+            ?: return null
+        return VideoBackgroundMusic(
+            url = playUrl,
+            title = music.optStringAny("title"),
+            author = music.optStringAny("author", "ownerNickname", "owner_nickname"),
+            durationSeconds = AudioMediaGuard.normalizeDurationSeconds(music.optLongAny("duration")),
+            headers = headers
+        )
+    }
 
     private fun firstUrl(node: JSONObject?): String? {
         val urlList = node?.optArrayAny("url_list", "urlList") ?: return null

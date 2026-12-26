@@ -70,6 +70,22 @@ data class VideoMedia(
 )
 
 /**
+ * 作品附带的背景音乐（例如抖音 `music.playUrl`）。
+ *
+ * 仅在 `url` 非空时展示于结果列表末尾的「背景音乐」卡片；扩展名按 `mimeType` 或 URL 判断为 `.mp3` / `.m4a`。
+ */
+data class VideoBackgroundMusic(
+    val url: String,
+    val title: String = "",
+    val author: String = "",
+    /** 时长（秒），0 表示未知 */
+    val durationSeconds: Int = 0,
+    val headers: Map<String, String> = emptyMap(),
+    /** 探测到的 HTTP Content-Type（如 `audio/mpeg` / `audio/mp4`），留空则由下载前按 URL/响应头决定 */
+    val mimeType: String = ""
+)
+
+/**
  * 一次解析的结果：**一个作品**（视频/图文/图集）。
  *
  * 不落库（不做历史记录），只在解析页内存里存活，所以字段可以随意增删，不需要 Room 迁移。
@@ -93,7 +109,9 @@ data class VideoParseResult(
      * 空串 = 一切正常。界面据此**弹一次**提示即可，不要去改 [medias] 里已有的地址 ——
      * 降级与否在解析阶段就已定好，这里只是把原因告诉用户。
      */
-    val notice: String = ""
+    val notice: String = "",
+    /** 独立背景音乐（如抖音 `music.playUrl`）；无有效播放地址时为 null，界面不显示卡片 */
+    val music: VideoBackgroundMusic? = null
 ) {
     val videoCount: Int get() = medias.count { it.kind == VideoMediaKind.VIDEO }
     val imageCount: Int get() = medias.count { it.kind == VideoMediaKind.IMAGE }

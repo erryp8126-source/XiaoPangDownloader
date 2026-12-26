@@ -543,13 +543,21 @@ public sealed class MultiPlatformGalleryService
         bool useProxyForMedia)
     {
         var pages = work.Pages
-            .Select((m, idx) => new DouyinPageItem(idx + 1, m.ImageUrl, m.MotionUrl))
+            .Select((m, idx) =>
+            {
+                var safeMotion = AudioMediaGuard.IsAudioExtension(m.MotionUrl) ? string.Empty : m.MotionUrl;
+                var isStandaloneVideo = string.IsNullOrWhiteSpace(m.ImageUrl) && !string.IsNullOrWhiteSpace(safeMotion);
+                return new DouyinPageItem(idx + 1, m.ImageUrl, safeMotion, isStandaloneVideo: isStandaloneVideo);
+            })
+            .Where(p => p.HasImage || p.HasMotion)
             .ToList();
 
-        if (pages.Count == 0 && !string.IsNullOrWhiteSpace(work.SingleVideoUrl))
+        if (pages.Count == 0 &&
+            !string.IsNullOrWhiteSpace(work.SingleVideoUrl) &&
+            !AudioMediaGuard.IsAudioExtension(work.SingleVideoUrl))
         {
             var previewImg = !string.IsNullOrWhiteSpace(work.CoverUrl) ? work.CoverUrl : string.Empty;
-            pages.Add(new DouyinPageItem(1, previewImg, work.SingleVideoUrl));
+            pages.Add(new DouyinPageItem(1, previewImg, work.SingleVideoUrl, isStandaloneVideo: true));
         }
 
         if (pages.Count == 0)

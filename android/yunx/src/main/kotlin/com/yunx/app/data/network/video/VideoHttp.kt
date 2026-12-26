@@ -211,7 +211,44 @@ object VideoHttp {
     fun unescapeQuotes(text: String): String = text.replace("\\\"", "\"").replace("\\\\/", "/")
 
     /**
-     * 把解析出的直链归一化成 https —— **必须做，否则直链在 OkHttp 层就被系统拦下**。
+     * 轻量探测远端资源的 `Content-Type`（只读响应头，不下载正文）：
+     * 1. 先发 `HEAD`；
+     * 2. 若服务器不支持 HEAD（405/403/501 等）或未返回 `Content-Type`，回退一次 `GET + Range: bytes=0-0` 读头后立即关闭。
+     * 网络错误或超时返回 null（不阻塞主解析流程）。
+     */
+    suspend fun probeContentType(
+        url: String,
+        headers: Map<String, String> = emptyMap(),
+        clientProvider: () -> OkHttpClient = { HttpClients.apiClient() }
+    ): String? = withContext(Dispatchers.IO) {
+        if (url.isBlank()) return@withContext null
+        val client = clientProvider()
+        val okHeaders = buildHeaders(headers)
+        runCatching {
+            val headReq = Request.Builder().url(url).headers(okHeaders).head().build()
+            client.newCall(headReq).execute().use { resp ->
+                if (resp.isSuccessful) {
+                    resp.header("Content-Type")?.takeIf { it.isNotBlank() }?.let { return@withContext it }
+                }
+            }
+        }
+        runCatching {
+            val rangeHeaders = okhttp3.Headers.Builder().apply {
+                headers.forEach { (k, v) -> if (!k.equals("Range", ignoreCase = true)) add(k, v) }
+                add("Range", "bytes=0-0")
+            }.build()
+            val getReq = Request.Builder().url(url).headers(rangeHeaders).get().build()
+            client.newCall(getReq).execute().use { resp ->
+                if (resp.isSuccessful || resp.code == 206) {
+                    resp.header("Content-Type")?.takeIf { it.isNotBlank() }
+                } else {
+                    null
+                }
+            }
+        }.getOrNull()
+    }
+
+    /** 把解析出的直链归一化成 https —— **必须做，否则直链在 OkHttp 层就被系统拦下**。
      *
      * ★ 实测（2026-10）：小红书 SSR 里的图片直链是**明文 http**
      *   （`http://sns-webpic-qc.xhscdn.com/...`，见诊断日志 `download.log` 的 `url=`），

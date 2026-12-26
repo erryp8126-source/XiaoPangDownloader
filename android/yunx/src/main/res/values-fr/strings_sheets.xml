@@ -100,6 +100,10 @@
     <string name="sh_video_download">Vidéo · Télécharger</string>
     <string name="sh_video_added">Vidéo · Ajoutée</string>
     <string name="sh_audio_only">Audio seul</string>
+    <string name="sh_save_mode_static">Image</string>
+    <string name="sh_save_mode_live">Live</string>
+    <string name="sh_bgm_title">Musique de fond</string>
+    <string name="sh_download_bgm">Télécharger la musique de fond</string>
 
     <!-- Enregistrer vers le cloud -->
     <string name="sh_save_to_quark">Enregistrer vers Quark Drive</string>

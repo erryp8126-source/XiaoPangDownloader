@@ -412,6 +412,14 @@ fun ResolveScreen(
                             onResult = onResult
                         )
                     },
+                    onDownloadBackgroundMusic = { music, onResult ->
+                        viewModel.downloadBackgroundMusic(
+                            music = music,
+                            navigateToDownloads = false,
+                            showAddedMessage = true,
+                            onResult = onResult
+                        )
+                    },
                     onDownloadBatch = { medias, showAddedMessage, onQueued ->
                         viewModel.downloadVideoMedias(
                             medias = medias,

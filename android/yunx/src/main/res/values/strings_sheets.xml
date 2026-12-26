@@ -101,6 +101,10 @@
     <string name="sh_video_download">视频 · 下载</string>
     <string name="sh_video_added">视频 · 已加入</string>
     <string name="sh_audio_only">仅音频</string>
+    <string name="sh_save_mode_static">静图</string>
+    <string name="sh_save_mode_live">实况</string>
+    <string name="sh_bgm_title">背景音乐</string>
+    <string name="sh_download_bgm">下载背景音乐</string>
 
     <!-- 转存到网盘 -->
     <string name="sh_save_to_quark">转存到夸克网盘</string>

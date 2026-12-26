@@ -313,7 +313,7 @@ public static class MultiPlatformPayloadParser
                 var first = arr[0];
                 var url = GetStr(first, "masterUrl");
                 if (string.IsNullOrWhiteSpace(url)) url = GetStr(first, "master_url");
-                if (NetworkSplitPolicy.IsSafeHttpUrl(url))
+                if (NetworkSplitPolicy.IsSafeHttpUrl(url) && !AudioMediaGuard.IsAudioExtension(url))
                 {
                     return url;
                 }
@@ -403,7 +403,8 @@ public static class MultiPlatformPayloadParser
                 {
                     continue;
                 }
-                var motion = EnsureHttps(GetStr(pic, "videoSrc"));
+                var rawMotion = EnsureHttps(GetStr(pic, "videoSrc"));
+                var motion = AudioMediaGuard.IsAudioExtension(rawMotion) ? string.Empty : rawMotion;
                 pages.Add(new ParsedGalleryMedia(largeUrl, motion));
             }
         }
@@ -415,7 +416,7 @@ public static class MultiPlatformPayloadParser
             if (string.IsNullOrWhiteSpace(rawVid)) rawVid = GetStr(urlsObj, "mp4_hd_mp4");
             if (string.IsNullOrWhiteSpace(rawVid)) rawVid = GetStr(urlsObj, "mp4_ld_mp4");
             var normalizedVid = EnsureHttps(rawVid);
-            if (NetworkSplitPolicy.IsSafeHttpUrl(normalizedVid))
+            if (NetworkSplitPolicy.IsSafeHttpUrl(normalizedVid) && !AudioMediaGuard.IsAudioExtension(normalizedVid))
             {
                 videoUrl = normalizedVid;
             }
@@ -470,7 +471,8 @@ public static class MultiPlatformPayloadParser
         var title = GetStr(photo, "caption");
         var author = GetStr(photo, "userName").Replace("\u3164", string.Empty).Trim();
         var cover = FirstArrayItemUrl(photo, "coverUrls") ?? string.Empty;
-        var videoUrl = FirstArrayItemUrl(photo, "mainMvUrls");
+        var rawVideoUrl = FirstArrayItemUrl(photo, "mainMvUrls");
+        var videoUrl = AudioMediaGuard.IsAudioExtension(rawVideoUrl) ? null : rawVideoUrl;
 
         var pages = new List<ParsedGalleryMedia>();
         if (TryGetObj(photo, "ext_params", out var ext) && TryGetObj(ext, "atlas", out var atlas))

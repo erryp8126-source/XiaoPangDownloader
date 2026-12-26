@@ -365,6 +365,32 @@ public static class DouyinScripts
     if (d && d.author) author = d.author.nickname || d.author.unique_id || '';
     if (!author && d && d.authorInfo) author = d.authorInfo.nickname || d.authorInfo.nickName || '';
 
+    function pickMusicUrl(m) {
+      if (!m) return '';
+      var pu = m.playUrl || m.play_url || null;
+      if (!pu) return '';
+      if (typeof pu === 'string') return pu;
+      var u = firstUrl(pu);
+      if (u) return u;
+      if (typeof pu.uri === 'string' && (pu.uri.indexOf('http://') === 0 || pu.uri.indexOf('https://') === 0 || pu.uri.indexOf('//') === 0)) {
+        return pu.uri;
+      }
+      if (Array.isArray(pu) && pu.length && pu[0]) {
+        return typeof pu[0] === 'string' ? pu[0] : String(pu[0].src || pu[0].url || '');
+      }
+      return '';
+    }
+
+    var m = (hooked && hooked.music) || (ssr && ssr.music) || null;
+    var musicUrl = pickMusicUrl(m);
+    if (!musicUrl && ssr && ssr.music && ssr.music !== m) {
+      m = ssr.music;
+      musicUrl = pickMusicUrl(m);
+    }
+    var musicTitle = (m && m.title) ? String(m.title) : '';
+    var musicAuthor = (m && (m.author || m.ownerNickname || m.owner_nickname)) ? String(m.author || m.ownerNickname || m.owner_nickname) : '';
+    var musicDuration = (m && typeof m.duration === 'number') ? Math.round(m.duration) : 0;
+
     var title = (d && d.desc) || '';
     if (!title) {
       var pageTitle = document.title || '';
@@ -379,6 +405,10 @@ public static class DouyinScripts
       desc: (d && d.desc) || '',
       author: author,
       video: video,
+      musicUrl: musicUrl,
+      musicTitle: musicTitle,
+      musicAuthor: musicAuthor,
+      musicDuration: musicDuration,
       ssr: ssrNote,
       ssrImages: ssrPicked.images,
       ssrMotions: ssrPicked.motions,

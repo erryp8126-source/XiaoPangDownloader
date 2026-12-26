@@ -323,6 +323,7 @@
                             <RowDefinition Height="Auto"/>
                             <RowDefinition Height="*"/>
                             <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
                         </Grid.RowDefinitions>
 
                         <StackPanel Grid.Row="0" Margin="0,0,0,10">
@@ -348,10 +349,10 @@
                                     </StackPanel>
                                     <TextBlock x:Name="SelectionCountText" FontSize="13" Foreground="#475569" VerticalAlignment="Center"/>
                                 </DockPanel>
-                                <StackPanel x:Name="AssetChoices" Visibility="Collapsed" Orientation="Horizontal" Margin="0,8,0,0">
-                                    <RadioButton x:Name="SaveBoth" Content="全部文件" IsChecked="True" Click="OnSaveKindClick"/>
-                                    <RadioButton x:Name="SaveImages" Content="仅原图" Margin="14,0" Click="OnSaveKindClick"/>
-                                    <RadioButton x:Name="SaveMotions" Content="仅动图" Click="OnSaveKindClick"/>
+                                <StackPanel x:Name="AssetChoices" Visibility="Visible" Orientation="Horizontal" Margin="0,8,0,0">
+                                    <RadioButton x:Name="SaveModeStatic" Content="静图" GroupName="GallerySaveModeGroup" Click="OnSaveKindClick"/>
+                                    <RadioButton x:Name="SaveModeLive" Content="实况" GroupName="GallerySaveModeGroup" Margin="14,0" Click="OnSaveKindClick"/>
+                                    <RadioButton x:Name="SaveModeVideo" Content="视频" GroupName="GallerySaveModeGroup" Click="OnSaveKindClick"/>
                                 </StackPanel>
                             </StackPanel>
                         </Grid>
@@ -440,7 +441,28 @@
                             </ListBox.ItemTemplate>
                         </ListBox>
 
-                        <StackPanel Grid.Row="4" Margin="0,12,0,0">
+                        <Border Grid.Row="4" x:Name="BackgroundMusicCard" Visibility="Collapsed"
+                                Background="#F7FAF9" BorderBrush="#E2ECE8" BorderThickness="1" CornerRadius="12"
+                                Padding="10,9" Margin="0,8,0,0">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,8,0">
+                                    <TextBlock Text="背景音乐" FontSize="11" FontWeight="SemiBold" Foreground="#E34D34"/>
+                                    <TextBlock x:Name="BackgroundMusicTitleText" Text="背景音乐" FontSize="13" FontWeight="SemiBold"
+                                               Foreground="#0F172A" TextTrimming="CharacterEllipsis" Margin="0,2,0,0"/>
+                                    <TextBlock x:Name="BackgroundMusicMetaText" Text="" FontSize="11.5" Foreground="#64748B"
+                                               TextTrimming="CharacterEllipsis" Margin="0,2,0,0"/>
+                                </StackPanel>
+                                <Button Grid.Column="1" x:Name="DownloadMusicButton" Content="下载"
+                                        Style="{StaticResource SoftPillButton}" Padding="12,6" FontSize="12"
+                                        VerticalAlignment="Center" Click="OnDownloadBackgroundMusicClick"/>
+                            </Grid>
+                        </Border>
+
+                        <StackPanel Grid.Row="5" Margin="0,12,0,0">
                             <Button x:Name="SaveSelectedButton" Content="保存所选" Style="{StaticResource CoralPrimaryButton}"
                                     Height="46" FontSize="14.5" Click="OnDouyinSaveSelectedClick" IsEnabled="False"/>
                             <TextBlock x:Name="SaveBreakdownText" Text="勾选页卡后即可保存" FontSize="11.5" Foreground="#94A3B8"

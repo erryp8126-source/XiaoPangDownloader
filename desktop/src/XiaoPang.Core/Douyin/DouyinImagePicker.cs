@@ -46,6 +46,23 @@ public static class DouyinImageSourceExtensions
 /// <summary>一条候选图片及其对齐的动图（Live Photo）直链。</summary>
 public sealed record DouyinImageItem(string Url, string MotionUrl = "");
 
+/// <summary>作品附带的背景音乐（例如抖音 <c>music.playUrl</c>）。</summary>
+public sealed record DouyinBackgroundMusic(
+    string PlayUrl,
+    string Title = "",
+    string Author = "",
+    int DurationSeconds = 0,
+    string MimeType = "");
+
+/// <summary>离线 SSR 详情提取结果（供单测夹具验证图片、顶层 video 与背景音乐）。</summary>
+public sealed record DouyinSsrWorkDetail(
+    string AwemeId,
+    string Title,
+    string Author,
+    IReadOnlyList<DouyinImageItem> Images,
+    string TopLevelVideoUrl,
+    DouyinBackgroundMusic? Music);
+
 /// <summary>
 /// <see cref="DouyinImagePicker.PickImages"/> 的最终决策结果。
 /// </summary>
@@ -200,27 +217,32 @@ public static class DouyinSsrHtmlExtractor
 
     public static IReadOnlyList<DouyinImageItem> ExtractImages(string html, string expectedAwemeId = "")
     {
-        var fromRd = ExtractFromRenderData(html, expectedAwemeId);
-        if (fromRd.Count > 0)
+        return ExtractWorkDetail(html, expectedAwemeId)?.Images ?? Array.Empty<DouyinImageItem>();
+    }
+
+    public static DouyinSsrWorkDetail? ExtractWorkDetail(string html, string expectedAwemeId = "")
+    {
+        var fromRd = ExtractWorkDetailFromRenderData(html, expectedAwemeId);
+        if (fromRd is not null)
         {
             return fromRd;
         }
 
-        return ExtractFromPaceScripts(html, expectedAwemeId);
+        return ExtractWorkDetailFromPaceScripts(html, expectedAwemeId);
     }
 
-    private static IReadOnlyList<DouyinImageItem> ExtractFromRenderData(string html, string expectedAwemeId)
+    private static DouyinSsrWorkDetail? ExtractWorkDetailFromRenderData(string html, string expectedAwemeId)
     {
         var match = RenderDataRegex.Match(html ?? string.Empty);
         if (!match.Success)
         {
-            return Array.Empty<DouyinImageItem>();
+            return null;
         }
 
         var raw = match.Groups[1].Value.Trim();
         if (string.IsNullOrEmpty(raw))
         {
-            return Array.Empty<DouyinImageItem>();
+            return null;
         }
 
         string decoded;
@@ -230,7 +252,7 @@ public static class DouyinSsrHtmlExtractor
         }
         catch
         {
-            return Array.Empty<DouyinImageItem>();
+            return null;
         }
 
         try
@@ -238,30 +260,30 @@ public static class DouyinSsrHtmlExtractor
             using var doc = JsonDocument.Parse(decoded);
             if (doc.RootElement.ValueKind != JsonValueKind.Object)
             {
-                return Array.Empty<DouyinImageItem>();
+                return null;
             }
 
             if (!TryGetProperty(doc.RootElement, "app", out var app) ||
                 !TryGetProperty(app, "videoDetail", out var detail) ||
                 detail.ValueKind != JsonValueKind.Object)
             {
-                return Array.Empty<DouyinImageItem>();
+                return null;
             }
 
             if (!MatchesAwemeId(expectedAwemeId, detail, wrapperAwemeId: null))
             {
-                return Array.Empty<DouyinImageItem>();
+                return null;
             }
 
-            return ExtractImagesFromDetail(detail);
+            return BuildWorkDetail(detail, expectedAwemeId);
         }
         catch
         {
-            return Array.Empty<DouyinImageItem>();
+            return null;
         }
     }
 
-    private static IReadOnlyList<DouyinImageItem> ExtractFromPaceScripts(string html, string expectedAwemeId)
+    private static DouyinSsrWorkDetail? ExtractWorkDetailFromPaceScripts(string html, string expectedAwemeId)
     {
         foreach (Match match in ScriptTagRegex.Matches(html ?? string.Empty))
         {
@@ -313,10 +335,10 @@ public static class DouyinSsrHtmlExtractor
                         using var rowDoc = JsonDocument.Parse(line[(colon + 1)..]);
                         if (TryFindDetailInNode(rowDoc.RootElement, expectedAwemeId, depth: 0, out var detail))
                         {
-                            var extracted = ExtractImagesFromDetail(detail);
-                            if (extracted.Count > 0)
+                            var work = BuildWorkDetail(detail, expectedAwemeId);
+                            if (work.Images.Count > 0 || !string.IsNullOrWhiteSpace(work.TopLevelVideoUrl) || work.Music is not null)
                             {
-                                return extracted;
+                                return work;
                             }
                         }
                     }
@@ -332,8 +354,165 @@ public static class DouyinSsrHtmlExtractor
             }
         }
 
-        return Array.Empty<DouyinImageItem>();
+        return null;
     }
+
+    private static DouyinSsrWorkDetail BuildWorkDetail(JsonElement detail, string expectedAwemeId)
+    {
+        var awemeId = GetStringProperty(detail, "awemeId");
+        if (string.IsNullOrWhiteSpace(awemeId)) awemeId = GetStringProperty(detail, "aweme_id");
+        if (string.IsNullOrWhiteSpace(awemeId)) awemeId = expectedAwemeId ?? string.Empty;
+
+        var title = GetStringProperty(detail, "desc");
+        var author = string.Empty;
+        if (TryGetProperty(detail, "author", out var authorEl) && authorEl.ValueKind == JsonValueKind.Object)
+        {
+            author = GetStringProperty(authorEl, "nickname");
+            if (string.IsNullOrWhiteSpace(author)) author = GetStringProperty(authorEl, "unique_id");
+        }
+        if (string.IsNullOrWhiteSpace(author) &&
+            TryGetProperty(detail, "authorInfo", out var authorInfoEl) &&
+            authorInfoEl.ValueKind == JsonValueKind.Object)
+        {
+            author = GetStringProperty(authorInfoEl, "nickname");
+            if (string.IsNullOrWhiteSpace(author)) author = GetStringProperty(authorInfoEl, "nickName");
+        }
+
+        return new DouyinSsrWorkDetail(
+            AwemeId: awemeId,
+            Title: title,
+            Author: author,
+            Images: ExtractImagesFromDetail(detail),
+            TopLevelVideoUrl: ExtractTopLevelVideoUrl(detail),
+            Music: ExtractMusicFromDetail(detail));
+    }
+
+    private static string ExtractTopLevelVideoUrl(JsonElement detail)
+    {
+        if (!TryGetProperty(detail, "video", out var v) || v.ValueKind != JsonValueKind.Object)
+        {
+            return string.Empty;
+        }
+
+        string raw = string.Empty;
+        if (TryGetProperty(v, "play_addr", out var p1)) raw = FirstUrl(p1);
+        if (string.IsNullOrWhiteSpace(raw) && TryGetProperty(v, "playAddr", out var p2)) raw = FirstUrl(p2);
+        if (string.IsNullOrWhiteSpace(raw) && TryGetProperty(v, "play_addr_h264", out var p3)) raw = FirstUrl(p3);
+        if (string.IsNullOrWhiteSpace(raw) && TryGetProperty(v, "playAddr", out var pArr) && pArr.ValueKind == JsonValueKind.Array)
+        {
+            raw = FirstSrcOrUrl(pArr);
+        }
+        if (string.IsNullOrWhiteSpace(raw) && TryGetProperty(v, "play_addr", out var pArr2) && pArr2.ValueKind == JsonValueKind.Array)
+        {
+            raw = FirstSrcOrUrl(pArr2);
+        }
+        if (string.IsNullOrWhiteSpace(raw) && TryGetProperty(v, "bit_rate", out var br) && br.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var entry in br.EnumerateArray())
+            {
+                if (TryGetProperty(entry, "play_addr", out var bp1)) raw = FirstUrl(bp1);
+                if (string.IsNullOrWhiteSpace(raw) && TryGetProperty(entry, "playAddr", out var bp2)) raw = FirstUrl(bp2);
+                if (!string.IsNullOrWhiteSpace(raw)) break;
+            }
+        }
+
+        return string.IsNullOrWhiteSpace(raw) ? string.Empty : raw.Replace("/playwm/", "/play/", StringComparison.Ordinal);
+    }
+
+    private static DouyinBackgroundMusic? ExtractMusicFromDetail(JsonElement detail)
+    {
+        if (!TryGetProperty(detail, "music", out var m) || m.ValueKind != JsonValueKind.Object)
+        {
+            return null;
+        }
+
+        var playUrl = string.Empty;
+        if (TryGetProperty(m, "playUrl", out var pu1)) playUrl = ExtractAudioUrlNode(pu1);
+        if (string.IsNullOrWhiteSpace(playUrl) && TryGetProperty(m, "play_url", out var pu2)) playUrl = ExtractAudioUrlNode(pu2);
+        playUrl = playUrl.Trim();
+        if (string.IsNullOrWhiteSpace(playUrl))
+        {
+            return null;
+        }
+
+        var title = GetStringProperty(m, "title").Trim();
+        var author = GetStringProperty(m, "author").Trim();
+        if (string.IsNullOrWhiteSpace(author)) author = GetStringProperty(m, "ownerNickname").Trim();
+        if (string.IsNullOrWhiteSpace(author)) author = GetStringProperty(m, "owner_nickname").Trim();
+
+        long rawDuration = 0;
+        if (TryGetProperty(m, "duration", out var durEl))
+        {
+            if (durEl.ValueKind == JsonValueKind.Number && durEl.TryGetDouble(out var dVal))
+            {
+                rawDuration = (long)Math.Round(dVal);
+            }
+            else if (durEl.ValueKind == JsonValueKind.String && long.TryParse(durEl.GetString(), out var sVal))
+            {
+                rawDuration = sVal;
+            }
+        }
+
+        return new DouyinBackgroundMusic(
+            PlayUrl: playUrl,
+            Title: title,
+            Author: author,
+            DurationSeconds: AudioMediaGuard.NormalizeDurationSeconds(rawDuration));
+    }
+
+    private static string ExtractAudioUrlNode(JsonElement node)
+    {
+        if (node.ValueKind == JsonValueKind.String)
+        {
+            var s = node.GetString()?.Trim() ?? string.Empty;
+            return LooksLikeHttpOrProtoRelative(s) ? s : string.Empty;
+        }
+
+        if (node.ValueKind == JsonValueKind.Object)
+        {
+            var u = FirstUrl(node);
+            if (!string.IsNullOrWhiteSpace(u)) return u;
+            var uri = GetStringProperty(node, "uri").Trim();
+            return LooksLikeHttpOrProtoRelative(uri) ? uri : string.Empty;
+        }
+
+        if (node.ValueKind == JsonValueKind.Array)
+        {
+            return FirstSrcOrUrl(node);
+        }
+
+        return string.Empty;
+    }
+
+    private static string FirstSrcOrUrl(JsonElement arr)
+    {
+        foreach (var item in arr.EnumerateArray())
+        {
+            if (item.ValueKind == JsonValueKind.String)
+            {
+                var s = item.GetString() ?? string.Empty;
+                if (!string.IsNullOrWhiteSpace(s)) return s;
+            }
+            else if (item.ValueKind == JsonValueKind.Object)
+            {
+                var s = GetStringProperty(item, "src");
+                if (string.IsNullOrWhiteSpace(s)) s = GetStringProperty(item, "url");
+                if (!string.IsNullOrWhiteSpace(s)) return s;
+            }
+        }
+
+        return string.Empty;
+    }
+
+    private static bool LooksLikeHttpOrProtoRelative(string s) =>
+        s.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+        s.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ||
+        s.StartsWith("//", StringComparison.Ordinal);
+
+    private static string GetStringProperty(JsonElement obj, string name) =>
+        TryGetProperty(obj, name, out var el) && el.ValueKind == JsonValueKind.String
+            ? el.GetString() ?? string.Empty
+            : string.Empty;
 
     private static bool TryFindDetailInNode(
         JsonElement node,

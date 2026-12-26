@@ -45,6 +45,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
@@ -91,6 +92,7 @@ import coil3.compose.AsyncImage
 import coil3.network.httpHeaders
 import coil3.request.ImageRequest
 import com.yunx.app.R
+import com.yunx.app.data.network.video.VideoBackgroundMusic
 import com.yunx.app.data.network.video.VideoMedia
 import com.yunx.app.data.network.video.VideoMediaKind
 import com.yunx.app.data.network.video.VideoParseResult
@@ -148,6 +150,8 @@ fun VideoResultSection(
     onDownloadMedia: (VideoMedia, ((Boolean) -> Unit)?) -> Unit,
     /** 「仅音频」：产物是 `.m4a`，对视频条目与主下载按钮同行并排展示 */
     onDownloadAudio: (VideoMedia, ((Boolean) -> Unit)?) -> Unit,
+    /** 背景音乐卡片下载（保存为 `.mp3` 或 `.m4a`） */
+    onDownloadBackgroundMusic: (VideoBackgroundMusic, ((Boolean) -> Unit)?) -> Unit = { _, cb -> cb?.invoke(false) },
     onDownloadBatch: (List<VideoMedia>, Boolean, ((Set<String>) -> Unit)?) -> Unit,
     onOpenDownloads: () -> Unit,
     onBack: () -> Unit,
@@ -163,9 +167,24 @@ fun VideoResultSection(
     val showBodyBlock = remember(result.title, result.text) {
         shouldShowBodyText(result.title, result.text)
     }
+    val showSaveModeSelector = remember(result.medias) {
+        shouldShowSaveModeSelector(result.medias)
+    }
+    val saveModeAvailability = remember(result.medias) {
+        computeSaveModeAvailability(result.medias)
+    }
+    val backgroundMusic = remember(result.music) {
+        result.music?.takeIf { it.url.isNotBlank() }
+    }
 
     val resultIdentity = remember(result) {
-        "${result.platform.name}|${result.url}|${result.title}|${result.medias.size}|${result.medias.firstOrNull()?.url.orEmpty()}"
+        "${result.platform.name}|${result.url}|${result.title}|${result.medias.size}|${result.medias.firstOrNull()?.url.orEmpty()}|${backgroundMusic?.url.orEmpty()}"
+    }
+    var saveMode by rememberSaveable(resultIdentity) {
+        mutableStateOf(defaultSaveMode(saveModeAvailability))
+    }
+    if (!saveModeAvailability.isEnabled(saveMode)) {
+        saveMode = defaultSaveMode(saveModeAvailability)
     }
     var downloadState by rememberSaveable(resultIdentity, stateSaver = DownloadStateSaver) {
         mutableStateOf(VideoResultDownloadState())
@@ -183,11 +202,13 @@ fun VideoResultSection(
     }
 
     val requestSingleDownload: (VideoMedia) -> Unit = { media ->
-        val key = mediaDownloadKey(media)
+        val effectiveMode = if (showSaveModeSelector) saveMode else MediaSaveMode.LIVE_PHOTO
+        val effectiveMedia = applySaveModeToMedia(media, effectiveMode)
+        val key = mediaDownloadKey(media, effectiveMode)
         val transition = downloadState.onSingleClick(key)
         if (transition.shouldEnqueue) {
             downloadState = transition.state
-            onDownloadMedia(media) { ok ->
+            onDownloadMedia(effectiveMedia) { ok ->
                 downloadState = if (ok) {
                     downloadState.confirmSingleQueued(key)
                 } else {
@@ -212,33 +233,76 @@ fun VideoResultSection(
         }
     }
 
+    val requestBackgroundMusicDownload: (VideoBackgroundMusic) -> Unit = { music ->
+        val key = backgroundMusicDownloadKey(music.url)
+        val transition = downloadState.onSingleClick(key)
+        if (transition.shouldEnqueue) {
+            downloadState = transition.state
+            onDownloadBackgroundMusic(music) { ok ->
+                downloadState = if (ok) {
+                    downloadState.confirmSingleQueued(key)
+                } else {
+                    downloadState.rollbackSingleFailed(key)
+                }
+            }
+        }
+    }
+
+    val batchTargets = remember(result.medias, downloadableMedias, showSaveModeSelector, saveMode) {
+        if (showSaveModeSelector) {
+            selectRawBatchMediasForSaveMode(result.medias, saveMode)
+        } else {
+            downloadableMedias
+        }
+    }
+
     val requestDownloadAll: (List<VideoMedia>) -> Unit = { targets ->
-        val allKeys = targets.map(::mediaDownloadKey)
+        val effectiveMode = if (showSaveModeSelector) saveMode else MediaSaveMode.LIVE_PHOTO
+        val targetPairs = targets.map { media ->
+            val key = mediaDownloadKey(media, effectiveMode)
+            val effectiveMedia = applySaveModeToMedia(media, effectiveMode)
+            key to effectiveMedia
+        }.distinctBy { it.first }
+        val allKeys = targetPairs.map { it.first }
         val transition = downloadState.onBatchDownloadAllClick(allKeys)
         downloadState = transition.state
         if (transition.keysToEnqueue.isNotEmpty()) {
             val keySet = transition.keysToEnqueue.toSet()
-            val pendingMedias = targets.filter { mediaDownloadKey(it) in keySet }.distinctBy(::mediaDownloadKey)
-            val attemptedKeys = pendingMedias.map(::mediaDownloadKey)
-            onDownloadBatch(pendingMedias, false) { queued ->
-                downloadState = downloadState.completeBatch(attemptedKeys, queued, all = true)
+            val pendingPairs = targetPairs.filter { it.first in keySet }
+            val attemptedKeys = pendingPairs.map { it.first }
+            val pendingMedias = pendingPairs.map { it.second }
+            onDownloadBatch(pendingMedias, false) { queuedUrls ->
+                val queuedKeys = pendingPairs
+                    .filter { (_, media) -> media.url in queuedUrls }
+                    .map { (key, _) -> key }
+                    .toSet()
+                downloadState = downloadState.completeBatch(attemptedKeys, queuedKeys, all = true)
             }
         }
     }
 
     val requestDownloadSelected: () -> Unit = {
+        val effectiveMode = if (showSaveModeSelector) saveMode else MediaSaveMode.LIVE_PHOTO
         val chosen = images.filter { it.url in selectedUrls }
-        val unqueuedKeys = downloadState.filterUnqueuedKeys(chosen.map(::mediaDownloadKey)).toSet()
-        val pendingMedias = chosen.filter { mediaDownloadKey(it) in unqueuedKeys }.distinctBy(::mediaDownloadKey)
-        if (pendingMedias.isEmpty()) {
+        val chosenPairs = chosen.map { media ->
+            mediaDownloadKey(media, effectiveMode) to applySaveModeToMedia(media, effectiveMode)
+        }.distinctBy { it.first }
+        val unqueuedKeys = downloadState.filterUnqueuedKeys(chosenPairs.map { it.first }).toSet()
+        val pendingPairs = chosenPairs.filter { it.first in unqueuedKeys }
+        if (pendingPairs.isEmpty()) {
             exitSelection()
         } else {
-            val attemptedKeys = pendingMedias.map(::mediaDownloadKey)
+            val attemptedKeys = pendingPairs.map { it.first }
+            val pendingMedias = pendingPairs.map { it.second }
             downloadState = downloadState.copy(inFlightKeys = downloadState.inFlightKeys + attemptedKeys)
-            onDownloadBatch(pendingMedias, true) { queued ->
-                downloadState = downloadState.completeBatch(attemptedKeys, queued, all = false)
+            onDownloadBatch(pendingMedias, true) { queuedUrls ->
+                val queuedKeys = pendingPairs
+                    .filter { (_, media) -> media.url in queuedUrls }
+                    .map { (key, _) -> key }
+                    .toSet()
+                downloadState = downloadState.completeBatch(attemptedKeys, queuedKeys, all = false)
                 if (selectionMode) {
-                    selectedUrls = selectedUrls - downloadState.queuedKeys
+                    selectedUrls = selectedUrls - queuedUrls
                     if (selectedUrls.isEmpty()) exitSelection()
                 }
             }
@@ -247,8 +311,8 @@ fun VideoResultSection(
 
     val showBottomDownloadAllBar = !selectionMode && when (imageLayout) {
         ImageNoteLayout.SINGLE_CARD -> false
-        ImageNoteLayout.GRID -> images.size >= 2
-        ImageNoteLayout.NONE -> downloadableMedias.size >= 2
+        ImageNoteLayout.GRID -> batchTargets.size >= 2
+        ImageNoteLayout.NONE -> downloadableMedias.size >= 2 && batchTargets.isNotEmpty()
     }
 
     Surface(
@@ -282,17 +346,37 @@ fun VideoResultSection(
                     )
                 }
 
+                if (showSaveModeSelector && !selectionMode) {
+                    SaveModeSelectorRow(
+                        selectedMode = saveMode,
+                        availability = saveModeAvailability,
+                        onSelectMode = { nextMode ->
+                            if (nextMode != saveMode && saveModeAvailability.isEnabled(nextMode)) {
+                                saveMode = nextMode
+                                downloadState = downloadState.copy(batchAddedCount = null)
+                            }
+                        }
+                    )
+                }
+
                 when (imageLayout) {
                     ImageNoteLayout.SINGLE_CARD -> {
+                        val singleImage = images.first()
                         SingleImageCardContent(
                             result = result,
-                            media = images.first(),
+                            media = singleImage,
+                            saveMode = saveMode,
+                            backgroundMusic = backgroundMusic,
+                            musicQueued = backgroundMusic?.let {
+                                downloadState.isQueued(backgroundMusicDownloadKey(it.url))
+                            } ?: false,
                             showBodyBlock = showBodyBlock,
-                            downloadState = downloadState.statusOf(mediaDownloadKey(images.first())),
+                            downloadState = downloadState.statusOf(mediaDownloadKey(singleImage, saveMode)),
                             onOpenImage = { clicked ->
                                 openMediaPreview(result, images, clicked, requestSingleDownload)
                             },
                             onDownloadImage = requestSingleDownload,
+                            onDownloadBackgroundMusic = requestBackgroundMusicDownload,
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -301,6 +385,11 @@ fun VideoResultSection(
                         ImageNoteGridContent(
                             result = result,
                             images = images,
+                            saveMode = saveMode,
+                            backgroundMusic = backgroundMusic,
+                            musicQueued = backgroundMusic?.let {
+                                downloadState.isQueued(backgroundMusicDownloadKey(it.url))
+                            } ?: false,
                             showBodyBlock = showBodyBlock,
                             selectionMode = selectionMode,
                             selectedUrls = selectedUrls,
@@ -320,6 +409,7 @@ fun VideoResultSection(
                                 selectedUrls = selectedUrls + media.url
                             },
                             onDownloadImage = requestSingleDownload,
+                            onDownloadBackgroundMusic = requestBackgroundMusicDownload,
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -328,23 +418,29 @@ fun VideoResultSection(
                         VideoAndMixedContent(
                             result = result,
                             medias = downloadableMedias,
+                            saveMode = if (showSaveModeSelector) saveMode else MediaSaveMode.LIVE_PHOTO,
+                            backgroundMusic = backgroundMusic,
+                            musicQueued = backgroundMusic?.let {
+                                downloadState.isQueued(backgroundMusicDownloadKey(it.url))
+                            } ?: false,
                             showBodyBlock = showBodyBlock,
                             downloadState = downloadState,
                             onDownloadMedia = requestSingleDownload,
                             onDownloadAudio = requestAudioDownload,
+                            onDownloadBackgroundMusic = requestBackgroundMusicDownload,
                             modifier = Modifier.weight(1f)
                         )
                     }
                 }
 
                 if (showBottomDownloadAllBar) {
-                    val targets = if (imageLayout == ImageNoteLayout.GRID) images else downloadableMedias
+                    val hasMotionInBatch = saveMode == MediaSaveMode.LIVE_PHOTO && batchTargets.any(::isMotionPhoto)
                     DownloadAllBar(
-                        totalCount = targets.size,
-                        hasMotionPhoto = targets.any(::isMotionPhoto),
+                        totalCount = batchTargets.size,
+                        hasMotionPhoto = hasMotionInBatch,
                         batchAddedCount = downloadState.batchAddedCount,
                         batchInFlight = downloadState.batchInFlight,
-                        onDownloadAll = { requestDownloadAll(targets) },
+                        onDownloadAll = { requestDownloadAll(batchTargets) },
                         onOpenDownloads = onOpenDownloads
                     )
                 }
@@ -489,16 +585,193 @@ private fun VideoBodyTextBlock(
 }
 
 /**
+ * 三选一保存方式选择条（静图 | 实况 | 视频）：
+ * - 始终完整展示三项，不可用的选项置灰禁用而非隐藏；
+ * - 切换后同步作用于「全部下载」与每一项的单项下载图标。
+ */
+@Composable
+private fun SaveModeSelectorRow(
+    selectedMode: MediaSaveMode,
+    availability: SaveModeAvailability,
+    onSelectMode: (MediaSaveMode) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val options = listOf(
+        MediaSaveMode.STATIC to stringResource(R.string.sh_save_mode_static),
+        MediaSaveMode.LIVE_PHOTO to stringResource(R.string.sh_save_mode_live),
+        MediaSaveMode.VIDEO to stringResource(R.string.sh_media_video)
+    )
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp),
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            options.forEach { (mode, label) ->
+                val enabled = availability.isEnabled(mode)
+                val selected = enabled && selectedMode == mode
+                Surface(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(enabled = enabled) { onSelectMode(mode) },
+                    shape = RoundedCornerShape(8.dp),
+                    color = if (selected) {
+                        MaterialTheme.colorScheme.primaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerLow
+                    }
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 8.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                            color = when {
+                                !enabled -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                                selected -> MaterialTheme.colorScheme.onPrimaryContainer
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 背景音乐卡片（位于结果列表末尾；仅在存在有效 `music.playUrl` 时显示）：
+ * 显示标题、作者（有则显示）、时长（有则显示）与独立下载按钮（按 Content-Type/URL 保存为 mp3 或 m4a）。
+ */
+@Composable
+private fun BackgroundMusicCard(
+    music: VideoBackgroundMusic,
+    queued: Boolean,
+    onDownload: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val titleText = music.title.trim().ifEmpty { stringResource(R.string.sh_bgm_title) }
+    val durationText = remember(music.durationSeconds) { formatMusicDuration(music.durationSeconds) }
+    val subtitleText = remember(music.author, durationText) {
+        buildList {
+            music.author.trim().takeIf { it.isNotEmpty() }?.let(::add)
+            durationText.takeIf { it.isNotEmpty() }?.let(::add)
+        }.joinToString("  ·  ")
+    }
+
+    Card(
+        modifier = modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.medium,
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+        )
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                modifier = Modifier.size(40.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Outlined.MusicNote,
+                        contentDescription = stringResource(R.string.sh_bgm_title),
+                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = stringResource(R.string.sh_bgm_title),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Text(
+                    text = titleText,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (subtitleText.isNotEmpty()) {
+                    Text(
+                        text = subtitleText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            if (queued) {
+                FilledTonalButton(
+                    onClick = onDownload,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Check,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(stringResource(R.string.sh_added_to_downloads))
+                }
+            } else {
+                OutlinedButton(
+                    onClick = onDownload,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Download,
+                        contentDescription = stringResource(R.string.sh_download_bgm),
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(stringResource(R.string.sh_download))
+                }
+            }
+        }
+    }
+}
+
+/**
  * 单张图片结果布局：单张大卡片 + 一个主下载按钮（不显示 1/1 角标，也不显示底部「全部下载（1 项）」）。
  */
 @Composable
 private fun SingleImageCardContent(
     result: VideoParseResult,
     media: VideoMedia,
+    saveMode: MediaSaveMode,
+    backgroundMusic: VideoBackgroundMusic?,
+    musicQueued: Boolean,
     showBodyBlock: Boolean,
     downloadState: MediaDownloadState,
     onOpenImage: (VideoMedia) -> Unit,
     onDownloadImage: (VideoMedia) -> Unit,
+    onDownloadBackgroundMusic: (VideoBackgroundMusic) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -509,6 +782,7 @@ private fun SingleImageCardContent(
             .build()
     }
     val motion = isMotionPhoto(media)
+    val saveAsMotion = motion && saveMode == MediaSaveMode.LIVE_PHOTO
     val queued = downloadState == MediaDownloadState.QUEUED
 
     Column(
@@ -567,7 +841,7 @@ private fun SingleImageCardContent(
                 )
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                    text = if (motion) {
+                    text = if (saveAsMotion) {
                         "${stringResource(R.string.sh_motion_photo)} · ${stringResource(R.string.sh_added_to_downloads)}"
                     } else {
                         stringResource(R.string.sh_added_to_downloads)
@@ -588,13 +862,21 @@ private fun SingleImageCardContent(
                 )
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                    text = if (motion) {
+                    text = if (saveAsMotion) {
                         stringResource(R.string.sh_download_motion_photo)
                     } else {
                         stringResource(R.string.sh_download_image)
                     }
                 )
             }
+        }
+
+        backgroundMusic?.let { music ->
+            BackgroundMusicCard(
+                music = music,
+                queued = musicQueued,
+                onDownload = { onDownloadBackgroundMusic(music) }
+            )
         }
     }
 }
@@ -643,6 +925,9 @@ private fun ImageSelectionTopBar(
 private fun ImageNoteGridContent(
     result: VideoParseResult,
     images: List<VideoMedia>,
+    saveMode: MediaSaveMode,
+    backgroundMusic: VideoBackgroundMusic?,
+    musicQueued: Boolean,
     showBodyBlock: Boolean,
     selectionMode: Boolean,
     selectedUrls: Set<String>,
@@ -651,6 +936,7 @@ private fun ImageNoteGridContent(
     onToggleSelect: (VideoMedia) -> Unit,
     onEnterSelection: (VideoMedia) -> Unit,
     onDownloadImage: (VideoMedia) -> Unit,
+    onDownloadBackgroundMusic: (VideoBackgroundMusic) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val pageCount = (images.size + IMAGE_PAGE_SIZE - 1) / IMAGE_PAGE_SIZE
@@ -696,11 +982,24 @@ private fun ImageNoteGridContent(
                     total = images.size,
                     selectionMode = selectionMode,
                     selected = media.url in selectedUrls,
-                    queued = downloadState.isQueued(mediaDownloadKey(media)),
+                    queued = downloadState.isQueued(mediaDownloadKey(media, saveMode)),
                     onClick = { if (selectionMode) onToggleSelect(media) else onOpenImage(media) },
                     onLongClick = { onEnterSelection(media) },
                     onDownload = { onDownloadImage(media) }
                 )
+            }
+            if (backgroundMusic != null) {
+                item(
+                    key = "background_music",
+                    span = { GridItemSpan(maxLineSpan) }
+                ) {
+                    BackgroundMusicCard(
+                        music = backgroundMusic,
+                        queued = musicQueued,
+                        onDownload = { onDownloadBackgroundMusic(backgroundMusic) },
+                        modifier = Modifier.padding(top = 4.dp)
+                    )
+                }
             }
         }
     }
@@ -917,10 +1216,14 @@ private fun DownloadAllBar(
 private fun VideoAndMixedContent(
     result: VideoParseResult,
     medias: List<VideoMedia>,
+    saveMode: MediaSaveMode,
+    backgroundMusic: VideoBackgroundMusic?,
+    musicQueued: Boolean,
     showBodyBlock: Boolean,
     downloadState: VideoResultDownloadState,
     onDownloadMedia: (VideoMedia) -> Unit,
     onDownloadAudio: (VideoMedia) -> Unit,
+    onDownloadBackgroundMusic: (VideoBackgroundMusic) -> Unit,
     modifier: Modifier = Modifier
 ) {
     LazyColumn(
@@ -951,12 +1254,24 @@ private fun VideoAndMixedContent(
                 index = index,
                 count = medias.size,
                 media = media,
-                mediaQueued = downloadState.isQueued(mediaDownloadKey(media)),
+                saveMode = saveMode,
+                mediaQueued = downloadState.isQueued(mediaDownloadKey(media, saveMode)),
                 audioQueued = downloadState.isQueued(audioDownloadKey(media)),
                 onDownload = { onDownloadMedia(media) },
                 onDownloadAudio = { onDownloadAudio(media) },
                 onPreview = { openMediaPreview(result, listOf(media), media, onDownloadMedia) }
             )
+        }
+
+        if (backgroundMusic != null) {
+            item(key = "background_music") {
+                BackgroundMusicCard(
+                    music = backgroundMusic,
+                    queued = musicQueued,
+                    onDownload = { onDownloadBackgroundMusic(backgroundMusic) },
+                    modifier = Modifier.padding(top = 6.dp)
+                )
+            }
         }
     }
 }
@@ -995,6 +1310,7 @@ private fun VideoMediaCard(
     index: Int,
     count: Int,
     media: VideoMedia,
+    saveMode: MediaSaveMode,
     mediaQueued: Boolean,
     audioQueued: Boolean,
     onDownload: () -> Unit,
@@ -1002,6 +1318,7 @@ private fun VideoMediaCard(
     onPreview: () -> Unit
 ) {
     val motion = isMotionPhoto(media)
+    val saveAsMotion = motion && saveMode == MediaSaveMode.LIVE_PHOTO
     val qualitySpec = formatMediaQualitySpec(media.width, media.height, media.quality)
     val subtitle = buildList {
         if (motion) {
@@ -1127,11 +1444,11 @@ private fun VideoMediaCard(
                 }
             } else {
                 val idleLabel = when {
-                    motion -> stringResource(R.string.sh_download_motion_photo)
+                    saveAsMotion -> stringResource(R.string.sh_download_motion_photo)
                     media.kind == VideoMediaKind.IMAGE -> stringResource(R.string.sh_download_image)
                     else -> stringResource(R.string.sh_download)
                 }
-                val queuedLabel = if (motion) {
+                val queuedLabel = if (saveAsMotion) {
                     "${stringResource(R.string.sh_motion_photo)} · ${stringResource(R.string.sh_added_to_downloads)}"
                 } else {
                     stringResource(R.string.sh_added_to_downloads)

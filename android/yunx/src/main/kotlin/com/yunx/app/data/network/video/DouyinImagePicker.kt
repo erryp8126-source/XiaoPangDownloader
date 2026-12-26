@@ -34,6 +34,24 @@ data class DouyinImageItem(
     val motionUrl: String = ""
 )
 
+/** 从抖音 SSR/详情数据中解析出的背景音乐元数据。 */
+data class DouyinMusicInfo(
+    val playUrl: String,
+    val title: String = "",
+    val author: String = "",
+    val durationSeconds: Int = 0
+)
+
+/** 从抖音 SSR HTML 中提取出的结构化作品详情（供单测夹具与逻辑复用）。 */
+data class DouyinSsrWorkDetail(
+    val awemeId: String,
+    val title: String,
+    val author: String,
+    val images: List<DouyinImageItem>,
+    val videoUrl: String,
+    val music: DouyinMusicInfo?
+)
+
 /**
  * [DouyinImagePicker.pickImages] 的最终决策结果。
  *
@@ -170,12 +188,19 @@ object DouyinSsrHtmlExtractor {
     )
 
     fun extractImages(html: String, expectedAwemeId: String = ""): List<DouyinImageItem> {
-        extractFromRenderData(html, expectedAwemeId)?.let { return it }
-        extractFromPaceScripts(html, expectedAwemeId)?.let { return it }
-        return emptyList()
+        return extractWorkDetail(html, expectedAwemeId)?.images ?: emptyList()
     }
 
-    private fun extractFromRenderData(html: String, expectedAwemeId: String): List<DouyinImageItem>? {
+    /**
+     * 提取整条作品的 SSR 结构化数据（图片列表、动图、顶层 `video` 链接、`music.playUrl` 元数据）。
+     */
+    fun extractWorkDetail(html: String, expectedAwemeId: String = ""): DouyinSsrWorkDetail? {
+        extractDetailMapFromRenderData(html, expectedAwemeId)?.let { return buildWorkDetail(it, expectedAwemeId) }
+        extractDetailMapFromPaceScripts(html, expectedAwemeId)?.let { return buildWorkDetail(it, expectedAwemeId) }
+        return null
+    }
+
+    private fun extractDetailMapFromRenderData(html: String, expectedAwemeId: String): Map<*, *>? {
         val raw = RENDER_DATA_REGEX.find(html)?.groupValues?.getOrNull(1)?.trim() ?: return null
         if (raw.isEmpty()) return null
         val decoded = runCatching {
@@ -185,10 +210,10 @@ object DouyinSsrHtmlExtractor {
         val app = root["app"] as? Map<*, *> ?: return null
         val detail = app["videoDetail"] as? Map<*, *> ?: return null
         if (!matchesAwemeId(expectedAwemeId, detail["awemeId"] ?: detail["aweme_id"])) return null
-        return extractImagesFromDetail(detail).takeIf { it.isNotEmpty() }
+        return detail
     }
 
-    private fun extractFromPaceScripts(html: String, expectedAwemeId: String): List<DouyinImageItem>? {
+    private fun extractDetailMapFromPaceScripts(html: String, expectedAwemeId: String): Map<*, *>? {
         for (match in SCRIPT_TAG_REGEX.findAll(html)) {
             val body = match.groupValues.getOrNull(1)?.trim() ?: continue
             if (!body.startsWith("self.__pace_f.push(")) continue
@@ -206,11 +231,99 @@ object DouyinSsrHtmlExtractor {
                 if (colon < 0) continue
                 val row = MiniJson.parseOrNull(line.substring(colon + 1)) ?: continue
                 val detail = findDetailInNode(row, expectedAwemeId, depth = 0) ?: continue
-                val extracted = extractImagesFromDetail(detail)
-                if (extracted.isNotEmpty()) return extracted
+                val hasMedia = extractImagesFromDetail(detail).isNotEmpty() ||
+                    extractTopLevelVideoUrl(detail).isNotBlank() ||
+                    extractMusicFromDetail(detail) != null
+                if (hasMedia) return detail
             }
         }
         return null
+    }
+
+    private fun buildWorkDetail(detail: Map<*, *>, expectedAwemeId: String): DouyinSsrWorkDetail {
+        val awemeId = (detail["awemeId"] ?: detail["aweme_id"])?.toString()?.trim()
+            ?.takeIf { it.isNotEmpty() } ?: expectedAwemeId
+        val title = (detail["desc"] as? String).orEmpty()
+        val authorMap = (detail["author"] as? Map<*, *>) ?: (detail["authorInfo"] as? Map<*, *>)
+        val author = (authorMap?.get("nickname") ?: authorMap?.get("nickName") ?: authorMap?.get("unique_id"))
+            ?.toString().orEmpty()
+        return DouyinSsrWorkDetail(
+            awemeId = awemeId,
+            title = title,
+            author = author,
+            images = extractImagesFromDetail(detail),
+            videoUrl = extractTopLevelVideoUrl(detail),
+            music = extractMusicFromDetail(detail)
+        )
+    }
+
+    private fun extractTopLevelVideoUrl(detail: Map<*, *>): String {
+        val v = detail["video"] as? Map<*, *> ?: return ""
+        val raw = firstUrl(v["play_addr"])
+            .ifBlank { firstUrl(v["playAddr"]) }
+            .ifBlank { firstUrl(v["play_addr_h264"]) }
+            .ifBlank { firstSrcOrUrl(v["playAddr"]) }
+            .ifBlank { firstSrcOrUrl(v["play_addr"]) }
+            .ifBlank {
+                val bitRates = (v["bit_rate"] as? List<*>) ?: (v["bitRateList"] as? List<*>)
+                bitRates?.firstNotNullOfOrNull { entry ->
+                    val map = entry as? Map<*, *> ?: return@firstNotNullOfOrNull null
+                    firstUrl(map["play_addr"])
+                        .ifBlank { firstUrl(map["playAddr"]) }
+                        .takeIf { it.isNotBlank() }
+                }.orEmpty()
+            }
+        return raw.replace("/playwm/", "/play/")
+    }
+
+    private fun extractMusicFromDetail(detail: Map<*, *>): DouyinMusicInfo? {
+        val music = detail["music"] as? Map<*, *> ?: return null
+        val playUrl = extractAudioUrlNode(music["playUrl"])
+            .ifBlank { extractAudioUrlNode(music["play_url"]) }
+            .trim()
+        if (playUrl.isBlank()) return null
+        val title = (music["title"] as? String)?.trim().orEmpty()
+        val author = (music["author"] as? String)?.trim().orEmpty()
+            .ifBlank { (music["ownerNickname"] as? String)?.trim().orEmpty() }
+            .ifBlank { (music["owner_nickname"] as? String)?.trim().orEmpty() }
+        val rawDur = when (val dur = music["duration"]) {
+            is Number -> dur.toLong()
+            is String -> dur.trim().toLongOrNull() ?: 0L
+            else -> 0L
+        }
+        return DouyinMusicInfo(
+            playUrl = playUrl,
+            title = title,
+            author = author,
+            durationSeconds = AudioMediaGuard.normalizeDurationSeconds(rawDur)
+        )
+    }
+
+    private fun extractAudioUrlNode(node: Any?): String = when (node) {
+        is String -> node.trim().takeIf { it.startsWith("http://") || it.startsWith("https://") || it.startsWith("//") }.orEmpty()
+        is Map<*, *> -> {
+            firstUrl(node)
+                .ifBlank {
+                    val uri = (node["uri"] as? String)?.trim().orEmpty()
+                    if (uri.startsWith("http://") || uri.startsWith("https://") || uri.startsWith("//")) uri else ""
+                }
+        }
+        is List<*> -> firstSrcOrUrl(node)
+        else -> ""
+    }
+
+    private fun firstSrcOrUrl(node: Any?): String {
+        val list = node as? List<*> ?: return ""
+        for (entry in list) {
+            when (entry) {
+                is String -> if (entry.isNotBlank()) return entry
+                is Map<*, *> -> {
+                    val url = (entry["src"] ?: entry["url"])?.toString().orEmpty()
+                    if (url.isNotBlank()) return url
+                }
+            }
+        }
+        return ""
     }
 
     private fun findDetailInNode(node: Any?, expectedAwemeId: String, depth: Int): Map<*, *>? {

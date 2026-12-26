@@ -32,6 +32,8 @@ import com.yunx.app.data.prefs.SettingsRepository
 import com.yunx.app.data.security.CredentialCipher
 import com.yunx.app.data.security.PlaintextCredentialCipher
 import com.yunx.app.data.network.HttpClients
+import com.yunx.app.data.network.video.AudioMediaGuard
+import com.yunx.app.data.network.video.VideoHttp
 import okhttp3.Request
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -685,7 +687,18 @@ class DownloadManager(
         // ★ 全应用唯一的文件名归一化点（issue #215）：任务文件名都从这里进库，所以内置下载器与
         //   Gopeed 引擎两条路径一起修。上游会把「同名冲突」写成 `x.apk (1)`（后缀被顶到最后，
         //   系统按末尾后缀认类型 ⇒ 安装器打不开），也会把 MIME 兜底扩展名叠上去变成 `x.md.txt`。
-        val safeName = DownloadFileNames.normalize(rawName)
+        val audioGuardedName = if (
+            !audioOnly &&
+            mergeAudioUrl.isBlank() &&
+            motionUrl.isBlank() &&
+            rawName.endsWith(".mp4", ignoreCase = true) &&
+            AudioMediaGuard.isAudioExtension(url)
+        ) {
+            AudioMediaGuard.ensureAudioFileName(rawName, url)
+        } else {
+            rawName
+        }
+        val safeName = DownloadFileNames.normalize(audioGuardedName)
         Log.d(TAG, "enqueue: origin=${LogRedactor.url(url)} fileName=$safeName headers=${headers.keys} size=$size")
         val id = DiagnosticLog.dbOp("download_task", "insert", rowsOf = { 1 }) {
             dao.insert(
@@ -1486,6 +1499,22 @@ class DownloadManager(
             Log.d(TAG, "runTask: id=$id HLS 转码流下载 origin=${LogRedactor.url(task.url)}")
             hlsDownload(id, task, headers)
             return
+        }
+
+        // audio/ 类型兜底防护：若普通视频任务（非仅音频抽轨、非合轨/动图）以 `.mp4` 命名，
+        // 且服务端响应 Content-Type 以 `audio/` 开头，拒绝以 `.mp4` 命名，同步修正为 `.mp3`/`.m4a`。
+        if (task.platform == DownloadPlatform.VIDEO && task.fileName.endsWith(".mp4", ignoreCase = true)) {
+            val probedCt = VideoHttp.probeContentType(task.url, headers) { HttpClients.downloadClient() }
+            if (AudioMediaGuard.isAudioResource(task.url, probedCt)) {
+                val fixedName = DownloadFileNames.normalize(
+                    AudioMediaGuard.ensureAudioFileName(task.fileName, task.url, probedCt)
+                )
+                if (fixedName != task.fileName) {
+                    dao.updateFileName(id, fixedName)
+                    task = task.copy(fileName = fixedName)
+                    Log.w(TAG, "runTask: id=$id audio/ 防护触发（ct=$probedCt），修正保存名为 $fixedName")
+                }
+            }
         }
 
         // 总大小以服务器探测为准（Range0-0 的 Content-Range 是真实总大小），

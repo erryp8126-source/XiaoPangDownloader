@@ -20,9 +20,11 @@ package com.yunx.app.data.repository
 
 import com.yunx.app.R
 import com.yunx.app.data.network.HttpClients
+import com.yunx.app.data.network.video.AudioMediaGuard
 import com.yunx.app.data.network.video.DetectedVideoLink
 import com.yunx.app.data.network.video.VideoHttp
 import com.yunx.app.data.network.video.VideoLinkParser
+import com.yunx.app.data.network.video.VideoMediaKind
 import com.yunx.app.data.network.video.VideoParseErrorKind
 import com.yunx.app.data.network.video.VideoParseException
 import com.yunx.app.data.network.video.VideoParseResult
@@ -61,7 +63,8 @@ class VideoParseRepository internal constructor(
             )
         // Cookie 用「当前生效账号」（主账号优先）；未登录为空串，由解析器决定匿名可用还是提示登录
         val cookie = accounts.activeCookie(resolved.platform)
-        return parser.parse(resolved, cookie).withSecureMediaUrls()
+        val parsed = parser.parse(resolved, cookie).withSecureMediaUrls()
+        return guardAudioAndResolveMusicMime(parsed)
     }
 
     /**
@@ -93,7 +96,7 @@ class VideoParseRepository internal constructor(
     }
 
     /**
-     * 把结果里所有直链归一化成 https（含 B站 DASH 的音轨）。
+     * 把结果里所有直链归一化成 https（含 B站 DASH 的音轨、动态照片动图轨与背景音乐）。
      *
      * ★ 只在这一处做：所有平台都从这里出结果，新增平台不必各自记得处理；
      *   而不做的后果是「预览 + 下载同时失败」（小红书返回的就是 http 明文链），
@@ -103,8 +106,40 @@ class VideoParseRepository internal constructor(
         medias = medias.map {
             it.copy(
                 url = VideoHttp.secureUrl(it.url),
-                audioUrl = VideoHttp.secureUrl(it.audioUrl)
+                audioUrl = VideoHttp.secureUrl(it.audioUrl),
+                motionUrl = VideoHttp.secureUrl(it.motionUrl)
             )
-        }
+        },
+        music = music?.let { m -> m.copy(url = VideoHttp.secureUrl(m.url)) }
     )
+
+    /**
+     * 统一 `audio/` 类型防护（覆盖全部解析器）并按需探测背景音乐的 `Content-Type`：
+     * - 任何扩展名为 mp3/m4a/aac 或响应 `Content-Type` 以 `audio/` 开头的 URL 一律不得生成 `VIDEO` 项；
+     * - 背景音乐若 URL 本身未显式携带音频扩展名，则轻量探测响应头以便准确保存为 `.mp3` 或 `.m4a`。
+     */
+    private suspend fun guardAudioAndResolveMusicMime(result: VideoParseResult): VideoParseResult {
+        val probedVideoTypes = LinkedHashMap<String, String>()
+        for (media in result.medias) {
+            if (media.kind != VideoMediaKind.VIDEO || media.url.isBlank() || media.isHls) continue
+            if (AudioMediaGuard.isAudioExtension(media.url)) continue
+            if (media.url !in probedVideoTypes) {
+                val ct = VideoHttp.probeContentType(media.url, media.headers, clientProvider)
+                if (!ct.isNullOrBlank()) {
+                    probedVideoTypes[media.url] = ct
+                }
+            }
+        }
+        val sanitized = AudioMediaGuard.sanitizeParseResult(result) { media -> probedVideoTypes[media.url] }
+        val music = sanitized.music ?: return sanitized
+        if (music.url.isBlank() || music.mimeType.isNotBlank() || AudioMediaGuard.isAudioExtension(music.url)) {
+            return sanitized
+        }
+        val probedMusicCt = VideoHttp.probeContentType(music.url, music.headers, clientProvider).orEmpty()
+        return if (probedMusicCt.isNotBlank()) {
+            sanitized.copy(music = music.copy(mimeType = probedMusicCt))
+        } else {
+            sanitized
+        }
+    }
 }
