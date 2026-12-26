@@ -440,7 +440,7 @@ class R24DualPlatformFixesTest {
             )
 
             val genericIsomM4a = File(dir, "isom_m4a.part").apply {
-                writeBytes(buildFtypBox("isom", "iso2") + ByteArray(64) + "moov....trak....hdlr....soun....mp4a".toByteArray())
+                writeBytes(buildMinimalIsoBmff("isom", listOf("iso2"), "soun"))
             }
             assertEquals(
                 DownloadedMediaGuardDecision.Allow("work.m4a"),
@@ -453,8 +453,24 @@ class R24DualPlatformFixesTest {
                 )
             )
 
+            // Fake string-concatenated "moov....soun" without valid ISO box structure must NOT trigger .mp4 -> .m4a rename
+            val fakeConcatIsom = File(dir, "fake_concat_isom.part").apply {
+                writeBytes(buildFtypBox("isom", "iso2") + ByteArray(64) + "moov....trak....hdlr....soun....mp4a".toByteArray())
+            }
+            assertEquals(
+                DownloadedMediaGuardDecision.Allow("work.mp4"),
+                AudioMediaGuard.evaluateDownloadedMedia(
+                    platform = DownloadPlatform.VIDEO,
+                    fileName = "work.mp4",
+                    url = "https://cdn.example.com/no_ext",
+                    isSpecialPostProcess = false,
+                    chunkFiles = listOf(fakeConcatIsom)
+                )
+            )
+
+            // Real MP4 video with BOTH video and audio tracks (vide + soun) MUST remain .mp4
             val realMp4Video = File(dir, "real_mp4.part").apply {
-                writeBytes(buildFtypBox("isom", "iso2", "avc1") + "moov....trak....hdlr....vide....soun".toByteArray())
+                writeBytes(buildMinimalIsoBmff("isom", listOf("iso2", "avc1"), "vide", "soun"))
             }
             assertEquals(
                 DownloadedMediaGuardDecision.Allow("work.mp4"),
@@ -479,7 +495,7 @@ class R24DualPlatformFixesTest {
         try {
             // Actual M4A disguised with .mp3 URL/filename -> renamed to .m4a (preserving folder)
             val m4aFile = File(dir, "m4a.bin").apply {
-                writeBytes(buildFtypBox("M4A ", "isom", "M4A ") + "moov....trak....hdlr....soun".toByteArray())
+                writeBytes(buildMinimalIsoBmff("M4A ", listOf("isom", "M4A "), "soun"))
             }
             assertEquals(
                 DownloadedMediaGuardDecision.Allow("专辑/bgm.m4a"),
@@ -489,6 +505,21 @@ class R24DualPlatformFixesTest {
                     url = "https://cdn.example.com/wrong.mp3",
                     isSpecialPostProcess = false,
                     chunkFiles = listOf(m4aFile)
+                )
+            )
+
+            // Fake string-concatenated M4A without valid ISO moov/trak/mdia/hdlr box structure MUST be rejected
+            val fakeConcatM4a = File(dir, "fake_m4a.bin").apply {
+                writeBytes(buildFtypBox("M4A ", "isom", "M4A ") + "moov....trak....hdlr....soun".toByteArray())
+            }
+            assertEquals(
+                DownloadedMediaGuardDecision.Reject(AudioPayloadRejectReason.UNSUPPORTED_OR_INVALID),
+                AudioMediaGuard.evaluateDownloadedMedia(
+                    platform = DownloadPlatform.VIDEO,
+                    fileName = "专辑/bgm.m4a",
+                    url = "https://cdn.example.com/fake.m4a",
+                    isSpecialPostProcess = false,
+                    chunkFiles = listOf(fakeConcatM4a)
                 )
             )
 
@@ -539,25 +570,162 @@ class R24DualPlatformFixesTest {
             assertEquals(
                 AudioPayloadRejectReason.VIDEO,
                 AudioMediaGuard.validateAudioPayload(
+                    buildMinimalIsoBmff("isom", listOf("iso2", "avc1"), "vide", "soun"),
+                    "audio/mp4",
+                    "https://x/a.m4a"
+                ).rejectReason
+            )
+            assertEquals(
+                AudioPayloadRejectReason.UNSUPPORTED_OR_INVALID,
+                AudioMediaGuard.validateAudioPayload(
                     buildFtypBox("isom", "iso2", "avc1") + "moov....trak....hdlr....vide".toByteArray(),
                     "audio/mp4",
                     "https://x/a.m4a"
                 ).rejectReason
             )
 
-            // Multi-chunk tail reading across 3 chunks (tiny final chunk): catches both valid generic isom M4A and moov-at-end MP4 video
-            val c0 = File(dir, "c0").apply { writeBytes(buildFtypBox("isom", "mp42") + ByteArray(70_000) { 0 }) }
-            val c1 = File(dir, "c1").apply { writeBytes("moov....trak....hdlr....soun".toByteArray()) }
-            val c2 = File(dir, "c2").apply { writeBytes("....mp4a1234".toByteArray()) }
+            // Multi-chunk tail moov across 3 chunks (moov/hdlr split right across c1 & tiny final chunk c2)
+            val mdat70k = buildIsoBox("mdat", ByteArray(70_000))
+            val tailAudioMoov = buildMoovWithHandlers(listOf("soun"))
+            val splitAudioAt = tailAudioMoov.size - 11 // splits right inside hdlr payload/tail
+            val c0 = File(dir, "c0").apply { writeBytes(buildFtypBox("isom", "mp42") + mdat70k) }
+            val c1 = File(dir, "c1").apply { writeBytes(tailAudioMoov.copyOfRange(0, splitAudioAt)) }
+            val c2 = File(dir, "c2").apply { writeBytes(tailAudioMoov.copyOfRange(splitAudioAt, tailAudioMoov.size)) }
             val validGeneric = AudioMediaGuard.validateAudioChunks(listOf(c0, c1, c2))
             assertTrue(validGeneric.isValid)
             assertEquals("m4a", validGeneric.detectedExtension)
 
-            val v1 = File(dir, "v1").apply { writeBytes("moov....trak....hdlr....vide".toByteArray()) }
-            val v2 = File(dir, "v2").apply { writeBytes("....avc15678".toByteArray()) }
+            val tailVideoAudioMoov = buildMoovWithHandlers(listOf("vide", "soun"))
+            val splitVideoAt = tailVideoAudioMoov.size - 15
+            val v1 = File(dir, "v1").apply { writeBytes(tailVideoAudioMoov.copyOfRange(0, splitVideoAt)) }
+            val v2 = File(dir, "v2").apply { writeBytes(tailVideoAudioMoov.copyOfRange(splitVideoAt, tailVideoAudioMoov.size)) }
             val invalidVideo = AudioMediaGuard.validateAudioChunks(listOf(c0, v1, v2))
             assertFalse(invalidVideo.isValid)
             assertEquals(AudioPayloadRejectReason.VIDEO, invalidVideo.rejectReason)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun isoBmffStructuredTracks_acceptsM4aWithVideoMetadataRejectsFakeMarkersHandlesVideoWithAudioCrossChunkAndScopesToVideoPlatform() {
+        val dir = java.nio.file.Files.createTempDirectory("yunx_r27b_iso").toFile()
+        try {
+            // 1) Valid M4A whose metadata (udta/meta/ilst), handler name, and mdat contain "video", "vide", "avc1", "qt  "
+            val metaText = "title=Official Music Video 4K;comment=from video clip vide avc1 hev1 hvc1 qt  ".toByteArray()
+            val metaHdlr = buildHdlrBox("mdir", "appl video metadata")
+            val udta = buildIsoBox("udta", buildIsoBox("meta", ByteArray(4), metaHdlr, buildIsoBox("ilst", metaText)))
+            val taggedM4aBytes = buildFtypBox("M4A ", "isom", "mp42", "M4A ") +
+                buildMoovWithHandlers(
+                    handlerTypes = listOf("soun"),
+                    handlerName = "SoundHandler (extracted from music video / vide)",
+                    extraMoovChildren = listOf(udta)
+                ) +
+                buildIsoBox("mdat", "audio frames mentioning video vide avc1".toByteArray())
+            val taggedM4aFile = File(dir, "tagged.m4a").apply { writeBytes(taggedM4aBytes) }
+
+            val validatedM4a = AudioMediaGuard.validateAudioFile(taggedM4aFile, "audio/mp4", "https://cdn.example.com/bgm.m4a")
+            assertTrue("Valid M4A with 'video' metadata must not be rejected", validatedM4a.isValid)
+            assertEquals("m4a", validatedM4a.detectedExtension)
+            assertEquals(
+                DownloadedMediaGuardDecision.Allow("song.m4a"),
+                AudioMediaGuard.evaluateDownloadedMedia(
+                    platform = DownloadPlatform.VIDEO,
+                    fileName = "song.mp3",
+                    url = "https://cdn.example.com/song.mp3",
+                    isSpecialPostProcess = false,
+                    chunkFiles = listOf(taggedM4aFile)
+                )
+            )
+            assertEquals("m4a", AudioMediaGuard.detectPureAudioFromFile(taggedM4aFile))
+            // Must NOT pass Live Photo motion video precheck because it has no real vide track
+            assertNull(
+                AudioMediaGuard.selectValidatedMotionVideoFile(
+                    motionFile = taggedM4aFile,
+                    remuxedFile = File(dir, "remux_tagged.mp4"),
+                    remuxToMp4 = { _, _ -> true },
+                    hasVideoTrack = { true }
+                )
+            )
+
+            // 2) Fake placeholder markers: ftyp(isom/M4A) + udta/free/mdat containing "soun"/"mp4a"/"vide" without real trak/mdia/hdlr
+            val fakeText = "soun mp4a Opus alac vide avc1 moov trak mdia hdlr".toByteArray()
+            val placeholderNoTrak = File(dir, "placeholder.bin").apply {
+                writeBytes(
+                    buildFtypBox("isom", "mp42", "M4A ") +
+                        buildIsoBox("free", fakeText) +
+                        buildIsoBox("moov", buildIsoBox("udta", fakeText)) +
+                        buildIsoBox("mdat", fakeText)
+                )
+            }
+            val fakeAudioRes = AudioMediaGuard.validateAudioFile(placeholderNoTrak, "audio/mp4", "https://cdn.example.com/fake.m4a")
+            assertFalse("Container without real soun hdlr track must be rejected", fakeAudioRes.isValid)
+            assertEquals(AudioPayloadRejectReason.UNSUPPORTED_OR_INVALID, fakeAudioRes.rejectReason)
+            assertNull(AudioMediaGuard.detectPureAudioFromFile(placeholderNoTrak))
+            assertNull(
+                AudioMediaGuard.selectValidatedMotionVideoFile(
+                    motionFile = placeholderNoTrak,
+                    remuxedFile = File(dir, "remux_fake.mp4"),
+                    remuxToMp4 = { _, _ -> true },
+                    hasVideoTrack = { true }
+                )
+            )
+
+            // 3) MP4 video with BOTH video and audio tracks + 64-bit extended mdat (>96 KiB) + moov at tail split across 4 chunks
+            val ftyp = buildFtypBox("isom", "iso2", "mp41")
+            val extMdatPayload = 96 * 1024
+            val extMdatTotal = 16 + extMdatPayload
+            val extMdat = ByteArray(extMdatTotal).also { buf ->
+                writeInt32BE(buf, 0, 1)
+                "mdat".toByteArray().copyInto(buf, 4)
+                writeInt64BE(buf, 8, extMdatTotal.toLong())
+            }
+            val dualMoov = buildMoovWithHandlers(listOf("soun", "vide")) // soun first, vide second!
+            val fullDualMp4 = ftyp + extMdat + dualMoov
+            val p0 = fullDualMp4.size - dualMoov.size + 6 // inside moov header
+            val p1 = fullDualMp4.size - 28                // inside second trak/mdia/hdlr(vide)
+            val chunks = listOf(
+                File(dir, "dual_0.part").apply { writeBytes(fullDualMp4.copyOfRange(0, 40_000)) },
+                File(dir, "dual_1.part").apply { writeBytes(fullDualMp4.copyOfRange(40_000, p0)) },
+                File(dir, "dual_2.part").apply { writeBytes(fullDualMp4.copyOfRange(p0, p1)) },
+                File(dir, "dual_3.part").apply { writeBytes(fullDualMp4.copyOfRange(p1, fullDualMp4.size)) }
+            )
+            assertEquals(
+                DownloadedMediaGuardDecision.Reject(AudioPayloadRejectReason.VIDEO),
+                AudioMediaGuard.evaluateDownloadedMedia(
+                    platform = DownloadPlatform.VIDEO,
+                    fileName = "bgm.m4a",
+                    url = "https://cdn.example.com/disguised_video.m4a",
+                    isSpecialPostProcess = false,
+                    chunkFiles = chunks
+                )
+            )
+            assertNull("Video with audio track must never be detected as pure audio", AudioMediaGuard.detectPureAudioFromChunks(chunks))
+
+            val fullDualFile = File(dir, "dual_full.mp4").apply { writeBytes(fullDualMp4) }
+            assertEquals(
+                fullDualFile,
+                AudioMediaGuard.selectValidatedMotionVideoFile(
+                    motionFile = fullDualFile,
+                    remuxedFile = File(dir, "dual_remux.mp4"),
+                    remuxToMp4 = { _, _ -> false },
+                    hasVideoTrack = { true }
+                )
+            )
+
+            // 4) Non-VIDEO platforms (cloud drives) remain completely unaffected even on placeholder/fake containers
+            for (cloudPlatform in listOf(DownloadPlatform.BAIDU, DownloadPlatform.QUARK, DownloadPlatform.GITHUB, "")) {
+                assertEquals(
+                    DownloadedMediaGuardDecision.Allow("cloud_audio.m4a"),
+                    AudioMediaGuard.evaluateDownloadedMedia(
+                        platform = cloudPlatform,
+                        fileName = "cloud_audio.m4a",
+                        url = "https://pan.example.com/cloud_audio.m4a",
+                        isSpecialPostProcess = false,
+                        chunkFiles = listOf(placeholderNoTrak)
+                    )
+                )
+            }
         } finally {
             dir.deleteRecursively()
         }
@@ -842,16 +1010,69 @@ class R24DualPlatformFixesTest {
     private fun buildFtypBox(majorBrand: String, vararg compatBrands: String): ByteArray {
         val size = 16 + compatBrands.size * 4
         val buf = ByteArray(size)
-        buf[0] = ((size ushr 24) and 0xFF).toByte()
-        buf[1] = ((size ushr 16) and 0xFF).toByte()
-        buf[2] = ((size ushr 8) and 0xFF).toByte()
-        buf[3] = (size and 0xFF).toByte()
+        writeInt32BE(buf, 0, size)
         "ftyp".toByteArray().copyInto(buf, 4)
         majorBrand.toByteArray().copyInto(buf, 8)
         compatBrands.forEachIndexed { idx, brand ->
             brand.toByteArray().copyInto(buf, 16 + idx * 4)
         }
         return buf
+    }
+
+    private fun buildIsoBox(type: String, vararg payloads: ByteArray): ByteArray {
+        val payloadLen = payloads.sumOf { it.size }
+        val total = 8 + payloadLen
+        val buf = ByteArray(total)
+        writeInt32BE(buf, 0, total)
+        type.toByteArray(Charsets.US_ASCII).copyInto(buf, 4, 0, 4)
+        var off = 8
+        for (p in payloads) {
+            p.copyInto(buf, off)
+            off += p.size
+        }
+        return buf
+    }
+
+    private fun buildHdlrBox(handlerType: String, handlerName: String = "Handler"): ByteArray {
+        val nameBytes = (handlerName + "\u0000").toByteArray(Charsets.UTF_8)
+        val payload = ByteArray(24 + nameBytes.size)
+        handlerType.toByteArray(Charsets.US_ASCII).copyInto(payload, 8, 0, 4)
+        nameBytes.copyInto(payload, 24)
+        return buildIsoBox("hdlr", payload)
+    }
+
+    private fun buildMoovWithHandlers(
+        handlerTypes: List<String>,
+        handlerName: String = "Handler",
+        extraMoovChildren: List<ByteArray> = emptyList()
+    ): ByteArray {
+        val traks = handlerTypes.map { h ->
+            buildIsoBox("trak", buildIsoBox("mdia", buildHdlrBox(h, handlerName)))
+        }
+        return buildIsoBox("moov", *(traks + extraMoovChildren).toTypedArray())
+    }
+
+    private fun buildMinimalIsoBmff(
+        majorBrand: String,
+        compatBrands: List<String>,
+        vararg handlerTypes: String
+    ): ByteArray {
+        val ftyp = buildFtypBox(majorBrand, *compatBrands.toTypedArray())
+        val moov = buildMoovWithHandlers(handlerTypes.toList())
+        val mdat = buildIsoBox("mdat", byteArrayOf(0, 1, 2, 3))
+        return ftyp + moov + mdat
+    }
+
+    private fun writeInt32BE(buf: ByteArray, off: Int, value: Int) {
+        buf[off] = ((value ushr 24) and 0xFF).toByte()
+        buf[off + 1] = ((value ushr 16) and 0xFF).toByte()
+        buf[off + 2] = ((value ushr 8) and 0xFF).toByte()
+        buf[off + 3] = (value and 0xFF).toByte()
+    }
+
+    private fun writeInt64BE(buf: ByteArray, off: Int, value: Long) {
+        writeInt32BE(buf, off, (value ushr 32).toInt())
+        writeInt32BE(buf, off + 4, (value and 0xFFFFFFFFL).toInt())
     }
 
     private fun indexOfBytes(haystack: ByteArray, needle: ByteArray): Int {

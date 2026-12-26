@@ -83,7 +83,6 @@ object AudioMediaGuard {
 
     private const val HEAD_SCAN_BYTES = 65_536
     private const val TAIL_SCAN_BYTES = 262_144
-    private const val PURE_AUDIO_MP4_GENERIC_MAX_SIZE = 30L * 1024L * 1024L
 
     internal const val MIN_VIDEO_SAMPLE_BUFFER_BYTES = 64 * 1024
     internal const val DEFAULT_INITIAL_VIDEO_SAMPLE_BUFFER_BYTES = 256 * 1024
@@ -241,10 +240,12 @@ object AudioMediaGuard {
         hasVideoTrack: (File) -> Boolean
     ): File? {
         if (!motionFile.exists() || motionFile.length() <= 0L) return null
+        if (!passesMotionContainerPrecheck(motionFile)) return null
         if (!hasVideoTrack(motionFile)) return null
         if (remuxToMp4(motionFile, remuxedFile) &&
             remuxedFile.exists() &&
             remuxedFile.length() > 0L &&
+            passesMotionContainerPrecheck(remuxedFile) &&
             hasVideoTrack(remuxedFile)
         ) {
             return remuxedFile
@@ -481,18 +482,10 @@ object AudioMediaGuard {
             return AudioPayloadValidationResult(true, "wav")
         }
 
-        // ISO BMFF (M4A / 通用 isom/mp42/dash 音频容器)
-        if (isIsoBmff(headerBytes)) {
-            if (hasIsoBmffVideoIndicators(headerBytes, tailBytes)) {
-                return AudioPayloadValidationResult(false, rejectReason = AudioPayloadRejectReason.VIDEO)
-            }
-            if (hasIsoBmffAudioBrand(headerBytes) ||
-                hasIsoBmffAudioTrackMarker(headerBytes, tailBytes) ||
-                isAudioContentType(contentType)
-            ) {
-                return AudioPayloadValidationResult(true, "m4a")
-            }
-            return AudioPayloadValidationResult(false, rejectReason = AudioPayloadRejectReason.UNSUPPORTED_OR_INVALID)
+        // ISO BMFF / QuickTime（按结构化 moov/trak/mdia/hdlr 的 handler 判定真实轨道，禁止凭任意字符串误判）
+        if (IsoBmffTrackInspector.looksLikeIsoBmffHeader(headerBytes)) {
+            val summary = IsoBmffTrackInspector.inspectBytes(headerBytes, tailBytes)
+            return evaluateIsoBmffAudioSummary(summary)
         }
 
         // ADTS AAC 裸流（真实返回 aac，不冒充 mp3/m4a）
@@ -521,10 +514,6 @@ object AudioMediaGuard {
             return AudioPayloadValidationResult(false, rejectReason = AudioPayloadRejectReason.PLAIN_TEXT)
         }
 
-        if (isAudioContentType(contentType)) {
-            return AudioPayloadValidationResult(true, resolveAudioExtension(url, contentType))
-        }
-
         return AudioPayloadValidationResult(false, rejectReason = AudioPayloadRejectReason.UNSUPPORTED_OR_INVALID)
     }
 
@@ -548,35 +537,47 @@ object AudioMediaGuard {
         if (validFiles.isEmpty()) {
             return AudioPayloadValidationResult(false, rejectReason = AudioPayloadRejectReason.EMPTY)
         }
-        val (head, tail) = readHeadAndTailAcrossFiles(validFiles, HEAD_SCAN_BYTES, TAIL_SCAN_BYTES)
+        val ctCheck = validateAudioContentTypeHeader(contentType)
+        if (!ctCheck.isValid) return ctCheck
+
+        val head = readHeadAcrossFiles(validFiles, HEAD_SCAN_BYTES)
+        if (head.isEmpty()) {
+            return AudioPayloadValidationResult(false, rejectReason = AudioPayloadRejectReason.EMPTY)
+        }
+        if (IsoBmffTrackInspector.looksLikeIsoBmffHeader(head)) {
+            val summary = IsoBmffTrackInspector.inspectChunks(validFiles)
+            return evaluateIsoBmffAudioSummary(summary)
+        }
+        val (_, tail) = readHeadAndTailAcrossFiles(validFiles, HEAD_SCAN_BYTES, TAIL_SCAN_BYTES)
         return validateAudioPayload(head, contentType, url, tail)
     }
 
     /**
      * 针对 `.mp4` 视频任务在解析探测缺失/失败时的严格兜底检测：
-     * 仅当文件确凿为纯音频（非 MP4 视频容器的纯音频，或含完整 moov / M4A 品牌且无任何视频轨标记的纯音频 MP4）时
-     * 返回真实音频扩展名；对真实 MP4 视频（包括超大文件与 moov 较大的视频）绝不误判。
+     * - ISO-BMFF 容器仅当结构化 `moov/trak/mdia/hdlr` 确认为含真实 `soun` 音轨且不含任何 `vide` 视频轨时才判定为 `"m4a"`；
+     * - 对任何含视频轨的 MP4/MOV（含带音轨视频、尾置 `moov`、跨片 `moov`、超大文件）绝不误判。
      */
     fun detectPureAudioFromChunks(chunkFiles: List<File>): String? {
         val validFiles = chunkFiles.filter { it.exists() && it.length() > 0L }
         if (validFiles.isEmpty()) return null
-        val totalSize = validFiles.sumOf { it.length() }
-        val (head, tail) = readHeadAndTailAcrossFiles(validFiles, HEAD_SCAN_BYTES, TAIL_SCAN_BYTES)
+        val head = readHeadAcrossFiles(validFiles, HEAD_SCAN_BYTES)
         if (head.isEmpty()) return null
 
-        if (isIsoBmff(head)) {
-            if (hasIsoBmffVideoIndicators(head, tail)) return null
-            if (hasIsoBmffAudioBrand(head)) return "m4a"
-            val fullMoovVisible = containsAscii(head, "moov") || containsAscii(tail, "moov")
-            if (totalSize <= PURE_AUDIO_MP4_GENERIC_MAX_SIZE &&
-                fullMoovVisible &&
-                hasIsoBmffAudioTrackMarker(head, tail)
+        if (IsoBmffTrackInspector.looksLikeIsoBmffHeader(head)) {
+            val summary = IsoBmffTrackInspector.inspectChunks(validFiles)
+            return if (summary.isIsoBmff &&
+                summary.hasMoov &&
+                summary.hasAudioTrack &&
+                !summary.hasVideoTrack &&
+                summary.majorBrand !in IsoBmffTrackInspector.VIDEO_MAJOR_BRANDS
             ) {
-                return "m4a"
+                "m4a"
+            } else {
+                null
             }
-            return null
         }
 
+        val (_, tail) = readHeadAndTailAcrossFiles(validFiles, HEAD_SCAN_BYTES, TAIL_SCAN_BYTES)
         val validation = validateAudioPayload(head, contentType = null, url = "", tailBytes = tail)
         return if (validation.isValid) validation.detectedExtension else null
     }
@@ -591,14 +592,44 @@ object AudioMediaGuard {
         return seconds.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
     }
 
-    private fun readHeadAndTailAcrossFiles(
-        files: List<File>,
-        maxHead: Int,
-        maxTail: Int
-    ): Pair<ByteArray, ByteArray> {
-        val totalSize = files.sumOf { it.length() }
-        if (totalSize <= 0L) return ByteArray(0) to ByteArray(0)
+    internal fun passesMotionContainerPrecheck(file: File): Boolean {
+        if (!file.exists() || file.length() <= 0L) return false
+        val head = readHeadAcrossFiles(listOf(file), HEAD_SCAN_BYTES)
+        if (head.isEmpty()) return false
+        if (looksLikeHtmlOrXml(head) || looksLikeJson(head)) return false
+        if (head.size >= 3 && head[0] == 'I'.code.toByte() &&
+            head[1] == 'D'.code.toByte() && head[2] == '3'.code.toByte()
+        ) return false
+        if (head.size >= 4 && matchesFourCc(head, 0, "fLaC")) return false
+        if (head.size >= 4 && matchesFourCc(head, 0, "OggS") &&
+            !containsAscii(head, "theora") && !containsAscii(head, "VP80")
+        ) return false
+        if (head.size >= 12 && matchesFourCc(head, 0, "RIFF") && matchesFourCc(head, 8, "WAVE")) return false
+        if (isAdtsAacFrame(head) || isMp3Stream(head)) return false
 
+        if (IsoBmffTrackInspector.looksLikeIsoBmffHeader(head)) {
+            val summary = IsoBmffTrackInspector.inspectFile(file)
+            return summary.isIsoBmff && summary.hasMoov && summary.hasVideoTrack
+        }
+        return true
+    }
+
+    private fun evaluateIsoBmffAudioSummary(summary: IsoBmffTrackSummary): AudioPayloadValidationResult {
+        if (!summary.isIsoBmff) {
+            return AudioPayloadValidationResult(false, rejectReason = AudioPayloadRejectReason.UNSUPPORTED_OR_INVALID)
+        }
+        if (summary.hasVideoTrack || summary.majorBrand in IsoBmffTrackInspector.VIDEO_MAJOR_BRANDS) {
+            return AudioPayloadValidationResult(false, rejectReason = AudioPayloadRejectReason.VIDEO)
+        }
+        if (summary.hasMoov && summary.hasAudioTrack) {
+            return AudioPayloadValidationResult(true, "m4a")
+        }
+        return AudioPayloadValidationResult(false, rejectReason = AudioPayloadRejectReason.UNSUPPORTED_OR_INVALID)
+    }
+
+    private fun readHeadAcrossFiles(files: List<File>, maxHead: Int): ByteArray {
+        val totalSize = files.sumOf { it.length() }
+        if (totalSize <= 0L) return ByteArray(0)
         val headLen = minOf(totalSize, maxHead.toLong()).toInt()
         val head = ByteArray(headLen)
         var headPos = 0
@@ -612,8 +643,17 @@ object AudioMediaGuard {
                 }
             }
         }
-        val headSlice = if (headPos == headLen) head else head.copyOf(headPos)
+        return if (headPos == headLen) head else head.copyOf(headPos)
+    }
 
+    private fun readHeadAndTailAcrossFiles(
+        files: List<File>,
+        maxHead: Int,
+        maxTail: Int
+    ): Pair<ByteArray, ByteArray> {
+        val totalSize = files.sumOf { it.length() }
+        if (totalSize <= 0L) return ByteArray(0) to ByteArray(0)
+        val headSlice = readHeadAcrossFiles(files, maxHead)
         if (totalSize <= headSlice.size.toLong()) {
             return headSlice to ByteArray(0)
         }
@@ -733,9 +773,6 @@ object AudioMediaGuard {
         return false
     }
 
-    private fun isIsoBmff(header: ByteArray): Boolean =
-        header.size >= 12 && matchesFourCc(header, 4, "ftyp")
-
     private fun isEbml(header: ByteArray): Boolean =
         header.size >= 4 && (header[0].toInt() and 0xFF) == 0x1A &&
             (header[1].toInt() and 0xFF) == 0x45 &&
@@ -773,51 +810,6 @@ object AudioMediaGuard {
         val sampleRateIndex = (b2 ushr 2) and 0x03
         return versionBits != 0x01 && layerBits != 0x00 && bitrateIndex != 0x00 &&
             bitrateIndex != 0x0F && sampleRateIndex != 0x03
-    }
-
-    private fun hasIsoBmffAudioBrand(header: ByteArray): Boolean {
-        if (header.size < 12) return false
-        if (matchesFourCc(header, 8, "M4A ") || matchesFourCc(header, 8, "M4B ") || matchesFourCc(header, 8, "F4A ")) {
-            return true
-        }
-        if (header.size < 16) return false
-        val boxSize = ((header[0].toInt() and 0xFF) shl 24) or
-            ((header[1].toInt() and 0xFF) shl 16) or
-            ((header[2].toInt() and 0xFF) shl 8) or
-            (header[3].toInt() and 0xFF)
-        val limit = minOf(header.size, if (boxSize in 17..256) boxSize else 64)
-        var off = 16
-        while (off + 4 <= limit) {
-            if (matchesFourCc(header, off, "M4A ") || matchesFourCc(header, off, "M4B ") || matchesFourCc(header, off, "F4A ")) {
-                return true
-            }
-            off += 4
-        }
-        return false
-    }
-
-    private fun hasIsoBmffAudioTrackMarker(header: ByteArray, tail: ByteArray): Boolean =
-        containsAscii(header, "soun") || containsAscii(tail, "soun") ||
-            containsAscii(header, "mp4a") || containsAscii(tail, "mp4a") ||
-            containsAscii(header, "Opus") || containsAscii(tail, "Opus") ||
-            containsAscii(header, "fLaC") || containsAscii(tail, "fLaC") ||
-            containsAscii(header, "alac") || containsAscii(tail, "alac")
-
-    private fun hasIsoBmffVideoIndicators(header: ByteArray, tail: ByteArray): Boolean {
-        if (header.size >= 12) {
-            if (matchesFourCc(header, 8, "qt  ") || matchesFourCc(header, 8, "M4V ") ||
-                matchesFourCc(header, 8, "avc1") || matchesFourCc(header, 8, "hev1") || matchesFourCc(header, 8, "hvc1")
-            ) {
-                return true
-            }
-        }
-        return containsAscii(header, "vide") || containsAscii(tail, "vide") ||
-            containsAscii(header, "avc1") || containsAscii(tail, "avc1") ||
-            containsAscii(header, "hvc1") || containsAscii(tail, "hvc1") ||
-            containsAscii(header, "hev1") || containsAscii(tail, "hev1") ||
-            containsAscii(header, "vp09") || containsAscii(tail, "vp09") ||
-            containsAscii(header, "av01") || containsAscii(tail, "av01") ||
-            containsAscii(header, "mp4v") || containsAscii(tail, "mp4v")
     }
 
     private fun containsEbmlVideoCodec(data: ByteArray): Boolean =
