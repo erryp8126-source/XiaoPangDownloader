@@ -267,6 +267,107 @@ public class R24DualPlatformFixesTests
         }
     }
 
+    [Fact]
+    public void BgmCoordinator_CancelBeforeLinkedTokenDoesNotThrowObjectDisposedException()
+    {
+        using var coord = new BackgroundMusicDownloadCoordinator();
+        coord.BeginWork("douyin:100");
+        Assert.True(coord.TryStart("douyin:100", out var leaseA));
+
+        // CancelActive cancels without disposing CTS while worker still holds leaseA.Token
+        Assert.True(coord.CancelActive());
+        using (var linked = CancellationTokenSource.CreateLinkedTokenSource(leaseA.Token))
+        {
+            Assert.True(linked.IsCancellationRequested);
+        }
+        Assert.False(coord.Complete(leaseA));
+
+        // BeginWork switching works also leaves lease token linkable until Complete
+        Assert.True(coord.TryStart("douyin:100", out var leaseB));
+        coord.BeginWork("douyin:200");
+        using (var linked = CancellationTokenSource.CreateLinkedTokenSource(leaseB.Token))
+        {
+            Assert.True(linked.IsCancellationRequested);
+        }
+        Assert.False(coord.Complete(leaseB));
+    }
+
+    [Fact]
+    public void AudioMediaGuard_RejectsId3TextUtf16BomReservedAdtsHevcMkvAndParsesEofOr64BitMoov()
+    {
+        // Plain text starting with "ID3" must NOT be accepted as MP3
+        var id3PlainText = Encoding.ASCII.GetBytes("ID3 error: unauthorized request from upstream CDN");
+        Assert.False(AudioMediaGuard.ValidateAudioPayload(id3PlainText, "audio/mpeg", "https://cdn.example.com/a.mp3").IsValid);
+
+        // UTF-16 LE BOM text (FF FE 7B 00 ...) must NOT match MPEG-1 Layer I sync
+        var utf16LeJson = new byte[] { 0xFF, 0xFE, (byte)'{', 0x00, (byte)'"', 0x00, (byte)'e', 0x00, (byte)'r', 0x00, (byte)'r', 0x00 };
+        Assert.False(AudioMediaGuard.ValidateAudioPayload(utf16LeJson, "application/octet-stream", "https://cdn.example.com/a.mp3").IsValid);
+
+        // Reserved ADTS sampleFreqIdx (13 = 0b1101 -> byte2 = 0x34) must be rejected
+        var reservedAdts = new byte[] { 0xFF, 0xF1, 0x34, 0x80, 0x02, 0x1F, 0xFC };
+        Assert.False(AudioMediaGuard.ValidateAudioPayload(reservedAdts, "audio/aac", "https://cdn.example.com/a.aac").IsValid);
+
+        // ADTS header with valid frameLen=7 followed by non-sync garbage bytes must be rejected
+        var fakeAdtsFollowedByGarbage = new byte[] { 0xFF, 0xF1, 0x50, 0x80, 0x00, 0xDF, 0xFC, 0x12, 0x34, 0x56, 0x78 };
+        Assert.False(AudioMediaGuard.ValidateAudioPayload(fakeAdtsFollowedByGarbage, "audio/aac", "https://cdn.example.com/a.aac").IsValid);
+
+        // EBML HEVC / MPEG2 / THEORA video codecs must be rejected
+        var hevcMkv = new byte[] { 0x1A, 0x45, 0xDF, 0xA3 }.Concat(Encoding.ASCII.GetBytes("matroska....V_MPEGH/ISO/HEVC")).ToArray();
+        Assert.False(AudioMediaGuard.ValidateAudioPayload(hevcMkv, "audio/webm", "https://cdn.example.com/a.mka").IsValid);
+
+        // Span buffer with moov size32 == 0 (extends to EOF) and 64-bit size32 == 1 (largesize)
+        var headFtyp = BuildFtypBox("isom", "mp42");
+        var videTrak = BuildIsoBox("trak", BuildIsoBox("mdia", BuildHdlrBox("vide")));
+        var sounTrak = BuildIsoBox("trak", BuildIsoBox("mdia", BuildHdlrBox("soun")));
+
+        var eofVideMoov = new byte[8 + videTrak.Length];
+        // size32 == 0 means extends to end of buffer
+        Encoding.ASCII.GetBytes("moov").CopyTo(eofVideMoov, 4);
+        videTrak.CopyTo(eofVideMoov, 8);
+        Assert.False(AudioMediaGuard.ValidateAudioPayload(headFtyp, "audio/mp4", "https://cdn.example.com/a.m4a", eofVideMoov).IsValid);
+
+        var largeSounMoov = new byte[16 + sounTrak.Length];
+        BinaryPrimitives.WriteUInt32BigEndian(largeSounMoov.AsSpan(0, 4), 1);
+        Encoding.ASCII.GetBytes("moov").CopyTo(largeSounMoov, 4);
+        BinaryPrimitives.WriteUInt64BigEndian(largeSounMoov.AsSpan(8, 8), (ulong)largeSounMoov.Length);
+        sounTrak.CopyTo(largeSounMoov, 16);
+        var largeSounRes = AudioMediaGuard.ValidateAudioPayload(headFtyp, "audio/mp4", "https://cdn.example.com/a.m4a", largeSounMoov);
+        Assert.True(largeSounRes.IsValid);
+        Assert.Equal("m4a", largeSounRes.DetectedExtension);
+    }
+
+    [Fact]
+    public async Task SanitizeFileNameAndAssetTransfer_GuardsReservedDeviceNamesAndUnsafeTargets()
+    {
+        Assert.Equal("_CON", DouyinLinkUtils.SanitizeFileName("CON", "fallback"));
+        Assert.Equal("_nul.mp3", DouyinLinkUtils.SanitizeFileName("nul.mp3", "fallback"));
+        Assert.Equal("_COM1", DouyinLinkUtils.SanitizeFileName("COM1", "fallback"));
+        Assert.Equal("normal_song", DouyinLinkUtils.SanitizeFileName("normal_song", "fallback"));
+
+        var tempDir = Path.Combine(Path.GetTempPath(), $"xp_r36_safe_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            foreach (var badName in new[] { ".", "..", "a:b.mp3", "bad\0name.mp3", "trailing.", "trailing " })
+            {
+                using var ms = new MemoryStream(new byte[] { 1, 2, 3, 4 });
+                await Assert.ThrowsAsync<InvalidDataException>(() =>
+                    AssetTransfer.SaveAsync(
+                        ms,
+                        Path.Combine(tempDir, "placeholder.mp3"),
+                        expectedSize: 4,
+                        CancellationToken.None,
+                        overwriteExisting: false,
+                        resolveFinalFileName: _ => badName));
+            }
+            Assert.Empty(Directory.GetFiles(tempDir, "*.tmp"));
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, recursive: true); } catch { }
+        }
+    }
+
     internal static byte[] BuildFtypBox(string majorBrand, params string[] compatBrands)
     {
         int size = 16 + compatBrands.Length * 4;

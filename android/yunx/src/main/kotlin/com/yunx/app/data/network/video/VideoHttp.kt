@@ -29,6 +29,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.FormBody
+import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody
@@ -220,12 +221,37 @@ object VideoHttp {
     fun unescapeQuotes(text: String): String = text.replace("\\\"", "\"").replace("\\\\/", "/")
 
     private const val DEFAULT_PROBE_TIMEOUT_MS = 3_500L
+    private const val MAX_PROBE_REDIRECTS = 5
+    private val SENSITIVE_REDIRECT_HEADERS = setOf("cookie", "authorization", "proxy-authorization")
+
+    internal fun shouldStripSensitiveHeadersOnRedirect(from: HttpUrl, to: HttpUrl): Boolean {
+        if (!from.host.equals(to.host, ignoreCase = true)) return true
+        if (from.isHttps && !to.isHttps) return true
+        if (from.port != to.port) {
+            val isStandardHttpsUpgrade = !from.isHttps && to.isHttps && from.port == 80 && to.port == 443
+            if (!isStandardHttpsUpgrade) return true
+        }
+        return false
+    }
+
+    private fun buildSafeHeaders(headers: Map<String, String>, extraRange: String? = null): okhttp3.Headers {
+        val builder = okhttp3.Headers.Builder()
+        headers.forEach { (k, v) ->
+            if (extraRange != null && k.equals("Range", ignoreCase = true)) return@forEach
+            runCatching { builder.add(k, v) }
+        }
+        if (extraRange != null) {
+            builder.add("Range", extraRange)
+        }
+        return builder.build()
+    }
 
     /**
      * 轻量探测远端资源的 `Content-Type`（只读响应头，不下载正文）：
      * 1. 全程受短总超时 [timeoutMs] 约束（覆盖 HEAD + Range 回退），不会拖慢主解析；
      * 2. 协程取消时立即取消底层 OkHttp Call，且绝不吞掉 [CancellationException]；
-     * 3. 网络错误或超时返回 null（不阻塞主解析流程）。
+     * 3. 禁用自动重定向并手动有限步跟随（最多 [MAX_PROBE_REDIRECTS] 跳），跨主机、跨端口或 HTTPS 降级时自动剥离 `Cookie`/`Authorization`；
+     * 4. 网络错误、非法请求头或超时返回 null（不阻塞主解析流程）。
      */
     suspend fun probeContentType(
         url: String,
@@ -239,16 +265,21 @@ object VideoHttp {
             withContext(Dispatchers.IO) {
                 val baseClient = clientProvider()
                 val probeClient = baseClient.newBuilder()
+                    .followRedirects(false)
+                    .followSslRedirects(false)
                     .connectTimeout(boundedTimeout, TimeUnit.MILLISECONDS)
                     .readTimeout(boundedTimeout, TimeUnit.MILLISECONDS)
                     .callTimeout(boundedTimeout, TimeUnit.MILLISECONDS)
                     .build()
-                val okHeaders = buildHeaders(headers)
 
                 try {
-                    val headReq = Request.Builder().url(url).headers(okHeaders).head().build()
-                    executeProbeContentType(probeClient.newCall(headReq), allowPartial = false)
-                        ?.let { return@withContext it }
+                    probeWithSafeRedirects(
+                        client = probeClient,
+                        initialUrl = url,
+                        initialHeaders = headers,
+                        isHead = true,
+                        allowPartial = false
+                    )?.let { return@withContext it }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
@@ -256,12 +287,13 @@ object VideoHttp {
                 }
 
                 try {
-                    val rangeHeaders = okhttp3.Headers.Builder().apply {
-                        headers.forEach { (k, v) -> if (!k.equals("Range", ignoreCase = true)) add(k, v) }
-                        add("Range", "bytes=0-0")
-                    }.build()
-                    val getReq = Request.Builder().url(url).headers(rangeHeaders).get().build()
-                    executeProbeContentType(probeClient.newCall(getReq), allowPartial = true)
+                    probeWithSafeRedirects(
+                        client = probeClient,
+                        initialUrl = url,
+                        initialHeaders = headers,
+                        isHead = false,
+                        allowPartial = true
+                    )
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
@@ -271,11 +303,51 @@ object VideoHttp {
         }
     }
 
+    private sealed interface ProbeStepResult {
+        data class ContentType(val value: String) : ProbeStepResult
+        data class Redirect(val location: String, val fromUrl: HttpUrl) : ProbeStepResult
+        data object None : ProbeStepResult
+    }
+
+    private suspend fun probeWithSafeRedirects(
+        client: OkHttpClient,
+        initialUrl: String,
+        initialHeaders: Map<String, String>,
+        isHead: Boolean,
+        allowPartial: Boolean
+    ): String? {
+        var currentUrl = initialUrl
+        var activeHeaders = LinkedHashMap(initialHeaders)
+
+        for (hop in 0..MAX_PROBE_REDIRECTS) {
+            val okHeaders = buildSafeHeaders(activeHeaders, extraRange = if (isHead) null else "bytes=0-0")
+            val reqBuilder = Request.Builder().url(currentUrl).headers(okHeaders)
+            val req = if (isHead) reqBuilder.head().build() else reqBuilder.get().build()
+
+            when (val step = executeProbeStep(client.newCall(req), allowPartial = allowPartial)) {
+                is ProbeStepResult.ContentType -> return step.value
+                ProbeStepResult.None -> return null
+                is ProbeStepResult.Redirect -> {
+                    if (hop >= MAX_PROBE_REDIRECTS) return null
+                    val nextUrl = step.fromUrl.resolve(step.location) ?: return null
+                    if (nextUrl.scheme != "http" && nextUrl.scheme != "https") return null
+                    if (shouldStripSensitiveHeadersOnRedirect(step.fromUrl, nextUrl)) {
+                        activeHeaders = LinkedHashMap(
+                            activeHeaders.filterKeys { k -> k.trim().lowercase() !in SENSITIVE_REDIRECT_HEADERS }
+                        )
+                    }
+                    currentUrl = nextUrl.toString()
+                }
+            }
+        }
+        return null
+    }
+
     /**
-     * 在回调内立即 `response.use { ... }` 关闭响应并只传出纯字符串 `Content-Type`，
+     * 在回调内立即 `response.use { ... }` 关闭响应并只传出纯结果，
      * 彻底杜绝 `resume` 与协程取消/超时竞态导致的 `Response` 泄漏。
      */
-    private suspend fun executeProbeContentType(call: Call, allowPartial: Boolean): String? =
+    private suspend fun executeProbeStep(call: Call, allowPartial: Boolean): ProbeStepResult =
         suspendCancellableCoroutine { cont ->
             cont.invokeOnCancellation {
                 runCatching { call.cancel() }
@@ -288,15 +360,25 @@ object VideoHttp {
                 }
 
                 override fun onResponse(call: Call, response: Response) {
-                    val contentType = response.use { resp ->
-                        if (resp.isSuccessful || (allowPartial && resp.code == 206)) {
-                            resp.header("Content-Type")?.takeIf { it.isNotBlank() }
-                        } else {
-                            null
+                    val result = response.use { resp ->
+                        when {
+                            resp.code in setOf(301, 302, 303, 307, 308) -> {
+                                val loc = resp.header("Location")?.trim().orEmpty()
+                                if (loc.isNotEmpty()) {
+                                    ProbeStepResult.Redirect(loc, resp.request.url)
+                                } else {
+                                    ProbeStepResult.None
+                                }
+                            }
+                            resp.isSuccessful || (allowPartial && resp.code == 206) -> {
+                                val ct = resp.header("Content-Type")?.takeIf { it.isNotBlank() }
+                                if (ct != null) ProbeStepResult.ContentType(ct) else ProbeStepResult.None
+                            }
+                            else -> ProbeStepResult.None
                         }
                     }
                     if (cont.isActive) {
-                        cont.resume(contentType)
+                        cont.resume(result)
                     }
                 }
             })

@@ -113,7 +113,7 @@ public sealed class YtDlpUpdaterService
         {
             Timeout = TimeSpan.FromMinutes(3)
         };
-        client.DefaultRequestHeaders.UserAgent.ParseAdd("XiaoPangDownloader/0.5.0");
+        client.DefaultRequestHeaders.UserAgent.ParseAdd("XiaoPangDownloader/0.5.3");
         client.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
 
         var apiUrl = YtDlpUpdaterLogic.BuildReleaseApiUrl(channel);

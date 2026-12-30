@@ -365,18 +365,34 @@ public static class DouyinScripts
     if (d && d.author) author = d.author.nickname || d.author.unique_id || '';
     if (!author && d && d.authorInfo) author = d.authorInfo.nickname || d.authorInfo.nickName || '';
 
+    function normalizeMediaUrl(raw) {
+      if (typeof raw !== 'string') return '';
+      var s = raw.trim();
+      if (!s) return '';
+      if (s.indexOf('//') === 0) s = 'https:' + s;
+      if (s.indexOf('http://') === 0 || s.indexOf('https://') === 0) return s;
+      return '';
+    }
+
     function pickMusicUrl(m) {
       if (!m) return '';
       var pu = m.playUrl || m.play_url || null;
       if (!pu) return '';
-      if (typeof pu === 'string') return pu;
-      var u = firstUrl(pu);
+      if (typeof pu === 'string') return normalizeMediaUrl(pu);
+      var u = normalizeMediaUrl(firstUrl(pu));
       if (u) return u;
-      if (typeof pu.uri === 'string' && (pu.uri.indexOf('http://') === 0 || pu.uri.indexOf('https://') === 0 || pu.uri.indexOf('//') === 0)) {
-        return pu.uri;
+      if (typeof pu.uri === 'string') {
+        var uriUrl = normalizeMediaUrl(pu.uri);
+        if (uriUrl) return uriUrl;
       }
-      if (Array.isArray(pu) && pu.length && pu[0]) {
-        return typeof pu[0] === 'string' ? pu[0] : String(pu[0].src || pu[0].url || '');
+      if (Array.isArray(pu)) {
+        for (var i = 0; i < pu.length; i++) {
+          var item = pu[i];
+          if (!item) continue;
+          var cand = typeof item === 'string' ? item : String(item.src || item.url || '');
+          var norm = normalizeMediaUrl(cand);
+          if (norm) return norm;
+        }
       }
       return '';
     }
@@ -389,7 +405,11 @@ public static class DouyinScripts
     }
     var musicTitle = (m && m.title) ? String(m.title) : '';
     var musicAuthor = (m && (m.author || m.ownerNickname || m.owner_nickname)) ? String(m.author || m.ownerNickname || m.owner_nickname) : '';
-    var musicDuration = (m && typeof m.duration === 'number') ? Math.round(m.duration) : 0;
+    var rawDur = m ? m.duration : null;
+    var parsedDur = typeof rawDur === 'number'
+      ? rawDur
+      : (typeof rawDur === 'string' && rawDur.trim() !== '' ? Number(rawDur.trim()) : NaN);
+    var musicDuration = isFinite(parsedDur) && parsedDur > 0 ? Math.round(parsedDur) : 0;
 
     var title = (d && d.desc) || '';
     if (!title) {

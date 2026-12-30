@@ -443,7 +443,7 @@ public sealed class DouyinDesktopService
                 throw new InvalidOperationException("未解析出任何作品图片（可能触发验证码或作品已不可见）。");
             }
 
-            var musicUrl = GetStr(root, "musicUrl");
+            var musicUrl = DouyinSsrHtmlExtractor.NormalizeMediaUrl(GetStr(root, "musicUrl"));
             DouyinBackgroundMusic? music = null;
             if (NetworkSplitPolicy.IsSafeHttpUrl(musicUrl))
             {
@@ -987,26 +987,15 @@ public sealed class DouyinDesktopService
                 return getResp.Content.Headers.ContentType?.MediaType;
             }
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
         catch
         {
             // ignore probe error
         }
         return null;
-    }
-
-    private static bool IsPathInsideDirectory(string candidatePath, string rootDir)
-    {
-        try
-        {
-            var fullRoot = Path.GetFullPath(rootDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
-                + Path.DirectorySeparatorChar;
-            var fullCandidate = Path.GetFullPath(candidatePath);
-            return fullCandidate.StartsWith(fullRoot, StringComparison.OrdinalIgnoreCase);
-        }
-        catch
-        {
-            return false;
-        }
     }
 
     private Task<byte[]> DownloadBytesAsync(string url, string tag,
@@ -1083,13 +1072,20 @@ public sealed class DouyinDesktopService
         _logger.Info(useProxy ? "PROXY/HTTP" : "DIRECT/HTTP", $"{tag} GET {url}");
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(client.Timeout);
-        using var resp = await client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
-        if (!resp.IsSuccessStatusCode)
+        try
         {
-            throw new HttpRequestException($"请求失败（HTTP {(int)resp.StatusCode}）：{LogSanitizer.SanitizeUrl(url)}");
-        }
+            using var resp = await client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
+            if (!resp.IsSuccessStatusCode)
+            {
+                throw new HttpRequestException($"请求失败（HTTP {(int)resp.StatusCode}）：{LogSanitizer.SanitizeUrl(url)}");
+            }
 
-        return await read(resp.Content, timeout.Token);
+            return await read(resp.Content, timeout.Token);
+        }
+        catch (OperationCanceledException ex) when (!ct.IsCancellationRequested && timeout.IsCancellationRequested)
+        {
+            throw new TimeoutException($"{tag}超时，请检查网络或代理后重试。", ex);
+        }
     }
 
     private static async Task<string?> EvaluateWithTimeoutAsync(WebView2 webView, string script, int timeoutMs)

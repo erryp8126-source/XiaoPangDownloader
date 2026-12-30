@@ -76,6 +76,7 @@ internal class MultiResultPreviewDialog : DialogFragment() {
     // Single shared ExoPlayer across all pages
     private var sharedPlayer: ExoPlayer? = null
     private var attachedHolder: PreviewPageAdapter.PageHolder? = null
+    private var attachedRow: MultiResultRow? = null
     private var activeJob: Job? = null
     private var playGeneration: Long = 0L
 
@@ -302,6 +303,7 @@ internal class MultiResultPreviewDialog : DialogFragment() {
         stopActivePlayback()
         val generation = ++playGeneration
         attachedHolder = holder
+        attachedRow = row
 
         val allItems = currentRows.map { it.item }
         val target = PreviewPlaybackLogic.resolveTarget(row.item, siblings = allItems)
@@ -504,6 +506,8 @@ internal class MultiResultPreviewDialog : DialogFragment() {
         activeJob = null
         val prevPlayer = sharedPlayer
         sharedPlayer = null
+        val prevRow = attachedRow
+        attachedRow = null
         attachedHolder?.let { holder ->
             holder.playerView.player = null
             holder.playerView.isVisible = false
@@ -511,6 +515,9 @@ internal class MultiResultPreviewDialog : DialogFragment() {
             holder.failureContainer.isVisible = false
             holder.playBtn.isVisible = true
             holder.playBtn.setText(R.string.studio_play_preview)
+            if (prevRow != null) {
+                holder.playBtn.setOnClickListener { playPage(holder, prevRow, forceRefresh = false) }
+            }
         }
         attachedHolder = null
         prevPlayer?.release()

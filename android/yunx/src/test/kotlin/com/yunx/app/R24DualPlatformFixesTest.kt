@@ -980,6 +980,120 @@ class R24DualPlatformFixesTest {
     }
 
     @Test
+    fun videoHttpProbeContentType_stripsCookieAndAuthorizationOnCrossHostOrDowngradeAndHandlesInvalidHeaders() = runBlocking {
+        val openBodies = AtomicInteger(0)
+        val seenRequests = mutableListOf<Triple<String, String?, String?>>() // (url, Cookie, Authorization)
+        val seenReferers = mutableListOf<String?>()
+
+        val client = OkHttpClient.Builder()
+            .addInterceptor(Interceptor { chain ->
+                val req = chain.request()
+                val urlStr = req.url.toString()
+                synchronized(seenRequests) {
+                    seenRequests += Triple(urlStr, req.header("Cookie"), req.header("Authorization"))
+                    seenReferers += req.header("Referer")
+                }
+                when (urlStr) {
+                    "https://video.weibo.com/media/play?id=1" ->
+                        buildTrackedResponse(req, 302, null, openBodies, location = "https://cdn.other-host.example/live.mp4")
+                    "https://cdn.other-host.example/live.mp4" ->
+                        buildTrackedResponse(req, 200, "video/mp4", openBodies)
+                    "https://weibo.com/same-origin-a" ->
+                        buildTrackedResponse(req, 302, null, openBodies, location = "/same-origin-b")
+                    "https://weibo.com/same-origin-b" ->
+                        buildTrackedResponse(req, 200, "audio/mpeg", openBodies)
+                    "https://weibo.com/downgrade-a" ->
+                        buildTrackedResponse(req, 302, null, openBodies, location = "http://weibo.com/downgrade-b")
+                    "http://weibo.com/downgrade-b" ->
+                        buildTrackedResponse(req, 200, "audio/mp4", openBodies)
+                    else -> buildTrackedResponse(req, 404, null, openBodies)
+                }
+            })
+            .build()
+
+        val authHeaders = mapOf(
+            "Cookie" to "SUB=TOP_SECRET_COOKIE",
+            "Authorization" to "Bearer SECRET_TOKEN",
+            "Referer" to "https://weibo.com/"
+        )
+
+        // 1) Cross-host 302 MUST strip Cookie and Authorization while preserving Referer and closing all responses
+        val crossCt = VideoHttp.probeContentType(
+            url = "https://video.weibo.com/media/play?id=1",
+            headers = authHeaders,
+            clientProvider = { client },
+            timeoutMs = 2_000L
+        )
+        assertEquals("video/mp4", crossCt)
+        assertEquals(2, seenRequests.size)
+        assertEquals("SUB=TOP_SECRET_COOKIE", seenRequests[0].second)
+        assertEquals("Bearer SECRET_TOKEN", seenRequests[0].third)
+        assertNull("Cross-host redirect MUST strip Cookie", seenRequests[1].second)
+        assertNull("Cross-host redirect MUST strip Authorization", seenRequests[1].third)
+        assertEquals("https://weibo.com/", seenReferers[1])
+        assertEquals(0, openBodies.get())
+
+        // 2) Same-origin relative redirect keeps Cookie cleanly
+        seenRequests.clear()
+        val sameCt = VideoHttp.probeContentType(
+            url = "https://weibo.com/same-origin-a",
+            headers = authHeaders,
+            clientProvider = { client },
+            timeoutMs = 2_000L
+        )
+        assertEquals("audio/mpeg", sameCt)
+        assertEquals("SUB=TOP_SECRET_COOKIE", seenRequests[1].second)
+        assertEquals(0, openBodies.get())
+
+        // 3) HTTPS -> HTTP downgrade on same host MUST strip Cookie and Authorization
+        seenRequests.clear()
+        val downCt = VideoHttp.probeContentType(
+            url = "https://weibo.com/downgrade-a",
+            headers = authHeaders,
+            clientProvider = { client },
+            timeoutMs = 2_000L
+        )
+        assertEquals("audio/mp4", downCt)
+        assertNull("HTTPS->HTTP downgrade MUST strip Cookie", seenRequests[1].second)
+        assertNull("HTTPS->HTTP downgrade MUST strip Authorization", seenRequests[1].third)
+        assertEquals(0, openBodies.get())
+
+        // 4) Malformed header characters MUST NOT throw IllegalArgumentException out of probeContentType
+        val invalidHeaderCt = VideoHttp.probeContentType(
+            url = "https://weibo.com/same-origin-b",
+            headers = mapOf("X-Bad\r\nName" to "value", "X-Bad-Val" to "中文\n非法", "Referer" to "https://weibo.com/"),
+            clientProvider = { client },
+            timeoutMs = 2_000L
+        )
+        assertEquals("audio/mpeg", invalidHeaderCt)
+        assertEquals(0, openBodies.get())
+    }
+
+    @Test
+    fun audioMediaGuard_rejectsId3TextUtf16BomReservedAdtsAndHevcMkvVideo() {
+        val id3PlainText = "ID3 error: forbidden upstream response".toByteArray(Charsets.US_ASCII)
+        assertFalse(AudioMediaGuard.validateAudioPayload(id3PlainText, "audio/mpeg", "https://cdn.example.com/a.mp3").isValid)
+
+        val utf16LeJson = byteArrayOf(
+            0xFF.toByte(), 0xFE.toByte(),
+            '{'.code.toByte(), 0x00, '"'.code.toByte(), 0x00, 'e'.code.toByte(), 0x00, 'r'.code.toByte(), 0x00
+        )
+        val utf16Res = AudioMediaGuard.validateAudioPayload(utf16LeJson, "application/octet-stream", "https://cdn.example.com/a.mp3")
+        assertFalse(utf16Res.isValid)
+        assertEquals(AudioPayloadRejectReason.PLAIN_TEXT, utf16Res.rejectReason)
+
+        // Reserved ADTS sampleFreqIdx = 13 (0b1101 -> byte2 = 0x34)
+        val reservedAdts = byteArrayOf(0xFF.toByte(), 0xF1.toByte(), 0x34, 0x80.toByte(), 0x02, 0x1F, 0xFC.toByte())
+        assertFalse(AudioMediaGuard.validateAudioPayload(reservedAdts, "audio/aac", "https://cdn.example.com/a.aac").isValid)
+
+        // EBML MKV with V_MPEGH (HEVC) video codec MUST be rejected as VIDEO
+        val hevcMkv = byteArrayOf(0x1A, 0x45, 0xDF.toByte(), 0xA3.toByte()) + "matroska....V_MPEGH/ISO/HEVC".toByteArray()
+        val hevcRes = AudioMediaGuard.validateAudioPayload(hevcMkv, "audio/webm", "https://cdn.example.com/a.mka")
+        assertFalse(hevcRes.isValid)
+        assertEquals(AudioPayloadRejectReason.VIDEO, hevcRes.rejectReason)
+    }
+
+    @Test
     fun selectValidatedMotionVideoFile_prefersNativeStandardMp4WithoutRemuxPreservesNegativePtsAudioRejectsEmptyStblRemuxAndRemuxesMovOrFragmented() {
         val dir = java.nio.file.Files.createTempDirectory("yunx_r33b_motion_mp4").toFile()
         try {
@@ -1296,7 +1410,8 @@ class R24DualPlatformFixesTest {
         request: okhttp3.Request,
         code: Int,
         contentType: String?,
-        openBodies: AtomicInteger
+        openBodies: AtomicInteger,
+        location: String? = null
     ): Response {
         openBodies.incrementAndGet()
         val closed = AtomicBoolean(false)
@@ -1314,8 +1429,11 @@ class R24DualPlatformFixesTest {
             .request(request)
             .protocol(Protocol.HTTP_1_1)
             .code(code)
-            .message(if (code in 200..299) "OK" else "ERR")
-            .apply { if (contentType != null) header("Content-Type", contentType) }
+            .message(if (code in 200..299) "OK" else if (code in 300..399) "Found" else "ERR")
+            .apply {
+                if (contentType != null) header("Content-Type", contentType)
+                if (location != null) header("Location", location)
+            }
             .body(body)
             .build()
     }

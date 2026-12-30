@@ -65,7 +65,7 @@ public sealed class MultiPlatformGalleryService
         using var client = CreatePixivHttpClient(useProxy, proxyAddress);
         var jsonHeaders = new Dictionary<string, string>
         {
-            ["User-Agent"] = "XiaoPangDownloader/0.5.0",
+            ["User-Agent"] = "XiaoPangDownloader/0.5.3",
             ["Accept"] = "application/json"
         };
 
@@ -510,12 +510,24 @@ public sealed class MultiPlatformGalleryService
             await proc.WaitForExitAsync(ct);
             _ = await stderrTask;
 
-            if (proc.ExitCode != 0 || !File.Exists(tmpMp4) || new FileInfo(tmpMp4).Length == 0)
+            if (proc.ExitCode != 0 || !File.Exists(tmpMp4) || new FileInfo(tmpMp4).Length == 0 ||
+                !AudioMediaGuard.IsValidMotionVideoFile(tmpMp4))
             {
                 return (null, "Pixiv 动图（Ugoira）合成失败，已回退展示静态封面。");
             }
 
-            File.Copy(tmpMp4, finalMp4, overwrite: true);
+            var finalDir = Path.GetDirectoryName(finalMp4)!;
+            Directory.CreateDirectory(finalDir);
+            var stagedMp4 = Path.Combine(finalDir, $".{Guid.NewGuid():N}.ugoira.tmp");
+            try
+            {
+                File.Copy(tmpMp4, stagedMp4, overwrite: true);
+                File.Move(stagedMp4, finalMp4, overwrite: true);
+            }
+            finally
+            {
+                try { if (File.Exists(stagedMp4)) File.Delete(stagedMp4); } catch { }
+            }
             return (finalMp4, null);
         }
         catch (OperationCanceledException) { throw; }

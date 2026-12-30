@@ -725,12 +725,17 @@ internal class PreviewTrackSessionCache(
         val savedAtMs: Long,
     )
 
+    private data class DirectOwnerEntry(
+        val ownerKey: String?,
+        val savedAtMs: Long,
+    )
+
     private val lock = Any()
     private val store = LinkedHashMap<String, Entry>(maxEntries + 1, 0.75f, true)
     private val headerStore = LinkedHashMap<String, HeaderEntry>(maxHeaderEntries + 1, 0.75f, true)
     private val blockedLocalKeys = LinkedHashMap<String, Long>(maxEntries + 1, 0.75f, true)
     private val rejectedUrls = LinkedHashMap<String, Long>(maxHeaderEntries + 1, 0.75f, true)
-    private val directKeyOwners = LinkedHashMap<String, String?>(maxEntries + 1, 0.75f, true)
+    private val directKeyOwners = LinkedHashMap<String, DirectOwnerEntry>(maxEntries + 1, 0.75f, true)
 
     fun get(key: String): List<YTDLPUtil.PreviewTrack>? = synchronized(lock) {
         val entry = store[key] ?: return null
@@ -758,15 +763,17 @@ internal class PreviewTrackSessionCache(
     fun putDirectIfUnshared(directKey: String, ownerKey: String, tracks: List<YTDLPUtil.PreviewTrack>) {
         if (tracks.isEmpty()) return
         synchronized(lock) {
-            if (directKeyOwners.containsKey(directKey)) {
-                val existingOwner = directKeyOwners[directKey]
-                if (existingOwner != ownerKey) {
-                    directKeyOwners[directKey] = null
+            val now = clockMs()
+            val existing = directKeyOwners[directKey]
+            if (existing != null && now - existing.savedAtMs <= ttlMs) {
+                if (existing.ownerKey != ownerKey) {
+                    directKeyOwners[directKey] = DirectOwnerEntry(ownerKey = null, savedAtMs = now)
                     store.remove(directKey)
                     return
                 }
+                directKeyOwners[directKey] = DirectOwnerEntry(ownerKey = ownerKey, savedAtMs = now)
             } else {
-                directKeyOwners[directKey] = ownerKey
+                directKeyOwners[directKey] = DirectOwnerEntry(ownerKey = ownerKey, savedAtMs = now)
                 while (directKeyOwners.size > maxEntries * 2) {
                     val eldest = directKeyOwners.entries.iterator().next().key
                     directKeyOwners.remove(eldest)
@@ -834,6 +841,13 @@ internal class PreviewTrackSessionCache(
             for (u in allFailed) {
                 headerStore.remove(u)
             }
+            directKeyOwners.remove(key)
+            val ownerIter = directKeyOwners.entries.iterator()
+            while (ownerIter.hasNext()) {
+                if (ownerIter.next().value.ownerKey == key) {
+                    ownerIter.remove()
+                }
+            }
             markBlockedLocked(key, allFailed, clockMs())
         }
     }
@@ -894,7 +908,7 @@ internal class PreviewTrackSessionCache(
  */
 internal class MultiResultPreviewPreloader(
     private val cache: PreviewTrackSessionCache = PreviewTrackSessionCache.shared,
-    private val maxPrepared: Int = 2,
+    private val maxPrepared: Int = 3,
 ) {
     data class PreparedPlan(
         val cacheKey: String,
@@ -930,6 +944,13 @@ internal class MultiResultPreviewPreloader(
         if (isCancelled() || generation != currentGeneration()) return emptyList()
         val indices = adjacentIndices(currentIndex, items.size)
         val allowedKeys = LinkedHashSet<String>()
+        val currentKey = items.getOrNull(currentIndex)?.let { currentItem ->
+            PreviewPlaybackLogic.resolveTarget(currentItem, siblings = items).cacheKey
+        }
+        if (currentKey != null) {
+            // Preserve an already-prepared plan for the newly landed current page until Play consumes it
+            allowedKeys.add(currentKey)
+        }
         val preparedNow = ArrayList<String>(2)
 
         for (idx in indices) {
@@ -955,7 +976,11 @@ internal class MultiResultPreviewPreloader(
 
         synchronized(lock) {
             if (generation != activeGeneration) return preparedNow
-            // Retain only current adjacent window and respect strict upper bound
+            // Touch currentKey if already prepared so LRU eviction prefers keeping current + newly prepared neighbors
+            if (currentKey != null) {
+                prepared[currentKey]
+            }
+            // Retain only current + adjacent window and respect strict upper bound
             val iter = prepared.entries.iterator()
             while (iter.hasNext()) {
                 val entry = iter.next()

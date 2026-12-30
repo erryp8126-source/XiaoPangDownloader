@@ -5,7 +5,9 @@
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 
+using System.Net;
 using XiaoPang.Core.Douyin;
+using XiaoPang.Core.Network;
 using XiaoPang.Core.Platforms;
 using Xunit;
 
@@ -141,5 +143,53 @@ public class DouyinThreeFeaturesTests
         Assert.Single(work.Pages);
         Assert.Equal(string.Empty, work.Pages[0].MotionUrl);
         Assert.Null(work.SingleVideoUrl);
+    }
+
+    [Fact]
+    public void ProtocolRelativeMusicUrlAndEmptyRenderDataSkeletonFallback_WorkCleanly()
+    {
+        // 1. Protocol-relative // music URL + string duration normalize to valid https:// URL
+        const string detailJson = """
+        {
+          "app": {
+            "videoDetail": {
+              "awemeId": "7717228932101404785",
+              "desc": "demo",
+              "images": [{ "urlList": ["https://p3.douyinpic.com/1.webp"] }],
+              "music": {
+                "title": "Demo BGM",
+                "author": "Artist",
+                "duration": "14",
+                "playUrl": { "uri": "//sf3-cdn.example.com/bgm_14s.mp3" }
+              }
+            }
+          }
+        }
+        """;
+        var htmlProto = $"<script id=\"RENDER_DATA\" type=\"application/json\">{Uri.EscapeDataString(detailJson)}</script>";
+        var detail = DouyinSsrHtmlExtractor.ExtractWorkDetail(htmlProto, "7717228932101404785");
+        Assert.NotNull(detail?.Music);
+        Assert.Equal("https://sf3-cdn.example.com/bgm_14s.mp3", detail!.Music!.PlayUrl);
+        Assert.True(NetworkSplitPolicy.IsSafeHttpUrl(detail.Music.PlayUrl));
+        Assert.Equal(14, detail.Music.DurationSeconds);
+
+        // 2. Empty skeleton #RENDER_DATA falls through to Pace RSC payload
+        const string emptyRd = """{"app":{"videoDetail":{"awemeId":"12345"}}}""";
+        const string paceDetail = """{"aweme":{"detail":{"awemeId":"12345","images":[{"urlList":["https://p3.douyinpic.com/pace1.webp"]}],"music":{"title":"Pace BGM","playUrl":"//cdn.example.com/pace.mp3","duration":18}}}}""";
+        var pacePayload = $"1:{paceDetail}";
+        var escapedPace = System.Text.Json.JsonSerializer.Serialize(pacePayload);
+        var htmlFallback =
+            $"<script id=\"RENDER_DATA\" type=\"application/json\">{Uri.EscapeDataString(emptyRd)}</script>" +
+            $"<script>self.__pace_f.push([1,{escapedPace}])</script>";
+        var fallbackDetail = DouyinSsrHtmlExtractor.ExtractWorkDetail(htmlFallback, "12345");
+        Assert.NotNull(fallbackDetail);
+        Assert.Single(fallbackDetail!.Images);
+        Assert.Equal("https://p3.douyinpic.com/pace1.webp", fallbackDetail.Images[0].Url);
+        Assert.Equal("https://cdn.example.com/pace.mp3", fallbackDetail.Music?.PlayUrl);
+
+        // 3. Extract script normalizes music URLs and handles numeric-string durations
+        var extractJs = DouyinScripts.BuildExtractJs("7717228932101404785");
+        Assert.Contains("normalizeMediaUrl", extractJs, StringComparison.Ordinal);
+        Assert.Contains("Number(rawDur.trim())", extractJs, StringComparison.Ordinal);
     }
 }

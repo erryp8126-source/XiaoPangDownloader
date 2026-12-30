@@ -466,10 +466,8 @@ object AudioMediaGuard {
             return AudioPayloadValidationResult(false, rejectReason = AudioPayloadRejectReason.VIDEO)
         }
 
-        // ID3 MP3
-        if (headerBytes.size >= 3 && headerBytes[0] == 'I'.code.toByte() &&
-            headerBytes[1] == 'D'.code.toByte() && headerBytes[2] == '3'.code.toByte()
-        ) {
+        // ID3v2 MP3（严格校验版本号 2..4 与 syncsafe 长度，避免以 "ID3" 开头的纯文本误判）
+        if (isValidId3Header(headerBytes)) {
             return AudioPayloadValidationResult(true, "mp3")
         }
 
@@ -498,6 +496,11 @@ object AudioMediaGuard {
         if (IsoBmffTrackInspector.looksLikeIsoBmffHeader(headerBytes)) {
             val summary = IsoBmffTrackInspector.inspectBytes(headerBytes, tailBytes)
             return evaluateIsoBmffAudioSummary(summary)
+        }
+
+        // UTF-16 LE/BE 带 BOM 纯文本（如 FF FE 7B 00）必须在 ADTS/MP3 帧同步前拦截
+        if (looksLikeUtf16PlainText(headerBytes)) {
+            return AudioPayloadValidationResult(false, rejectReason = AudioPayloadRejectReason.PLAIN_TEXT)
         }
 
         // ADTS AAC 裸流（真实返回 aac，不冒充 mp3/m4a）
@@ -827,6 +830,46 @@ object AudioMediaGuard {
             (header[2].toInt() and 0xFF) == 0xDF &&
             (header[3].toInt() and 0xFF) == 0xA3
 
+    private fun isValidId3Header(data: ByteArray): Boolean {
+        if (data.size < 10) return false
+        if (data[0] != 'I'.code.toByte() || data[1] != 'D'.code.toByte() || data[2] != '3'.code.toByte()) {
+            return false
+        }
+        val major = data[3].toInt() and 0xFF
+        val minor = data[4].toInt() and 0xFF
+        if (major !in 2..4 || minor == 0xFF) return false
+        return (data[6].toInt() and 0x80) == 0 &&
+            (data[7].toInt() and 0x80) == 0 &&
+            (data[8].toInt() and 0x80) == 0 &&
+            (data[9].toInt() and 0x80) == 0
+    }
+
+    private fun looksLikeUtf16PlainText(data: ByteArray): Boolean {
+        if (data.size < 6) return false
+        val b0 = data[0].toInt() and 0xFF
+        val b1 = data[1].toInt() and 0xFF
+        val isLe = b0 == 0xFF && b1 == 0xFE
+        val isBe = b0 == 0xFE && b1 == 0xFF
+        if (!isLe && !isBe) return false
+        val limit = minOf(data.size, 256)
+        var pairs = 0
+        var printable = 0
+        var i = 2
+        while (i + 1 < limit) {
+            val ch = if (isLe) {
+                (data[i].toInt() and 0xFF) or ((data[i + 1].toInt() and 0xFF) shl 8)
+            } else {
+                ((data[i].toInt() and 0xFF) shl 8) or (data[i + 1].toInt() and 0xFF)
+            }
+            pairs++
+            if (ch in 0x20..0x7E || ch == 0x09 || ch == 0x0A || ch == 0x0D) {
+                printable++
+            }
+            i += 2
+        }
+        return pairs >= 2 && printable * 100 >= pairs * 85
+    }
+
     private fun isAdtsAacFrame(header: ByteArray): Boolean {
         if (header.size < 7) return false
         val b0 = header[0].toInt() and 0xFF
@@ -834,7 +877,18 @@ object AudioMediaGuard {
         val b2 = header[2].toInt() and 0xFF
         if (b0 != 0xFF || (b1 and 0xF6) != 0xF0) return false
         val sampleFreqIdx = (b2 ushr 2) and 0x0F
-        return sampleFreqIdx != 0x0F
+        if (sampleFreqIdx >= 13) return false
+        val b3 = header[3].toInt() and 0xFF
+        val b4 = header[4].toInt() and 0xFF
+        val b5 = header[5].toInt() and 0xFF
+        val frameLen = ((b3 and 0x03) shl 11) or (b4 shl 3) or ((b5 ushr 5) and 0x07)
+        if (frameLen < 7) return false
+        if (frameLen + 2 <= header.size) {
+            val next0 = header[frameLen].toInt() and 0xFF
+            val next1 = header[frameLen + 1].toInt() and 0xFF
+            if (next0 != 0xFF || (next1 and 0xF6) != 0xF0) return false
+        }
+        return true
     }
 
     private fun isMp3Stream(header: ByteArray): Boolean {
@@ -862,7 +916,9 @@ object AudioMediaGuard {
 
     private fun containsEbmlVideoCodec(data: ByteArray): Boolean =
         containsAscii(data, "V_VP8") || containsAscii(data, "V_VP9") ||
-            containsAscii(data, "V_AV1") || containsAscii(data, "V_MPEG4")
+            containsAscii(data, "V_AV1") || containsAscii(data, "V_MPEG4") ||
+            containsAscii(data, "V_MPEGH") || containsAscii(data, "V_MPEG2") ||
+            containsAscii(data, "V_THEORA")
 
     private fun containsEbmlAudioCodec(data: ByteArray): Boolean =
         containsAscii(data, "A_OPUS") || containsAscii(data, "A_VORBIS") ||

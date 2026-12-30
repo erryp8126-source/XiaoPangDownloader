@@ -396,9 +396,21 @@ public partial class MainWindow : Window
         TopSaveDirButton.ToolTip = $"保存至：{_saveRootDir}（点击更改）";
     }
 
+    private void StopActiveGalleryMediaAndBgm()
+    {
+        CancelGalleryPreviewTasks();
+        _bgmCoordinator.BeginWork(null);
+        _motionTimer.Stop();
+        _isMotionPlaying = false;
+        MotionMediaPlayer.Stop();
+        DownloadMusicButton.Content = "下载";
+        DownloadMusicButton.IsEnabled = !_isBusy;
+    }
+
     private void SwitchPageState(AppPageState state)
     {
         if (state != AppPageState.VideoResult && _pageState == AppPageState.VideoResult) ClearVideoResults();
+        if (state != AppPageState.DouyinResult && _pageState == AppPageState.DouyinResult) StopActiveGalleryMediaAndBgm();
         _pageState = state;
         HomeView.Visibility = state == AppPageState.Home ? Visibility.Visible : Visibility.Collapsed;
         DouyinResultView.Visibility = state == AppPageState.DouyinResult ? Visibility.Visible : Visibility.Collapsed;
@@ -412,10 +424,7 @@ public partial class MainWindow : Window
 
     private void OnBackHomeClick(object sender, RoutedEventArgs e)
     {
-        CancelGalleryPreviewTasks();
-        _motionTimer.Stop();
-        _isMotionPlaying = false;
-        MotionMediaPlayer.Stop();
+        StopActiveGalleryMediaAndBgm();
         ResultToastBar.Visibility = Visibility.Collapsed;
         SwitchPageState(AppPageState.Home);
         CheckClipboardForSuggestion();
@@ -1233,6 +1242,10 @@ public partial class MainWindow : Window
 
     private async Task<YtDlpVideoInfo?> ExecuteYtDlpQueryAsync(string url)
     {
+        if (_pageState == AppPageState.DouyinResult)
+        {
+            StopActiveGalleryMediaAndBgm();
+        }
         if (_envStatus.YtDlpPath is null)
         {
             ShowToast("error", "未检测到 yt-dlp.exe，请放入 tools\\ 目录或配置系统 PATH 后重试。", null,
@@ -1973,12 +1986,21 @@ public partial class MainWindow : Window
 
     private void UpdateSelectionAndSaveButtons()
     {
-        var mode = CurrentGallerySaveMode();
         var availability = GallerySaveModePolicy.ComputeAvailability(
             _douyinPages.Select(p => (p.HasImage, p.HasMotion, p.IsStandaloneVideo)));
         SaveModeStatic.IsEnabled = availability.CanSaveStatic;
         SaveModeLive.IsEnabled = availability.CanSaveLivePhoto;
         SaveModeVideo.IsEnabled = availability.CanSaveVideo;
+        if ((SaveModeVideo.IsChecked == true && !SaveModeVideo.IsEnabled) ||
+            (SaveModeLive.IsChecked == true && !SaveModeLive.IsEnabled) ||
+            (SaveModeStatic.IsChecked == true && !SaveModeStatic.IsEnabled))
+        {
+            var fallbackMode = GallerySaveModePolicy.DefaultMode(availability);
+            SaveModeStatic.IsChecked = fallbackMode == GallerySaveMode.Static && SaveModeStatic.IsEnabled;
+            SaveModeLive.IsChecked = fallbackMode == GallerySaveMode.LivePhoto && SaveModeLive.IsEnabled;
+            SaveModeVideo.IsChecked = fallbackMode == GallerySaveMode.Video && SaveModeVideo.IsEnabled;
+        }
+        var mode = CurrentGallerySaveMode();
         AssetChoices.Visibility = _douyinPages.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
 
         var counts = DouyinSelectionSummary.Compute(_douyinPages.Select(p =>
@@ -2072,12 +2094,12 @@ public partial class MainWindow : Window
             DownloadMusicButton.IsEnabled = true;
             ShowToast("success", $"背景音乐已保存：{savedName}（{DouyinPageItem.FormatBytes(length)}）", savedDir);
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (lease.Token.IsCancellationRequested)
         {
             if (_bgmCoordinator.Complete(lease))
             {
                 DownloadMusicButton.Content = "下载";
-                DownloadMusicButton.IsEnabled = true;
+                DownloadMusicButton.IsEnabled = !_isBusy;
             }
         }
         catch (Exception ex)
@@ -2087,7 +2109,7 @@ public partial class MainWindow : Window
                 return;
             }
             DownloadMusicButton.Content = "下载";
-            DownloadMusicButton.IsEnabled = true;
+            DownloadMusicButton.IsEnabled = !_isBusy;
             ShowFailure(ex, new DownloadFeedbackContext(UsesProxy: result.UseProxyForMedia, CanRetry: false, CanReparse: false));
         }
     }
@@ -2570,6 +2592,7 @@ public partial class MainWindow : Window
     private void OnWindowClosed(object? sender, EventArgs e)
     {
         CancelActiveGifExport();
+        _bgmCoordinator.Dispose();
         _balloonNotifier.Dispose();
         _lanReceiver.Dispose();
         StopVideoPreview();
@@ -3550,6 +3573,7 @@ public partial class MainWindow : Window
         PasteAndParseButton.IsEnabled = !busy;
         ReParseButton.IsEnabled = !busy;
         ClipboardParseButton.IsEnabled = !busy;
+        DownloadMusicButton.IsEnabled = !busy || _bgmCoordinator.IsDownloading;
         UpdateSelectionAndSaveButtons();
         if (_pageState == AppPageState.VideoResult) UpdateVideoDownloadActions();
         Title = !string.IsNullOrEmpty(statusTitle)

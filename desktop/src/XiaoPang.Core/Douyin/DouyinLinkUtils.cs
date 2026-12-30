@@ -112,6 +112,13 @@ public static class DouyinLinkUtils
         return null;
     }
 
+    private static readonly HashSet<string> WindowsReservedDeviceNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "CON", "PRN", "AUX", "NUL",
+        "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+        "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"
+    };
+
     public static string SanitizeFileName(string? title, string fallback)
     {
         var cleaned = (title ?? string.Empty).Trim();
@@ -122,7 +129,16 @@ public static class DouyinLinkUtils
             cleaned = Regex.Replace(cleaned, @"\s+", " ").Trim().Trim('.');
             if (cleaned.Length > 80)
             {
-                cleaned = cleaned[..80].Trim();
+                cleaned = cleaned[..80].Trim().Trim('.');
+            }
+            if (!string.IsNullOrWhiteSpace(cleaned))
+            {
+                var dotIdx = cleaned.IndexOf('.');
+                var stemBeforeDot = dotIdx >= 0 ? cleaned[..dotIdx].TrimEnd() : cleaned;
+                if (WindowsReservedDeviceNames.Contains(stemBeforeDot))
+                {
+                    cleaned = "_" + cleaned;
+                }
             }
         }
 

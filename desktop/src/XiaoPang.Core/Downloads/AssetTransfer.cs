@@ -59,8 +59,7 @@ public static class AssetTransfer
             var targetFileName = resolveFinalFileName is not null
                 ? resolveFinalFileName(temp)
                 : Path.GetFileName(path);
-            if (string.IsNullOrWhiteSpace(targetFileName) ||
-                targetFileName.IndexOfAny([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar]) >= 0)
+            if (!IsSafeFinalFileName(targetFileName))
             {
                 throw new InvalidDataException("目标文件名无效，已拒绝保存。");
             }
@@ -84,5 +83,19 @@ public static class AssetTransfer
             try { if (File.Exists(temp)) File.Delete(temp); }
             catch { }
         }
+    }
+
+    internal static bool IsSafeFinalFileName(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name)) return false;
+        if (name is "." or "..") return false;
+        if (name.IndexOfAny([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar, ':']) >= 0) return false;
+        var invalid = Path.GetInvalidFileNameChars();
+        foreach (var ch in name)
+        {
+            if (char.IsControl(ch) || Array.IndexOf(invalid, ch) >= 0) return false;
+        }
+        if (name.EndsWith(' ') || name.EndsWith('.')) return false;
+        return true;
     }
 }

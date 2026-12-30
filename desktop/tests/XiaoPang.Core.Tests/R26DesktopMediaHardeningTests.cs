@@ -368,7 +368,7 @@ public sealed class R26DesktopMediaHardeningTests : IDisposable
     // ---- 4. Windows Desktop 0.5.2 version metadata ----
 
     [Fact]
-    public void DesktopCsproj_VersionIs052()
+    public void DesktopCsproj_VersionIs053()
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
         string? csprojPath = null;
@@ -392,7 +392,7 @@ public sealed class R26DesktopMediaHardeningTests : IDisposable
         Assert.NotNull(csprojPath);
         var doc = XDocument.Load(csprojPath!);
         var version = doc.Descendants("Version").Select(e => e.Value.Trim()).FirstOrDefault();
-        Assert.Equal("0.5.2", version);
+        Assert.Equal("0.5.3", version);
     }
 
     private static async Task<SavedAsset> SaveValidatedAudioAsync(

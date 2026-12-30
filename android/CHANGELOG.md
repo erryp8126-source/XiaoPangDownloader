@@ -1,5 +1,11 @@
 # 小庞下载器（拾流）Changelog
 
+> # 1.9.1.36 (2026-12-30)
+
+- **云析解析探测与实况换封装安全加固**：`VideoHttp.probeContentType` 改为禁用自动重定向并执行有限步安全跟随（跨主机、跨端口或 HTTPS 降级时自动剥离 `Cookie`/`Authorization`），并将非法请求头保护收进异常边界；`DashMuxer.remuxToMp4` 在打开每条轨道前先筛选 `video/*` 与 `audio/*` 轨，避免 QuickTime `tmcd`/`mebx` 等空 MIME 附属轨中止 `.mov -> .mp4` 重封装。
+- **音频容器识别与界面状态收口**：`AudioMediaGuard` 收紧 ID3v2 版本/长度头校验、在 MP3/ADTS 同步前拦截 UTF-16 BOM 纯文本、拒绝保留 ADTS 采样率索引并补齐 EBML `V_MPEGH`/`V_MPEG2`/`V_THEORA` 视频编码拦截；`VideoResultSection` 移除组合期直接写状态；清理 `DownloadManager` 冗余导入。
+- **多结果预览缓存与预加载完善**：`MultiResultPreviewPreloader` 翻页预加载相邻项时保留刚预热的当前页计划；`PreviewTrackSessionCache` 为 `directKeyOwners` 增加 TTL 与失效清理；`MultiResultPreviewDialog` 在停止播放时复位重试按钮监听；`YTDLPUtil` 阻止 storyboard 项污染预览请求头缓存（同步补记 1.9.1.35 引入的零二次回源预览缓存、`±1` 预加载与 X 容器链接作用域修复）。
+
 > # 1.9.1.35 (2026-12-26)
 
 - **修复理由**：修复实况照片（Live Photo）合成时因不必要二次重封装及音轨负预卷时间戳被误判为轨道结束所导致的音轨丢失（空 `stbl` 0 包音轨）与容器异常时长问题。

@@ -421,6 +421,12 @@ public static class AudioMediaGuard
             return EvaluateIsoBmffAudioSummary(summary);
         }
 
+        // UTF-16 LE/BE 带 BOM 纯文本必须在 ADTS/MP3 帧同步前拦截（如 FF FE 7B 00）
+        if (LooksLikeUtf16PlainText(headerBytes))
+        {
+            return new AudioPayloadValidationResult(false, RejectReason: "响应实际内容为纯文本，不是有效音频。");
+        }
+
         // ADTS AAC 裸流（返回真实 aac，不冒充 mp3/m4a）
         if (IsAdtsAacFrame(headerBytes))
         {
@@ -702,12 +708,45 @@ public static class AudioMediaGuard
             if (rel < 0) break;
             int boxStart = searchFrom + rel - 4;
             uint size32 = BinaryPrimitives.ReadUInt32BigEndian(span.Slice(boxStart, 4));
-            long boxEnd = size32 == 0 ? buffer.Length : boxStart + (long)size32;
-            if (size32 >= 8 && boxEnd <= buffer.Length)
+            long headerSize;
+            long boxEnd;
+            if (size32 == 0)
+            {
+                headerSize = 8;
+                boxEnd = buffer.Length;
+            }
+            else if (size32 == 1)
+            {
+                if (boxStart + 16 > buffer.Length)
+                {
+                    searchFrom = searchFrom + rel + 1;
+                    continue;
+                }
+                ulong size64 = BinaryPrimitives.ReadUInt64BigEndian(span.Slice(boxStart + 8, 8));
+                if (size64 < 16 || size64 > (ulong)(buffer.Length - boxStart))
+                {
+                    searchFrom = searchFrom + rel + 1;
+                    continue;
+                }
+                headerSize = 16;
+                boxEnd = boxStart + (long)size64;
+            }
+            else if (size32 >= 8 && boxStart + (long)size32 <= buffer.Length)
+            {
+                headerSize = 8;
+                boxEnd = boxStart + (long)size32;
+            }
+            else
+            {
+                searchFrom = searchFrom + rel + 1;
+                continue;
+            }
+
+            if (boxEnd > boxStart + headerSize)
             {
                 using var ms = new MemoryStream(buffer, writable: false);
                 var state = new IsoBmffScanState { HasMoov = true };
-                ScanMoovChildren(ms, boxStart + 8, boxEnd, depth: 1, ref state);
+                ScanMoovChildren(ms, boxStart + headerSize, boxEnd, depth: 1, ref state);
                 if (state.HasVideoTrack || state.HasAudioTrack)
                 {
                     hasVideo = state.HasVideoTrack;
@@ -959,9 +998,32 @@ public static class AudioMediaGuard
     {
         if (data.Length < 10) return false;
         return data[0] == (byte)'I' && data[1] == (byte)'D' && data[2] == (byte)'3' &&
-               data[3] < 0xFF && data[4] < 0xFF &&
+               data[3] is >= 2 and <= 4 && data[4] < 0xFF &&
                (data[6] & 0x80) == 0 && (data[7] & 0x80) == 0 &&
                (data[8] & 0x80) == 0 && (data[9] & 0x80) == 0;
+    }
+
+    private static bool LooksLikeUtf16PlainText(ReadOnlySpan<byte> data)
+    {
+        if (data.Length < 6) return false;
+        bool isLe = data[0] == 0xFF && data[1] == 0xFE;
+        bool isBe = data[0] == 0xFE && data[1] == 0xFF;
+        if (!isLe && !isBe) return false;
+        int limit = Math.Min(data.Length, 256);
+        int pairs = 0;
+        int printable = 0;
+        for (int i = 2; i + 1 < limit; i += 2)
+        {
+            int ch = isLe
+                ? data[i] | (data[i + 1] << 8)
+                : (data[i] << 8) | data[i + 1];
+            pairs++;
+            if ((ch >= 0x20 && ch <= 0x7E) || ch == '\t' || ch == '\r' || ch == '\n')
+            {
+                printable++;
+            }
+        }
+        return pairs >= 2 && printable * 100 >= pairs * 85;
     }
 
     private static ReadOnlySpan<byte> TrimLeadingBomAndWhitespace(ReadOnlySpan<byte> data)
@@ -1075,9 +1137,17 @@ public static class AudioMediaGuard
         if (header.Length < 7) return false;
         if (header[0] != 0xFF || (header[1] & 0xF6) != 0xF0) return false;
         int sampleFreqIdx = (header[2] >> 2) & 0x0F;
-        if (sampleFreqIdx == 0x0F) return false;
+        if (sampleFreqIdx >= 13) return false;
         int frameLen = ((header[3] & 0x03) << 11) | (header[4] << 3) | ((header[5] >> 5) & 0x07);
-        return frameLen >= 7;
+        if (frameLen < 7) return false;
+        if (frameLen + 2 <= header.Length)
+        {
+            if (header[frameLen] != 0xFF || (header[frameLen + 1] & 0xF6) != 0xF0)
+            {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static bool IsMp3Stream(ReadOnlySpan<byte> header)
@@ -1134,7 +1204,9 @@ public static class AudioMediaGuard
 
     private static bool ContainsEbmlVideoCodec(ReadOnlySpan<byte> data) =>
         ContainsAscii(data, "V_VP8") || ContainsAscii(data, "V_VP9") ||
-        ContainsAscii(data, "V_AV1") || ContainsAscii(data, "V_MPEG4");
+        ContainsAscii(data, "V_AV1") || ContainsAscii(data, "V_MPEG4") ||
+        ContainsAscii(data, "V_MPEGH") || ContainsAscii(data, "V_MPEG2") ||
+        ContainsAscii(data, "V_THEORA");
 
     private static bool ContainsEbmlAudioCodec(ReadOnlySpan<byte> data) =>
         ContainsAscii(data, "A_OPUS") || ContainsAscii(data, "A_VORBIS") ||

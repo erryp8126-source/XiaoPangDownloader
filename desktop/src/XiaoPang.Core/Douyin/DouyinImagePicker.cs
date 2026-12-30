@@ -275,7 +275,14 @@ public static class DouyinSsrHtmlExtractor
                 return null;
             }
 
-            return BuildWorkDetail(detail, expectedAwemeId);
+            var built = BuildWorkDetail(detail, expectedAwemeId);
+            if (built.Images.Count == 0 &&
+                string.IsNullOrWhiteSpace(built.TopLevelVideoUrl) &&
+                built.Music is null)
+            {
+                return null;
+            }
+            return built;
         }
         catch
         {
@@ -460,20 +467,32 @@ public static class DouyinSsrHtmlExtractor
             DurationSeconds: AudioMediaGuard.NormalizeDurationSeconds(rawDuration));
     }
 
+    public static string NormalizeMediaUrl(string? raw)
+    {
+        var s = (raw ?? string.Empty).Trim();
+        if (string.IsNullOrEmpty(s)) return string.Empty;
+        if (s.StartsWith("//", StringComparison.Ordinal))
+        {
+            s = "https:" + s;
+        }
+        return s.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+               s.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
+            ? s
+            : string.Empty;
+    }
+
     private static string ExtractAudioUrlNode(JsonElement node)
     {
         if (node.ValueKind == JsonValueKind.String)
         {
-            var s = node.GetString()?.Trim() ?? string.Empty;
-            return LooksLikeHttpOrProtoRelative(s) ? s : string.Empty;
+            return NormalizeMediaUrl(node.GetString());
         }
 
         if (node.ValueKind == JsonValueKind.Object)
         {
-            var u = FirstUrl(node);
+            var u = NormalizeMediaUrl(FirstUrl(node));
             if (!string.IsNullOrWhiteSpace(u)) return u;
-            var uri = GetStringProperty(node, "uri").Trim();
-            return LooksLikeHttpOrProtoRelative(uri) ? uri : string.Empty;
+            return NormalizeMediaUrl(GetStringProperty(node, "uri"));
         }
 
         if (node.ValueKind == JsonValueKind.Array)
@@ -490,24 +509,20 @@ public static class DouyinSsrHtmlExtractor
         {
             if (item.ValueKind == JsonValueKind.String)
             {
-                var s = item.GetString() ?? string.Empty;
-                if (!string.IsNullOrWhiteSpace(s)) return s;
+                var norm = NormalizeMediaUrl(item.GetString());
+                if (!string.IsNullOrWhiteSpace(norm)) return norm;
             }
             else if (item.ValueKind == JsonValueKind.Object)
             {
                 var s = GetStringProperty(item, "src");
                 if (string.IsNullOrWhiteSpace(s)) s = GetStringProperty(item, "url");
-                if (!string.IsNullOrWhiteSpace(s)) return s;
+                var norm = NormalizeMediaUrl(s);
+                if (!string.IsNullOrWhiteSpace(norm)) return norm;
             }
         }
 
         return string.Empty;
     }
-
-    private static bool LooksLikeHttpOrProtoRelative(string s) =>
-        s.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
-        s.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ||
-        s.StartsWith("//", StringComparison.Ordinal);
 
     private static string GetStringProperty(JsonElement obj, string name) =>
         TryGetProperty(obj, name, out var el) && el.ValueKind == JsonValueKind.String

@@ -604,6 +604,61 @@ class MotionSingleFileRemuxTest {
         assertTrue(adapterClasses.isNotEmpty())
     }
 
+    @Test
+    fun remuxSingleFile_skipsQuickTimeAuxiliaryAndBlankMimeTracksDuringProbeWhileStillFailingBrokenMediaTrack() {
+        val dir = java.nio.file.Files.createTempDirectory("yunx_r36_aux_tracks").toFile()
+        try {
+            val mimes = listOf("video/avc", "audio/mp4a-latm", "application/octet-stream", "", null)
+            val selected = DashMuxer.selectMediaTrackIndices(mimes.size + 1) { idx ->
+                if (idx == mimes.size) throw IllegalStateException("corrupt vendor metadata track")
+                mimes[idx]
+            }
+            assertEquals(listOf(0, 1), selected)
+
+            val outOk = File(dir, "mov_with_tmcd_mebx.mp4")
+            val vTrack = FakeRemuxTrackSource(0, "video/avc", listOf(FakeSample(0L, byteArrayOf(1, 2, 3), isSync = true)))
+            val aTrack = FakeRemuxTrackSource(1, "audio/mp4a-latm", listOf(FakeSample(0L, byteArrayOf(4, 5), isSync = true)))
+            val sinkOk = FakeRemuxMuxerSink(outOk)
+            val openedIndices = mutableListOf<Int>()
+
+            val ok = DashMuxer.executeSingleFileRemuxForIndices(
+                probeTrackIndices = { selected },
+                openTrackAt = { idx ->
+                    openedIndices += idx
+                    when (idx) {
+                        0 -> vTrack
+                        1 -> aTrack
+                        else -> throw AssertionError("Must not open non-media auxiliary track $idx")
+                    }
+                },
+                createMuxer = { sinkOk },
+                outFile = outOk
+            )
+            assertTrue(ok)
+            assertEquals(listOf(0, 1), openedIndices)
+            assertEquals(2, sinkOk.writtenPackets.size)
+            assertEquals(1, vTrack.closedCount)
+            assertEquals(1, aTrack.closedCount)
+
+            // If a genuinely selected audio track fails to open, remux must STILL fail & release video track
+            val outBrokenAudio = File(dir, "broken_audio.mp4")
+            val vTrack2 = FakeRemuxTrackSource(0, "video/avc", listOf(FakeSample(0L, byteArrayOf(1, 2), isSync = true)))
+            val sinkBroken = FakeRemuxMuxerSink(outBrokenAudio)
+            val brokenOk = DashMuxer.executeSingleFileRemuxForIndices(
+                probeTrackIndices = { selected },
+                openTrackAt = { idx -> if (idx == 0) vTrack2 else null },
+                createMuxer = { sinkBroken },
+                outFile = outBrokenAudio
+            )
+            assertFalse(brokenOk)
+            assertFalse(outBrokenAudio.exists())
+            assertEquals(1, vTrack2.closedCount)
+            assertEquals(1, sinkBroken.closeCount)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
     private fun buildFtypBox(majorBrand: String, vararg compatBrands: String): ByteArray {
         val size = 16 + compatBrands.size * 4
         val buf = ByteArray(size)

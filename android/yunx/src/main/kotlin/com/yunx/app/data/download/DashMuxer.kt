@@ -127,21 +127,35 @@ object DashMuxer {
      *
      * @return 成功与否；任一音视频轨无效、无视频轨或写出为空时返回 false
      */
+    internal fun selectMediaTrackIndices(trackCount: Int, mimeAt: (Int) -> String?): List<Int> {
+        if (trackCount <= 0) return emptyList()
+        val indices = ArrayList<Int>(trackCount)
+        for (i in 0 until trackCount) {
+            val mime = runCatching { mimeAt(i) }.getOrNull().orEmpty()
+            if (mime.startsWith("video/", ignoreCase = true) || mime.startsWith("audio/", ignoreCase = true)) {
+                indices += i
+            }
+        }
+        return indices
+    }
+
     fun remuxToMp4(input: File, outFile: File): Boolean {
         val formatsByIndex = HashMap<Int, MediaFormat>()
-        return executeSingleFileRemux(
-            probeTrackCount = {
+        return executeSingleFileRemuxForIndices(
+            probeTrackIndices = {
                 MediaExtractor().let { probe ->
                     try {
                         probe.setDataSource(input.absolutePath)
-                        probe.trackCount
+                        selectMediaTrackIndices(probe.trackCount) { idx ->
+                            probe.getTrackFormat(idx).getString(MediaFormat.KEY_MIME)
+                        }
                     } finally {
                         runCatching { probe.release() }
                     }
                 }
             },
             openTrackAt = { index ->
-                val track = selectTrackAt(input, index) ?: return@executeSingleFileRemux null
+                val track = selectTrackAt(input, index) ?: return@executeSingleFileRemuxForIndices null
                 formatsByIndex[index] = track.format
                 AndroidSingleFileRemuxTrackSource(index, track.extractor, track.format)
             },
@@ -176,15 +190,34 @@ object DashMuxer {
         outFile: File,
         maxSampleBufferBytes: Int = MAX_REMUX_SAMPLE_BUFFER_BYTES,
         onLog: (isError: Boolean, message: String, throwable: Throwable?) -> Unit = { _, _, _ -> }
+    ): Boolean = executeSingleFileRemuxForIndices(
+        probeTrackIndices = {
+            val count = probeTrackCount()
+            if (count <= 0) emptyList() else (0 until count).toList()
+        },
+        openTrackAt = openTrackAt,
+        createMuxer = createMuxer,
+        outFile = outFile,
+        maxSampleBufferBytes = maxSampleBufferBytes,
+        onLog = onLog
+    )
+
+    internal fun executeSingleFileRemuxForIndices(
+        probeTrackIndices: () -> List<Int>,
+        openTrackAt: (Int) -> SingleFileRemuxTrackSource?,
+        createMuxer: () -> SingleFileRemuxMuxerSink,
+        outFile: File,
+        maxSampleBufferBytes: Int = MAX_REMUX_SAMPLE_BUFFER_BYTES,
+        onLog: (isError: Boolean, message: String, throwable: Throwable?) -> Unit = { _, _, _ -> }
     ): Boolean {
-        val trackCount = try {
-            probeTrackCount()
+        val trackIndices = try {
+            probeTrackIndices()
         } catch (e: Throwable) {
             onLog(true, "DashMuxer.remuxToMp4: 读取轨道失败 ${e.message}", e)
             if (outFile.exists()) runCatching { outFile.delete() }
             return false
         }
-        if (trackCount <= 0) {
+        if (trackIndices.isEmpty()) {
             if (outFile.exists()) runCatching { outFile.delete() }
             return false
         }
@@ -198,7 +231,7 @@ object DashMuxer {
             var hasVideoTrack = false
             var orientationApplied = false
 
-            for (index in 0 until trackCount) {
+            for (index in trackIndices) {
                 val track = openTrackAt(index)
                 if (track == null) {
                     onLog(true, "DashMuxer.remuxToMp4: 读取第 $index 条轨道失败", null)

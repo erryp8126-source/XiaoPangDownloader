@@ -24,9 +24,10 @@ public readonly record struct BackgroundMusicDownloadLease(
 public sealed class BackgroundMusicDownloadCoordinator : IDisposable
 {
     private readonly object _gate = new();
+    private readonly Dictionary<long, CancellationTokenSource> _leaseCts = new();
     private long _generation;
+    private long _activeGeneration;
     private string? _activeWorkKey;
-    private CancellationTokenSource? _activeCts;
     private bool _isDownloading;
 
     public bool IsDownloading
@@ -42,32 +43,38 @@ public sealed class BackgroundMusicDownloadCoordinator : IDisposable
     /// <summary>切换到新作品或清空状态（workKey=null），取消任何在途下载并推进代际。</summary>
     public void BeginWork(string? workKey)
     {
-        CancellationTokenSource? toCancel;
+        CancellationTokenSource? toCancel = null;
         lock (_gate)
         {
             _generation++;
             _activeWorkKey = string.IsNullOrWhiteSpace(workKey) ? null : workKey.Trim();
             _isDownloading = false;
-            toCancel = _activeCts;
-            _activeCts = null;
+            if (_activeGeneration != 0 && _leaseCts.TryGetValue(_activeGeneration, out var cts))
+            {
+                toCancel = cts;
+            }
+            _activeGeneration = 0;
         }
-        CancelAndDispose(toCancel);
+        CancelOnly(toCancel);
     }
 
     /// <summary>取消当前在途下载并推进代际，使旧任务的完成/错误回调自动失效。</summary>
     public bool CancelActive()
     {
-        CancellationTokenSource? toCancel;
+        CancellationTokenSource? toCancel = null;
         bool hadActive;
         lock (_gate)
         {
-            hadActive = _isDownloading || _activeCts is not null;
+            hadActive = _isDownloading || _activeGeneration != 0;
             _generation++;
             _isDownloading = false;
-            toCancel = _activeCts;
-            _activeCts = null;
+            if (_activeGeneration != 0 && _leaseCts.TryGetValue(_activeGeneration, out var cts))
+            {
+                toCancel = cts;
+            }
+            _activeGeneration = 0;
         }
-        CancelAndDispose(toCancel);
+        CancelOnly(toCancel);
         return hadActive;
     }
 
@@ -86,7 +93,8 @@ public sealed class BackgroundMusicDownloadCoordinator : IDisposable
             _activeWorkKey = normalizedKey;
             _generation++;
             var cts = new CancellationTokenSource();
-            _activeCts = cts;
+            _leaseCts[_generation] = cts;
+            _activeGeneration = _generation;
             _isDownloading = true;
             lease = new BackgroundMusicDownloadLease(_generation, normalizedKey, cts.Token);
             return true;
@@ -102,7 +110,10 @@ public sealed class BackgroundMusicDownloadCoordinator : IDisposable
         }
     }
 
-    /// <summary>结束一次下载租约；若仍属于当前作品与当前代际则返回 true，否则返回 false（调用方应忽略过期结果）。</summary>
+    /// <summary>
+    /// 结束一次下载租约；若仍属于当前作品与当前代际则返回 true，否则返回 false（调用方应忽略过期结果）。
+    /// 始终在工作线程离开后才释放该租约对应的 CancellationTokenSource，避免与在途 CreateLinkedTokenSource 竞态抛出 ObjectDisposedException。
+    /// </summary>
     public bool Complete(BackgroundMusicDownloadLease lease)
     {
         CancellationTokenSource? toDispose = null;
@@ -114,8 +125,11 @@ public sealed class BackgroundMusicDownloadCoordinator : IDisposable
             if (isCurrent)
             {
                 _isDownloading = false;
-                toDispose = _activeCts;
-                _activeCts = null;
+                _activeGeneration = 0;
+            }
+            if (_leaseCts.Remove(lease.Generation, out var cts))
+            {
+                toDispose = cts;
             }
         }
         if (toDispose is not null)
@@ -127,13 +141,23 @@ public sealed class BackgroundMusicDownloadCoordinator : IDisposable
 
     public void Dispose()
     {
-        CancelActive();
+        List<CancellationTokenSource> pending;
+        lock (_gate)
+        {
+            _generation++;
+            _isDownloading = false;
+            _activeGeneration = 0;
+            pending = _leaseCts.Values.ToList();
+        }
+        foreach (var cts in pending)
+        {
+            CancelOnly(cts);
+        }
     }
 
-    private static void CancelAndDispose(CancellationTokenSource? cts)
+    private static void CancelOnly(CancellationTokenSource? cts)
     {
         if (cts is null) return;
         try { cts.Cancel(); } catch { }
-        try { cts.Dispose(); } catch { }
     }
 }

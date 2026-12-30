@@ -781,6 +781,7 @@ class YTDLPUtil(private val context: Context, private val commandTemplateDao: Co
             for (i in formatsInJSON.length() - 1 downTo 0) {
                 val raw = formatsInJSON.optJSONObject(i) ?: continue
                 if (raw.optBoolean("has_drm", false)) continue
+                if (raw.optString("format_note").contains("storyboard", ignoreCase = true)) continue
                 val parsed = runCatching { parseOneFormat(raw) }.getOrNull() ?: parseMinimalPreviewFormat(raw) ?: continue
                 val fmtUrl = parsed.url.orEmpty().trim()
                 if (fmtUrl.startsWith("http://", true) || fmtUrl.startsWith("https://", true)) {
@@ -801,6 +802,7 @@ class YTDLPUtil(private val context: Context, private val commandTemplateDao: Co
             for (i in 0 until reqFormats.length()) {
                 val raw = reqFormats.optJSONObject(i) ?: continue
                 if (raw.optBoolean("has_drm", false)) continue
+                if (raw.optString("format_note").contains("storyboard", ignoreCase = true)) continue
                 val parsed = runCatching { parseOneFormat(raw) }.getOrNull() ?: parseMinimalPreviewFormat(raw)
                 val fmtUrl = (parsed?.url ?: raw.optString("url")).trim()
                 if (fmtUrl.startsWith("http://", true) || fmtUrl.startsWith("https://", true)) {

@@ -677,4 +677,60 @@ class MultiResultPreviewReuseAndPreloadTest {
         val xNoIdx = xDup1.copy(playlistIndex = null)
         assertTrue(PreviewPlaybackLogic.resolveTarget(xNoIdx, siblings = listOf(xNoIdx, xDup2)) is PreviewPlaybackLogic.PreviewTarget.Ambiguous)
     }
+
+    @Test
+    fun adjacentPreloaderRetainsCurrentPagePlanAcrossSlideAndDirectOwnersExpireOrInvalidate() {
+        var now = 1_000L
+        val cache = PreviewTrackSessionCache(maxEntries = 16, ttlMs = 5_000L, clockMs = { now })
+        val preloader = MultiResultPreviewPreloader(cache = cache) // default maxPrepared = 3
+        val postUrl = "https://x.com/u/status/888"
+
+        val items = (1..4).map { idx ->
+            val fmt = Format(
+                format_id = "0",
+                container = "mp4",
+                vcodec = "",
+                acodec = "none",
+                protocol = "https",
+                url = "https://video.twimg.com/tweet_video/slide_$idx.mp4",
+            )
+            resultItem(
+                id = idx.toLong(),
+                url = postUrl,
+                title = "Slide $idx",
+                playlistURL = postUrl,
+                playlistIndex = idx,
+                formats = listOf(fmt),
+            )
+        }
+
+        // Start on index 0 -> preloads #2
+        val g1 = preloader.nextGeneration()
+        assertEquals(listOf("playlist:$postUrl#2"), preloader.preloadAdjacent(0, items, g1))
+        assertNotNull(preloader.peekPrepared("playlist:$postUrl#2"))
+
+        // Swipe to index 1 (#2) -> preloads #3 & #1 while RETAINING already-prepared #2 for immediate Play
+        val g2 = preloader.nextGeneration()
+        assertEquals(listOf("playlist:$postUrl#3", "playlist:$postUrl#1"), preloader.preloadAdjacent(1, items, g2))
+        assertNotNull("Swiped-to page #2 plan must be retained until consumed", preloader.peekPrepared("playlist:$postUrl#2"))
+        assertNotNull(preloader.consumePrepared("playlist:$postUrl#2"))
+
+        // directKeyOwners expires after TTL and clears on invalidate
+        val directKey = "direct:https://site.test/shared"
+        val trackA = listOf(YTDLPUtil.PreviewTrack("https://cdn.test/a.mp4", "https", emptyMap()))
+        val trackB = listOf(YTDLPUtil.PreviewTrack("https://cdn.test/b.mp4", "https", emptyMap()))
+        cache.putDirectIfUnshared(directKey, "owner1", trackA)
+        cache.putDirectIfUnshared(directKey, "owner2", trackB)
+        assertNull("Conflicting owners within TTL must evict direct entry", cache.get(directKey))
+
+        // After TTL expires, fresh single-owner seed succeeds again
+        now += 6_000L
+        cache.putDirectIfUnshared(directKey, "owner3", trackA)
+        assertEquals(trackA, cache.get(directKey))
+
+        // Invalidate clears owner tracking so a new owner can re-seed cleanly
+        cache.invalidate(directKey)
+        cache.putDirectIfUnshared(directKey, "owner4", trackB)
+        assertEquals(trackB, cache.get(directKey))
+    }
 }

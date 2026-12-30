@@ -102,7 +102,7 @@ public static class XiaoPangUriProtocol
         // ==UserScript==
         // @name         发送到小庞下载器
         // @namespace    https://github.com/erryp8126-source/XiaoPangDownloader
-        // @version      0.5.0
+        // @version      0.5.3
         // @description  在抖音、小红书、微博、快手、Pixiv、X、YouTube、B站 页面右下角添加一键发送到小庞下载器桌面端按钮
         // @match        https://www.douyin.com/*
         // @match        https://www.xiaohongshu.com/*
