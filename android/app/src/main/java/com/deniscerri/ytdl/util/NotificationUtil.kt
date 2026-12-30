@@ -514,7 +514,7 @@ class NotificationUtil(var context: Context) {
             if (canPostPromotedNotifications) {
                 val progressStyle = Notification.ProgressStyle()
                     .setProgressPoints(listOf(
-                        Notification.ProgressStyle.Point(PROGRESS_CURR),
+                        Notification.ProgressStyle.Point(1),
                         Notification.ProgressStyle.Point(PROGRESS_MAX)
                     ))
                     .setProgressTrackerIcon(trackerIcon)
