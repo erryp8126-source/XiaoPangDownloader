@@ -61,12 +61,12 @@ class PackageReleaseAdapter(onItemClickListener: OnItemClickListener, activity: 
         val version = "v${item.version}"
         card.findViewById<TextView>(R.id.title).text = version
 
-        val parser = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.getDefault())
+        val parser = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US)
         parser.timeZone = TimeZone.getTimeZone("UTC")
-        val date = parser.parse(item.published_at)
+        val date = runCatching { parser.parse(item.published_at) }.getOrNull()
 
         val parser2 = SimpleDateFormat(DateFormat.getBestDateTimePattern(Locale.getDefault(), "ddMMMyyyy - HHmm"), Locale.getDefault())
-        card.findViewById<TextView>(R.id.createdAt).text = parser2.format(date.time)
+        card.findViewById<TextView>(R.id.createdAt).text = date?.let { parser2.format(it) } ?: item.published_at
 
         val actionBtn = card.findViewById<MaterialButton>(R.id.actionBtn)
         actionBtn.isVisible = !item.isBundled

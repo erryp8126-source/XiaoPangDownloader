@@ -25,8 +25,8 @@ dependencies {
     implementation(project(":link-parser"))
     testImplementation("junit:junit:4.13.2")
     implementation("androidx.compose.material:material-icons-extended")
-    implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.8.7")
-    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
+    implementation(yunxLibs.androidx.lifecycle.viewmodel.ktx)
+    implementation(yunxLibs.androidx.lifecycle.viewmodel.compose)
     implementation(yunxLibs.okhttp)
     implementation(yunxLibs.material)   // 原 yunxLibs.material.color.utilities -> 改为官方 Material 主库（含 color.utilities 包）
 

@@ -27,6 +27,7 @@ jobs:
   test-and-publish-check:
     name: .NET 8 Tests & Framework-Dependent Publish
     runs-on: windows-latest
+    timeout-minutes: 20
     permissions:
       contents: read
     defaults:
@@ -35,12 +36,12 @@ jobs:
         working-directory: desktop
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
 
       - name: Set up .NET 8 SDK
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
         with:
           dotnet-version: "8.0.x"
 
@@ -50,10 +51,19 @@ jobs:
 
       - name: Run XiaoPang.Core.Tests
         run: |
-          dotnet test XiaoPangDesktop.sln -c Release --no-restore --verbosity normal
+          dotnet test XiaoPangDesktop.sln -c Release --no-restore --verbosity normal --logger "trx;LogFileName=desktop-tests.trx" --results-directory TestResults
 
       - name: Publish XiaoPang.Desktop (win-x64 smoke check without secrets)
         run: |
           dotnet publish src/XiaoPang.Desktop/XiaoPang.Desktop.csproj -c Release -r win-x64 --self-contained false --no-restore -p:PublishSingleFile=false -p:DebugType=none -p:DebugSymbols=false -p:NuGetAudit=false -o dist/ci-publish
           if (-not (Test-Path "dist/ci-publish/XiaoPang.Desktop.exe")) { throw "Missing XiaoPang.Desktop.exe" }
           if (-not (Test-Path "dist/ci-publish/WebView2Loader.dll")) { throw "Missing WebView2Loader.dll" }
+
+      - name: Upload Desktop test report
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: xiaopang-desktop-test-results
+          path: desktop/TestResults/desktop-tests.trx
+          if-no-files-found: ignore
+          retention-days: 7

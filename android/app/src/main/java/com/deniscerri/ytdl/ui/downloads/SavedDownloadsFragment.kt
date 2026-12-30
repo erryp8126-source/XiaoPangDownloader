@@ -51,7 +51,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 
 
@@ -164,16 +163,13 @@ class SavedDownloadsFragment : Fragment(), GenericDownloadAdapter.OnItemClickLis
 
     override fun onActionButtonClick(itemID: Long) {
         lifecycleScope.launch {
-
-            val item = withContext(Dispatchers.IO){
-                downloadViewModel.getItemByID(itemID)
+            val item: DownloadItem? = withContext(Dispatchers.IO) {
+                runCatching { downloadViewModel.getItemByID(itemID) }.getOrNull()
             }
 
-            if (item != null){
-                runBlocking {
-                    downloadViewModel.queueDownloads(listOf(item))
-                }
-            }else{
+            if (item != null) {
+                downloadViewModel.queueDownloads(listOf(item))
+            } else {
                 Toast.makeText(requireContext(), getString(R.string.error_restarting_download), Toast.LENGTH_LONG).show()
             }
             actionMode?.finish()
@@ -182,8 +178,12 @@ class SavedDownloadsFragment : Fragment(), GenericDownloadAdapter.OnItemClickLis
 
     override fun onCardClick(itemID: Long) {
         lifecycleScope.launch {
-            val item = withContext(Dispatchers.IO){
-                downloadViewModel.getItemByID(itemID)
+            val item: DownloadItem? = withContext(Dispatchers.IO) {
+                runCatching { downloadViewModel.getItemByID(itemID) }.getOrNull()
+            }
+            if (item == null) {
+                Toast.makeText(requireContext(), getString(R.string.error_restarting_download), Toast.LENGTH_LONG).show()
+                return@launch
             }
 
             UiUtil.showDownloadItemDetailsCard(
@@ -195,8 +195,8 @@ class SavedDownloadsFragment : Fragment(), GenericDownloadAdapter.OnItemClickLis
                 removeItem = { it: DownloadItem, sheet: BottomSheetDialog ->
                     removeItem(it, sheet)
                 },
-                downloadItem = {it: DownloadItem ->
-                    runBlocking {
+                downloadItem = { it: DownloadItem ->
+                    lifecycleScope.launch {
                         downloadViewModel.queueDownloads(listOf(it))
                     }
                 },

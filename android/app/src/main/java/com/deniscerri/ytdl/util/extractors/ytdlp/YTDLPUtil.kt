@@ -677,7 +677,9 @@ class YTDLPUtil(private val context: Context, private val commandTemplateDao: Co
         }
 
         val formatProper = Gson().fromJson(format.toString(), Format::class.java)
-        if (formatProper.format_note == null) formatProper.format_note = ""
+        // Gson bypasses Kotlin non-null checks via reflection; sanitize via Any? without triggering an always-false warning
+        val rawFormatNote: Any? = formatProper.format_note
+        formatProper.format_note = (rawFormatNote as? String).orEmpty()
 
         formatProper.filesize = exactSize ?: reportedApprox ?: 0
         formatProper.isFilesizeApprox = exactSize == null

@@ -13,7 +13,8 @@ import java.nio.charset.StandardCharsets
 
 object ZipUtils {
     fun unzip(sourceFile: File?, targetDirectory: File) {
-        ZipFile(sourceFile).use { zipFile ->
+        if (sourceFile == null) return
+        ZipFile.builder().setFile(sourceFile).get().use { zipFile ->
             val entries = zipFile.entries
             while (entries.hasMoreElements()) {
                 val entry = entries.nextElement()
@@ -25,6 +26,7 @@ object ZipUtils {
                 if (entry.isDirectory) {
                     entryDestination.mkdirs()
                 } else if (entry.isUnixSymlink) {
+                    entryDestination.parentFile?.mkdirs()
                     zipFile.getInputStream(entry).use { `in` ->
                         val symlink = IOUtils.toString(`in`, StandardCharsets.UTF_8)
                         Os.symlink(symlink, entryDestination.absolutePath)
@@ -45,18 +47,20 @@ object ZipUtils {
     }
 
     fun unzip(inputStream: InputStream?, targetDirectory: File) {
+        if (inputStream == null) return
         ZipArchiveInputStream(BufferedInputStream(inputStream)).use { zis ->
             var entry: ZipArchiveEntry? = null
-            while (zis.nextZipEntry.also { entry = it } != null) {
-                val entryDestination = File(targetDirectory, entry!!.name)
+            while (zis.nextEntry.also { entry = it } != null) {
+                val current = entry ?: continue
+                val entryDestination = File(targetDirectory, current.name)
                 // prevent zipSlip
                 if (!entryDestination.canonicalPath.startsWith(targetDirectory.canonicalPath + File.separator)) {
-                    throw IllegalAccessException("Entry is outside of the target dir: " + entry!!.name)
+                    throw IllegalAccessException("Entry is outside of the target dir: " + current.name)
                 }
-                if (entry!!.isDirectory) {
+                if (current.isDirectory) {
                     entryDestination.mkdirs()
                 } else {
-                    entryDestination.parentFile.mkdirs()
+                    entryDestination.parentFile?.mkdirs()
                     FileOutputStream(entryDestination).use { out -> IOUtils.copy(zis, out) }
                 }
             }

@@ -1,20 +1,20 @@
 [versions]
-agp = "8.13.0"
-kotlin = "2.1.0"
+agp = "8.13.2"
+kotlin = "2.3.0"
 coreKtx = "1.17.0"
 webkit = "1.17.1"   # 登录 WebView：关闭 X-Requested-With + 同步桌面 client hints（UserAgentMetadata）
-lifecycleRuntimeKtx = "2.9.2"
+lifecycleRuntimeKtx = "2.10.0"
 activityCompose = "1.11.0"
 composeBom = "2026.06.01"  
 material3Expressive = "1.5.0-alpha18"  # 云析使用 Expressive API，等稳定版再评估。
 okhttp = "5.3.2"
 
 room = "2.8.4"
-ksp = "2.1.0-1.0.29"
+ksp = "2.3.4"
 material = "1.14.0"   # 官方 Material 主库，自带 com.google.android.material.color.utilities 包
-markdownRenderer = "0.35.0"   # mikepenz/multiplatform-markdown-renderer（GFM 渲染；0.35.0 用 Kotlin 2.1.x 编译，与项目 Kotlin 2.1.0 兼容；0.39+ 需 Kotlin 2.3）
+markdownRenderer = "0.35.0"   # mikepenz/multiplatform-markdown-renderer（GFM 渲染）
 
-media3 = "1.4.1"      # 在线预览/播放（ExoPlayer + PlayerView）。1.4.x 用 Kotlin 1.9 编译，与项目 Kotlin 2.1.0 兼容
+media3 = "1.9.0"      # 与宿主 app 统一 Media3 1.9.0，避免跨模块版本漂移与 Jetifier 重写警告
 coil = "3.0.4"        # 图片加载（含网络模块，见 androidx-coil-network-okhttp）
 
 [plugins]
@@ -31,6 +31,8 @@ material = { group = "com.google.android.material", name = "material", version.r
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
 androidx-webkit = { group = "androidx.webkit", name = "webkit", version.ref = "webkit" }
 androidx-lifecycle-runtime-ktx = { group = "androidx.lifecycle", name = "lifecycle-runtime-ktx", version.ref = "lifecycleRuntimeKtx" }
+androidx-lifecycle-viewmodel-ktx = { group = "androidx.lifecycle", name = "lifecycle-viewmodel-ktx", version.ref = "lifecycleRuntimeKtx" }
+androidx-lifecycle-viewmodel-compose = { group = "androidx.lifecycle", name = "lifecycle-viewmodel-compose", version.ref = "lifecycleRuntimeKtx" }
 androidx-activity-compose = { group = "androidx.activity", name = "activity-compose", version.ref = "activityCompose" }
 androidx-compose-bom = { group = "androidx.compose", name = "compose-bom", version.ref = "composeBom" }
 androidx-ui = { group = "androidx.compose.ui", name = "ui" }

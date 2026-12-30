@@ -91,6 +91,9 @@
 # Keep the existing shrink policy for host code while permitting R8 renaming.
 -keep,allowobfuscation class com.deniscerri.** { *; }
 -keep class org.apache.commons.compress.archivers.zip.** { *; }
+# Optional compression codecs referenced by commons-compress 1.28.0 (only ZIP is used by ZipUtils)
+-dontwarn com.github.luben.zstd.**
+-dontwarn org.tukaani.xz.**
 
 # Keep `Companion` object fields of serializable classes.
 # This avoids serializer lookup through `getDeclaredClasses` as done for named companion objects.
